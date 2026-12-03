@@ -230,6 +230,30 @@ class MainActivity : ComponentActivity() {
     private var savePickerState by mutableStateOf<com.romm.androidtv.library.ui.SavePickerState?>(null)
     private var savePickerStagedOutcome by mutableStateOf<com.romm.androidtv.romm.StagingOutcome.Success?>(null)
 
+    // RomM 5.1+ / 5.4+ remote container streaming config cached per origin.
+    private var streamingConfig by mutableStateOf<com.romm.androidtv.romm.StreamingConfig?>(null)
+    private var streamingConfigOrigin: String? = null
+    private val streamingConfigFlow = kotlinx.coroutines.flow.MutableStateFlow<com.romm.androidtv.romm.StreamingConfig?>(null)
+    private val streamablePlatformSlugsFlow: kotlinx.coroutines.flow.Flow<Set<String>> by lazy {
+        kotlinx.coroutines.flow.combine(
+            settingsRepository.showStreamableGamesFlow,
+            streamingConfigFlow,
+        ) { showStreamable, config ->
+            if (!showStreamable || config == null || !config.enabled) {
+                emptySet()
+            } else {
+                config.containers.map { it.platform.lowercase() }.toSet()
+            }
+        }
+    }
+
+    private fun currentStreamablePlatformSlugs(): Set<String> {
+        if (!settingsRepository.showStreamableGames()) return emptySet()
+        val config = streamingConfig ?: return emptySet()
+        if (!config.enabled) return emptySet()
+        return config.containers.map { it.platform.lowercase() }.toSet()
+    }
+
     // Native version-picker ("Choose Version") state — lists sibling roms (multi-disc/region/
     // revision variants of the same game) and lets the user switch the game detail screen to a
     // specific one, mirroring the save-picker's UX. Unlike the save picker, no staging happens
@@ -663,13 +687,11 @@ class MainActivity : ComponentActivity() {
         // Enumerate controllers already connected before listener registration.
         // Without this, controllers plugged in before app launch are never assigned.
         controllerRouter.enumerateExistingDevices(inputManager)
-        persistControllerAssignments()
         // On lifecycle START, re-enumerate controllers. deactivate() on STOP clears
         // all device-to-slot mappings; this restores them when the Activity resumes.
         lifecycle.addObserver(LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 controllerRouter.enumerateExistingDevices(inputManager)
-                persistControllerAssignments()
             }
         })
 
@@ -801,6 +823,7 @@ class MainActivity : ComponentActivity() {
                             if (stale != null) {
                                 Log.d(TAG, "Startup: clearing expired session usernamePresent=${stale.username != null}")
                                 authRepository.clearExpiredSession(stale.origin, stale.username ?: "")
+                                routeToCredentials(stale.username)
                             }
                         }
                     }
@@ -850,6 +873,8 @@ class MainActivity : ComponentActivity() {
                                     hideUnsupportedSystemsFlow = settingsRepository.hideUnsupportedSystemsFlow,
                                     refreshEvents = libraryRefreshEvents,
                                     onRetrySucceeded = { libraryRefreshEvents.tryEmit(Unit) },
+                                    extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+                                    extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
                                 )
                             )
                             // Re-fetch Continue Playing right after exiting a game (continuePlayingRefreshTick's
@@ -873,6 +898,8 @@ class MainActivity : ComponentActivity() {
                                                     hideUnsupportedSystems = { settingsRepository.hideUnsupportedSystems() },
                                                     hideUnsupportedSystemsFlow = settingsRepository.hideUnsupportedSystemsFlow,
                                                     refreshEvents = libraryRefreshEvents,
+                                                    extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+                                                    extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
                                                 ),
                                             )
                                             com.romm.androidtv.library.ui.RomGridScreen(
@@ -902,6 +929,8 @@ class MainActivity : ComponentActivity() {
                                                     hideUnsupportedSystems = { settingsRepository.hideUnsupportedSystems() },
                                                     hideUnsupportedSystemsFlow = settingsRepository.hideUnsupportedSystemsFlow,
                                                     refreshEvents = libraryRefreshEvents,
+                                                    extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+                                                    extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
                                                 ),
                                             )
                                             com.romm.androidtv.library.ui.RomGridScreen(
@@ -975,12 +1004,23 @@ class MainActivity : ComponentActivity() {
                                                          },
                                                          biosState = requiredBiosState,
                                                          onCheckBios = ::checkRequiredBiosAvailability,
+                                                         streamingConfig = if (settingsRepository.showStreamableGamesFlow.collectAsState().value) streamingConfig else null,
+                                                         onStream = { streamRomId, streamRomTitle, container, multiplayer ->
+                                                             launchStreamingActivity(streamRomId, streamRomTitle, container, multiplayer)
+                                                         },
+                                                         bearerTokenForVideo = sessionStore.current()?.let { sess ->
+                                                             clientTokenStore.getToken(sess.origin, sess.username.orEmpty())?.raw
+                                                         },
+                                                         serverOriginForVideo = sessionStore.current()?.origin,
                                                          onOpenScreenshot = { urls, index ->
                                                              selectedScreenshotUrls = urls
                                                              selectedScreenshotIndex = index
                                                              currentScreen = Screen.NATIVE_SCREENSHOT_VIEWER
                                                          },
                                                     )
+                                                    LaunchedEffect(romId, serverOnline) {
+                                                        if (serverOnline) refreshStreamingConfigIfNeeded()
+                                                    }
                                             }
                                         }
                                     }
@@ -1016,6 +1056,7 @@ class MainActivity : ComponentActivity() {
                                             com.romm.androidtv.library.ui.SavePickerScreen(
                                                 state = pickerState,
                                                 onSelect = { entry -> nativeLibraryOnChooseSaveSelected(entry) },
+                                                onPlayInSlot = { slot -> nativeLibraryOnPlayInSlot(slot) },
                                                 onBack = {
                                                     savePickerState = null
                                                     savePickerStagedOutcome = null
@@ -1082,28 +1123,49 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Screen.NATIVE_DOWNLOADED -> {
-                                            com.romm.androidtv.library.ui.LibraryScaffold(
-                                                current = com.romm.androidtv.library.ui.NavDestination.DOWNLOADED,
-                                                onNavigate = { destination -> currentScreen = destination.toScreen() },
-                                            ) {
-                                                com.romm.androidtv.library.ui.DownloadedGamesScreen(
-                                                    roms = contentCache.downloadedRoms().map { cached ->
-                                                        com.romm.androidtv.library.LibraryRom(
-                                                            id = cached.remoteId,
-                                                            title = cached.title.ifBlank {
-                                                                cached.fileName.substringBeforeLast('.')
-                                                            },
-                                                            platformDisplayName =
-                                                                cached.platformDisplayName.ifBlank {
-                                                                    cached.platformSlug
-                                                                },
-                                                            platformSlug = cached.platformSlug,
-                                                            coverUrl = cached.coverUrl,
-                                                            lastPlayedIso = null,
-                                                            nowPlaying = false,
-                                                        )
+                                        var cacheVersion by remember { mutableStateOf(0) }
+                                        var clearingCache by remember { mutableStateOf(false) }
+                                        val downloadedRoms = remember(cacheVersion) {
+                                            contentCache.downloadedRoms().map { cached ->
+                                                com.romm.androidtv.library.LibraryRom(
+                                                    id = cached.remoteId,
+                                                    title = cached.title.ifBlank {
+                                                        cached.fileName.substringBeforeLast('.')
                                                     },
-                                                    onOpenGame = { romId ->
+                                                    platformDisplayName =
+                                                        cached.platformDisplayName.ifBlank {
+                                                            cached.platformSlug
+                                                        },
+                                                    platformSlug = cached.platformSlug,
+                                                    coverUrl = cached.coverUrl,
+                                                    lastPlayedIso = null,
+                                                    nowPlaying = false,
+                                                )
+                                            }
+                                        }
+                                        val cacheSizeBytes = remember(cacheVersion) {
+                                            contentCache.downloadedRomsTotalSizeBytes()
+                                        }
+                                        com.romm.androidtv.library.ui.LibraryScaffold(
+                                            current = com.romm.androidtv.library.ui.NavDestination.DOWNLOADED,
+                                            onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                        ) {
+                                            com.romm.androidtv.library.ui.DownloadedGamesScreen(
+                                                roms = downloadedRoms,
+                                                cacheSizeBytes = cacheSizeBytes,
+                                                clearingCache = clearingCache,
+                                                onClearCache = {
+                                                    if (clearingCache) return@DownloadedGamesScreen
+                                                    clearingCache = true
+                                                    lifecycleScope.launch {
+                                                        withContext(Dispatchers.IO) {
+                                                            contentCache.clearDownloadedRoms()
+                                                        }
+                                                        clearingCache = false
+                                                        cacheVersion++
+                                                    }
+                                                },
+                                                onOpenGame = { romId ->
                                                         selectedRomId = romId
                                                         gameDetailOriginRomId = romId
                                                         gameDetailParent = Screen.NATIVE_DOWNLOADED
@@ -1131,6 +1193,8 @@ class MainActivity : ComponentActivity() {
                                             hideUnsupportedSystems = { settingsRepository.hideUnsupportedSystems() },
                                             hideUnsupportedSystemsFlow = settingsRepository.hideUnsupportedSystemsFlow,
                                             refreshEvents = libraryRefreshEvents,
+                                            extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+                                            extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
                                         )
                                     }
                                     Screen.NATIVE_SETTINGS -> {
@@ -1176,6 +1240,12 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 onOpenOnScreenControllerSettings = {
                                                     currentScreen = Screen.NATIVE_TOUCH_CONTROLLER_LIST
+                                                },
+                                                onSignInWithQrOrOidc = {
+                                                    onboardingReturnToSettings = true
+                                                    lifecycleScope.launch {
+                                                        routeToCredentials(sessionStore.current()?.username)
+                                                    }
                                                 },
                                             )
                                         }
@@ -1391,6 +1461,7 @@ class MainActivity : ComponentActivity() {
                     // 1. Best-effort cookie sync so any served WebView shares the native session.
                     runCatching { authRepository.syncCookiesToWebView(settingsRepository.currentProfile().origin) }
                     // 2–3. Switch to MAIN and land in Native Library Home.
+                    onboardingReturnToSettings = false
                     appMode = OnboardingRoutingPolicy.AppMode.MAIN
                     currentScreen = Screen.NATIVE_HOME
                     // 4. Refresh any surviving library view models.
@@ -1429,10 +1500,21 @@ class MainActivity : ComponentActivity() {
      * password clearing. Called both from the onboarding screen's key handler and the
      * Activity-level Back callback (mutually exclusive in practice).
      */
+    private var onboardingReturnToSettings: Boolean = false
+
     private fun handleOnboardingBack() {
         val vm = activeOnboardingViewModel
         if (vm == null) {
             finish()
+            return
+        }
+        if (onboardingReturnToSettings &&
+            vm.uiState.value.step == OnboardingStep.CREDENTIALS &&
+            sessionStore.current() != null
+        ) {
+            onboardingReturnToSettings = false
+            appMode = OnboardingRoutingPolicy.AppMode.MAIN
+            currentScreen = Screen.NATIVE_HOME
             return
         }
         when (vm.uiState.value.step) {
@@ -1553,6 +1635,12 @@ class MainActivity : ComponentActivity() {
                     com.romm.androidtv.emulation.process.EmulationActivity.EXTRA_CONTROLLER_DEVICE_IDS,
                     controllerRouter.assignedPhysicalDeviceIds(),
                 )
+                putExtra(
+                    com.romm.androidtv.emulation.process.EmulationActivity.EXTRA_CONTROLLER_RECONNECT_KEYS,
+                    controllerAssignmentStore.loadPreferredReconnectKeys()
+                        .map { it.orEmpty() }
+                        .toTypedArray(),
+                )
                 candidateMetadata?.let { CandidateExtras.putIntoIntent(this, it) }
             }
         )
@@ -1568,6 +1656,52 @@ class MainActivity : ComponentActivity() {
         ) {
             Log.w(TAG, "Failed to persist controller port assignments")
         }
+    }
+
+    private fun refreshStreamingConfigIfNeeded() {
+        val session = sessionStore.current() ?: return
+        if (session.kioskMode) {
+            streamingConfig = null
+            streamingConfigOrigin = null
+            streamingConfigFlow.value = null
+            return
+        }
+        val origin = session.origin
+        if (streamingConfigOrigin == origin && streamingConfig != null) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val res = com.romm.androidtv.romm.RommStreamingApi.fetchConfig(nativeOkHttpClient, origin)
+            Log.i(TAG, "refreshStreamingConfigIfNeeded: origin=$origin res=$res")
+            when (res) {
+                is com.romm.androidtv.romm.StreamingConfigResult.Success -> {
+                    withContext(Dispatchers.Main) {
+                        streamingConfigOrigin = origin
+                        streamingConfig = res.config
+                        streamingConfigFlow.value = res.config
+                    }
+                }
+                is com.romm.androidtv.romm.StreamingConfigResult.Failure -> {
+                    Log.w(TAG, "refreshStreamingConfigIfNeeded: failed error=${res.error} code=${res.httpCode}")
+                }
+            }
+        }
+    }
+
+    private fun launchStreamingActivity(
+        romId: Long,
+        romTitle: String,
+        container: com.romm.androidtv.romm.StreamingContainerConfig,
+        multiplayer: Boolean = false,
+    ) {
+        val origin = sessionStore.current()?.origin ?: return
+        val intent = com.romm.androidtv.streaming.StreamingActivity.createIntent(
+            context = this,
+            origin = origin,
+            romId = romId,
+            romTitle = romTitle,
+            container = container,
+            multiplayer = multiplayer,
+        )
+        startActivity(intent)
     }
 
     /**
@@ -1591,6 +1725,13 @@ class MainActivity : ComponentActivity() {
                     false,
                 ),
             )
+        }
+        data.getStringArrayExtra(
+            com.romm.androidtv.emulation.process.EmulationActivity.EXTRA_CONTROLLER_RECONNECT_KEYS,
+        )?.let { keys ->
+            val restored = keys.map { it.ifEmpty { null } }
+            controllerRouter.restorePreferredSlotAssignments(restored)
+            controllerAssignmentStore.savePreferredReconnectKeys(restored)
         }
         val sessionId = data.getStringExtra("session_id") ?: return
 
@@ -1788,19 +1929,38 @@ class MainActivity : ComponentActivity() {
                                     isDefaultSelection = save.saveId == defaultSaveId,
                                     contentHash = save.contentHash,
                                     sourceFileLabel = sourceFileLabel,
+                                    slot = save.slot,
+                                    isFavorite = save.isFavorite,
+                                    labels = save.labels,
                                 )
                             }
 
+                        val availableSlots = buildList {
+                            sessionStore.current()?.origin?.let { origin ->
+                                val summary = withContext(Dispatchers.IO) {
+                                    com.romm.androidtv.romm.RommSyncApi.fetchSaveSummary(nativeOkHttpClient, origin, romId)
+                                }
+                                if (summary is com.romm.androidtv.romm.SaveSummaryResult.Success) {
+                                    addAll(summary.summary.slots.mapNotNull { it.slot?.takeIf(String::isNotBlank) })
+                                }
+                            }
+                            addAll(entries.mapNotNull { it.slot?.takeIf(String::isNotBlank) })
+                        }.distinct()
+
                         withContext(Dispatchers.Main) {
                             savePickerState = com.romm.androidtv.library.ui.SavePickerState.Loaded(
-                                com.romm.androidtv.library.ui.SavePickerUiModel(romTitle = romTitle, entries = entries)
+                                com.romm.androidtv.library.ui.SavePickerUiModel(
+                                    romTitle = romTitle,
+                                    entries = entries,
+                                    availableSlots = availableSlots,
+                                )
                             )
                         }
                     }
                     is com.romm.androidtv.romm.SaveListResult.Failure -> {
                         withContext(Dispatchers.Main) {
                             savePickerState = com.romm.androidtv.library.ui.SavePickerState.Error(
-                                "Couldn't load saves (${listResult.error})"
+                                listResult.error.name.lowercase().replace('_', ' '),
                             )
                         }
                     }
@@ -1824,8 +1984,9 @@ class MainActivity : ComponentActivity() {
      */
     private fun nativeLibraryOnChooseSaveSelected(entry: com.romm.androidtv.library.ui.SavePickerEntryUiModel) {
         val outcome = savePickerStagedOutcome ?: return
-        val spec = outcome.launchSpec
-        Log.d(DIAG_TAG, "MainActivity.nativeLibraryOnChooseSaveSelected: romId=${spec.romId} chosenSaveId=${entry.saveId}")
+        val targetSlot = entry.slot?.takeIf { it.isNotBlank() } ?: SavePathPolicy.AUTOSAVE_SLOT
+        val spec = outcome.launchSpec.copy(saveSlot = targetSlot)
+        Log.d(DIAG_TAG, "MainActivity.nativeLibraryOnChooseSaveSelected: romId=${spec.romId} chosenSaveId=${entry.saveId} slot=$targetSlot")
 
         savePickerState = null
         savePickerStagedOutcome = null
@@ -1834,12 +1995,13 @@ class MainActivity : ComponentActivity() {
         val session = sessionStore.current()
         val serverKey = session?.origin?.let { extractServerKey(it) } ?: "unknown-server"
         val userKey = session?.username ?: "unknown-user"
-        val savePath = SavePathPolicy.autosaveSramPath(
+        val savePath = SavePathPolicy.slotSramPath(
             filesDir = filesDir,
             serverKey = serverKey,
             userKey = userKey,
             romId = spec.romId,
             romHash = spec.romHash,
+            slot = targetSlot,
         )
 
         preLaunchState = com.romm.androidtv.library.ui.SavePreLaunchState(romId = spec.romId)
@@ -1872,7 +2034,7 @@ class MainActivity : ComponentActivity() {
                     userKey = sess.username ?: "",
                     romId = spec.romId,
                     romHash = spec.romHash,
-                    slot = SavePathPolicy.AUTOSAVE_SLOT,
+                    slot = targetSlot,
                 )?.expectedSramSizeBytes
             }
             val preparation = saveLaunchOrchestrator.prepareWithChosenSave(
@@ -1883,6 +2045,79 @@ class MainActivity : ComponentActivity() {
                 chosenSaveId = entry.saveId,
                 chosenSaveEmulator = entry.coreId,
                 chosenSaveContentHash = entry.contentHash,
+                slot = targetSlot,
+            )
+            dispatchPreparationResult(preparation, spec, savePath)
+        }
+    }
+
+    /**
+     * Launches the staged ROM using a specific RomM save slot (e.g. "slot-1", "slot-2",
+     * or "autosave"), syncing and saving exclusively against that slot.
+     */
+    private fun nativeLibraryOnPlayInSlot(slot: String) {
+        val outcome = savePickerStagedOutcome ?: return
+        val normalizedSlot = slot.trim().ifBlank { SavePathPolicy.AUTOSAVE_SLOT }
+        val spec = outcome.launchSpec.copy(saveSlot = normalizedSlot)
+        Log.d(DIAG_TAG, "MainActivity.nativeLibraryOnPlayInSlot: romId=${spec.romId} slot=$normalizedSlot")
+
+        savePickerState = null
+        savePickerStagedOutcome = null
+        currentScreen = Screen.NATIVE_GAME_DETAIL
+
+        val session = sessionStore.current()
+        val serverKey = session?.origin?.let { extractServerKey(it) } ?: "unknown-server"
+        val userKey = session?.username ?: "unknown-user"
+        val savePath = SavePathPolicy.slotSramPath(
+            filesDir = filesDir,
+            serverKey = serverKey,
+            userKey = userKey,
+            romId = spec.romId,
+            romHash = spec.romHash,
+            slot = normalizedSlot,
+        )
+
+        preLaunchState = com.romm.androidtv.library.ui.SavePreLaunchState(romId = spec.romId)
+            .apply { isStaging = true }
+
+        lifecycleScope.launch {
+            val requiredBios = when (spec.platformSlug) {
+                "segacd" -> segaCdBiosManager.prepareForLaunch(filesDir.resolve("system")) to "Sega CD"
+                "psx" -> psxBiosManager.prepareForLaunch(filesDir.resolve("system")) to "PlayStation"
+                else -> null
+            }
+            if (requiredBios != null && requiredBios.first !is
+                com.romm.androidtv.romm.FirmwareStagingOutcome.Success
+            ) {
+                withContext(Dispatchers.Main) {
+                    preLaunchState = com.romm.androidtv.library.ui.SavePreLaunchState(
+                        romId = spec.romId,
+                        romHash = spec.romHash,
+                    ).apply {
+                        isStaging = false
+                        errorMessage = biosStagingError(requiredBios.first, requiredBios.second)
+                    }
+                }
+                return@launch
+            }
+
+            val knownSramSize = session?.let { sess ->
+                saveSyncCoordinator.findSaveReplicaByScope(
+                    serverKey = extractServerKey(sess.origin),
+                    userKey = sess.username ?: "",
+                    romId = spec.romId,
+                    romHash = spec.romHash,
+                    slot = normalizedSlot,
+                )?.expectedSramSizeBytes
+            }
+            val preparation = saveLaunchOrchestrator.prepare(
+                romId = spec.romId,
+                romHash = spec.romHash,
+                coreId = spec.coreId,
+                coreBuildRevision = "",
+                expectedSramSizeBytes = knownSramSize,
+                fileName = spec.serverSaveFileName,
+                slot = normalizedSlot,
             )
             dispatchPreparationResult(preparation, spec, savePath)
         }

@@ -352,7 +352,13 @@ class OnboardingPresenter(
                 if (result.kioskMode) {
                     handleKioskValid(result.origin, generation)
                 } else {
-                    handleAuthenticatedValid(result.origin, generation)
+                    handleAuthenticatedValid(
+                        origin = result.origin,
+                        generation = generation,
+                        userpassEnabled = result.heartbeat.userpassEnabled,
+                        oidcEnabled = result.heartbeat.oidcEnabled,
+                        oidcProvider = result.heartbeat.oidcProvider,
+                    )
                 }
 
             ServerValidationResult.InvalidAddress ->
@@ -414,7 +420,13 @@ class OnboardingPresenter(
         }
     }
 
-    private suspend fun handleAuthenticatedValid(origin: String, generation: Int) {
+    private suspend fun handleAuthenticatedValid(
+        origin: String,
+        generation: Int,
+        userpassEnabled: Boolean = true,
+        oidcEnabled: Boolean = false,
+        oidcProvider: String? = null,
+    ) {
         val persisted = persistValidatedOrigin(origin)
         if (generation != serverValidationGeneration) return // edited meanwhile
         if (!persisted) {
@@ -429,6 +441,9 @@ class OnboardingPresenter(
                 it.copy(
                     normalizedOrigin = origin,
                     step = OnboardingStep.CREDENTIALS,
+                    userpassEnabled = userpassEnabled,
+                    oidcEnabled = oidcEnabled,
+                    oidcProvider = oidcProvider,
                     serverError = null,
                     serverAction = AsyncActionState.Idle,
                 )

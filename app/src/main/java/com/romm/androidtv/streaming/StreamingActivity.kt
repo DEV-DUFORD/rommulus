@@ -1,0 +1,1807 @@
+package com.romm.androidtv.streaming
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Build
+import android.os.Bundle
+import android.os.Process
+import android.util.Base64
+import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import com.romm.androidtv.auth.SessionStore
+import com.romm.androidtv.controller.config.ControllerConfigDatabase
+import com.romm.androidtv.controller.config.CoreControllerProfiles
+import com.romm.androidtv.controller.config.RoomControllerConfigRepository
+import com.romm.androidtv.controller.config.toRouterMappings
+import com.romm.androidtv.controller.model.PauseMenuCombination
+import com.romm.androidtv.controller.model.PhysicalControl
+import com.romm.androidtv.controller.router.isPauseMenuCombinationPressed
+import com.romm.androidtv.emulation.model.CoreManifest
+import com.romm.androidtv.library.ui.RommTvColors
+import com.romm.androidtv.library.ui.TvButton
+import com.romm.androidtv.library.ui.TvOutlinedButton
+import com.romm.androidtv.library.ui.tvButtonFocus
+import com.romm.androidtv.network.RommOkHttpClient
+import com.romm.androidtv.network.RommServerAddress
+import com.romm.androidtv.network.ServerAddressResult
+import com.romm.androidtv.platform.currentDeviceProfile
+import com.romm.androidtv.romm.ClientTokenStore
+import com.romm.androidtv.romm.RommStreamingApi
+import com.romm.androidtv.romm.StreamingClaimResult
+import com.romm.androidtv.romm.StreamingContainerConfig
+import com.romm.androidtv.romm.StreamingControlResult
+import com.romm.androidtv.romm.StreamingSaveAndExitResult
+import com.romm.androidtv.romm.StreamingSessionClaim
+import com.romm.androidtv.romm.StreamingStatusResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TAG = "RommStreamingActivity"
+private const val STATUS_POLL_INTERVAL_MS = 1_200L
+private const val STATUS_POLL_TIMEOUT_MS = 90_000L
+private const val HEARTBEAT_INTERVAL_MS = 30_000L
+private const val PREFS_STREAMING = "romm_streaming_prefs"
+private const val KEY_VIDEO_BITRATE_KBPS = "video_bitrate_kbps"
+
+/**
+ * Injected into the Webstation / Selkies streaming room page on load to hide
+ * all web overlay chrome (purple Selkies sidebar handle, floating keyboard button,
+ * Webstation video/chat strips) so only the full-screen game canvas is visible.
+ */
+private val HIDE_SELKIES_UI_JS = """
+    (function() {
+        var outerCss = '#video-grid,#chat-dock,#chat-peek,#video-toggle-handle,#touch-opacity-popover{display:none!important;visibility:hidden!important;pointer-events:none!important;}' +
+            '#content,#session-frame{width:100vw!important;height:100vh!important;inset:0!important;}';
+        var innerCss = '#dashboard-root{display:none!important;visibility:hidden!important;pointer-events:none!important;}';
+        function inject(doc, id, css) {
+            try {
+                if (!doc || doc.getElementById(id)) return;
+                var st = doc.createElement('style');
+                st.id = id;
+                st.textContent = css;
+                (doc.head || doc.documentElement).appendChild(st);
+            } catch (e) {}
+        }
+        inject(document, 'romm-hide-webstation-ui', outerCss);
+        inject(document, 'romm-hide-selkies-ui', innerCss);
+        function hideInFrames() {
+            var frames = document.querySelectorAll('iframe');
+            for (var i = 0; i < frames.length; i++) {
+                (function(f) {
+                    try { inject(f.contentDocument, 'romm-hide-selkies-ui', innerCss); } catch (e) {}
+                    try {
+                        f.addEventListener('load', function() {
+                            try { inject(f.contentDocument, 'romm-hide-selkies-ui', innerCss); } catch (e) {}
+                        });
+                    } catch (e) {}
+                })(frames[i]);
+            }
+        }
+        hideInFrames();
+    })();
+""".trimIndent()
+
+/**
+ * Video bitrate presets offered in the streaming pause menu.
+ * Values are in kbps (`null` = leave server default untouched).
+ */
+internal data class StreamBitrateOption(
+    val label: String,
+    val kbps: Int?,
+)
+
+internal val STREAM_BITRATE_OPTIONS: List<StreamBitrateOption> = listOf(
+    StreamBitrateOption("Auto (Default)", null),
+    StreamBitrateOption("2 Mbps", 2_000),
+    StreamBitrateOption("4 Mbps", 4_000),
+    StreamBitrateOption("8 Mbps", 8_000),
+    StreamBitrateOption("12 Mbps", 12_000),
+    StreamBitrateOption("16 Mbps", 16_000),
+    StreamBitrateOption("20 Mbps", 20_000),
+)
+
+/**
+ * Valid manual stream resolution presets (matching Selkies's supported presets
+ * plus common 4:3 resolutions for classic games). Applied only when explicitly
+ * chosen in the in-game stream pause menu — never switched automatically.
+ */
+internal data class StreamResolutionOption(
+    val label: String,
+    val shortLabel: String,
+    val width: Int,
+    val height: Int,
+)
+
+internal val STREAM_RESOLUTION_OPTIONS: List<StreamResolutionOption> = listOf(
+    StreamResolutionOption("1280 × 720 (16:9 — Default)", "1280×720", 1280, 720),
+    StreamResolutionOption("1920 × 1080 (16:9)", "1920×1080", 1920, 1080),
+    StreamResolutionOption("1440 × 1080 (4:3)", "1440×1080 (4:3)", 1440, 1080),
+    StreamResolutionOption("1280 × 960 (4:3)", "1280×960 (4:3)", 1280, 960),
+    StreamResolutionOption("1024 × 768 (4:3)", "1024×768 (4:3)", 1024, 768),
+    StreamResolutionOption("800 × 600 (4:3)", "800×600 (4:3)", 800, 600),
+    StreamResolutionOption("640 × 480 (4:3)", "640×480 (4:3)", 640, 480),
+    StreamResolutionOption("1366 × 768 (16:9)", "1366×768", 1366, 768),
+    StreamResolutionOption("1920 × 1200 (16:10)", "1920×1200", 1920, 1200),
+    StreamResolutionOption("2560 × 1440 (16:9)", "2560×1440", 2560, 1440),
+    StreamResolutionOption("3840 × 2160 (16:9)", "3840×2160", 3840, 2160),
+)
+
+internal val DEFAULT_STREAM_PAUSE_COMBINATION = PauseMenuCombination(
+    first = PhysicalControl.Key(KeyEvent.KEYCODE_BUTTON_THUMBL),
+    second = PhysicalControl.Key(KeyEvent.KEYCODE_BUTTON_THUMBR),
+)
+
+/**
+ * Full-screen remote container streaming client for RomM 5.1+ / 5.4+ (`/api/streaming/...`).
+ *
+ * Lifecycle:
+ * 1. Claims a remote emulator container (`POST /api/streaming/sessions`), handling
+ *    428 memory-card import prompts and 409 busy containers cleanly.
+ * 2. Polls `GET /api/streaming/sessions/{platform}/status` until the Selkies room URL
+ *    is ready, surfacing any container extraction progress.
+ * 3. Renders the Selkies room URL inside a hardware-accelerated full-screen [WebView]
+ *    focused for gamepad/keyboard input.
+ * 4. Sends periodic heartbeats (`POST /api/streaming/sessions/{platform}/heartbeat`)
+ *    every 30s and surfaces server/admin termination notices.
+ * 5. Exposes an in-stream control overlay (Back / Menu) for Resume, Save State,
+ *    Load State, Volume, Mute, Save & Exit, and Disconnect.
+ */
+class StreamingActivity : ComponentActivity() {
+
+    internal enum class StreamSubMenu {
+        NONE,
+        BITRATE,
+        RESOLUTION,
+        SAVE_STATES,
+        DISCONNECT_CONFIRM,
+    }
+
+    internal sealed interface UiState {
+        data class Claiming(val message: String) : UiState
+        data class MemoryCardPrompt(val summary: String?, val reason: String?) : UiState
+        data class Active(
+            val roomUrl: String,
+            val claim: StreamingSessionClaim,
+            val overlayOpen: Boolean = false,
+            val subMenu: StreamSubMenu = StreamSubMenu.NONE,
+            val selectedBitrateKbps: Int? = null,
+            val selectedResolution: StreamResolutionOption? = null,
+            val statusNotice: String? = null,
+            val exiting: Boolean = false,
+        ) : UiState
+        data class Error(val message: String, val retryable: Boolean = true) : UiState
+    }
+
+    private val uiState = MutableStateFlow<UiState>(UiState.Claiming("Connecting to streaming container…"))
+    private val sessionReleased = AtomicBoolean(false)
+
+    private var romId: Long = -1L
+    private var romTitle: String = ""
+    private var platformSlug: String = ""
+    private var origin: String = ""
+    private var containerLabel: String = ""
+    private var maxSlots: Int = 0
+    private var supportsLiveStates: Boolean = false
+    private var multiplayer: Boolean = false
+    private var stateId: Long? = null
+    private var saveId: Long? = null
+
+    private var activeClaim: StreamingSessionClaim? = null
+    private var heartbeatJob: Job? = null
+    private var streamWebView: WebView? = null
+    private val nativeAudioBridge = NativeStreamAudioBridge()
+
+    // Controller "Open Menu" shortcut state (mirrors EmulationActivity / ControllerEventRouter)
+    @Volatile
+    private var pauseMenuCombination: PauseMenuCombination = DEFAULT_STREAM_PAUSE_COMBINATION
+    private val pressedKeysPerDevice = mutableMapOf<Int, MutableSet<Int>>()
+    private val axisValuesPerDevice = mutableMapOf<Int, MutableMap<Int, Float>>()
+    private val pauseChordActivePerDevice = mutableMapOf<Int, Boolean>()
+
+    private val streamingPrefs by lazy {
+        getSharedPreferences(PREFS_STREAMING, MODE_PRIVATE)
+    }
+
+    private val sessionStore by lazy {
+        SessionStore(getSharedPreferences(SessionStore.PREFS_NAME, MODE_PRIVATE))
+    }
+    private val tokenStore by lazy { ClientTokenStore(this) }
+    private val apiClient by lazy {
+        RommOkHttpClient.nativeClient(
+            originProvider = {
+                RommServerAddress.parseAndNormalize(origin) as? ServerAddressResult.Valid
+            },
+            tokenProvider = {
+                val sess = sessionStore.current() ?: return@nativeClient null
+                tokenStore.getToken(sess.origin, sess.username.orEmpty())?.raw
+            },
+        )
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        romId = intent.getLongExtra(EXTRA_ROM_ID, -1L)
+        romTitle = intent.getStringExtra(EXTRA_ROM_TITLE).orEmpty()
+        platformSlug = intent.getStringExtra(EXTRA_PLATFORM_SLUG).orEmpty()
+        origin = intent.getStringExtra(EXTRA_ORIGIN).orEmpty()
+        containerLabel = intent.getStringExtra(EXTRA_CONTAINER_LABEL).orEmpty()
+        maxSlots = intent.getIntExtra(EXTRA_MAX_SLOTS, 0)
+        supportsLiveStates = intent.getBooleanExtra(EXTRA_SUPPORTS_LIVE_STATES, false)
+        multiplayer = intent.getBooleanExtra(EXTRA_MULTIPLAYER, false)
+        stateId = intent.getLongExtra(EXTRA_STATE_ID, -1L).takeIf { it > 0L }
+        saveId = intent.getLongExtra(EXTRA_SAVE_ID, -1L).takeIf { it > 0L }
+
+        if (romId <= 0L || platformSlug.isBlank() || origin.isBlank()) {
+            finish()
+            return
+        }
+
+        loadConfiguredPauseMenuShortcut()
+
+        applyImmersiveMode(true)
+        setContent {
+            com.romm.androidtv.platform.ProvideDeviceProfile {
+                val state by uiState.collectAsState()
+                StreamingRoot(
+                    state = state,
+                    romTitle = romTitle,
+                    containerLabel = containerLabel.ifBlank { platformSlug.uppercase() },
+                    multiplayer = multiplayer,
+                    maxSlots = maxSlots,
+                    supportsLiveStates = supportsLiveStates,
+                    httpClient = apiClient,
+                    nativeAudioBridge = nativeAudioBridge,
+                    onWebViewCreated = { streamWebView = it },
+                    onStreamPageReady = { applySavedBitrateIfConfigured() },
+                    onRetry = { startClaimFlow(cardImport = null) },
+                    onCardImportDecision = { decision -> startClaimFlow(cardImport = decision) },
+                    onToggleOverlay = { open -> toggleOverlay(open) },
+                    onOpenSubMenu = { sub -> openSubMenu(sub) },
+                    onSelectBitrate = { kbps -> performSelectBitrate(kbps) },
+                    onSelectResolution = { res -> performSelectResolution(res) },
+                    onSaveState = { slot -> performSlotControl(isSave = true, slot = slot) },
+                    onLoadState = { slot -> performSlotControl(isSave = false, slot = slot) },
+                    onSaveAndExit = { performExit(save = true) },
+                    onDisconnectWithoutSaving = { performExit(save = false) },
+                    onClose = { finish() },
+                )
+            }
+        }
+
+        startClaimFlow(cardImport = null)
+    }
+
+    private fun loadConfiguredPauseMenuShortcut() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                val repo = RoomControllerConfigRepository.create(
+                    ControllerConfigDatabase.database(applicationContext),
+                )
+                val coreId = CoreManifest.entries
+                    .firstOrNull { finding ->
+                        finding.supportedSystems.any { it.equals(platformSlug, ignoreCase = true) }
+                    }
+                    ?.coreId
+                val profile = coreId?.let { CoreControllerProfiles.byCoreId(it) }
+                if (coreId != null && profile != null) {
+                    val config = repo.loadCore(coreId)
+                    val combo = config.toRouterMappings(profile)[0]?.pauseMenuCombination
+                    if (combo != null) {
+                        pauseMenuCombination = combo
+                    }
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Falling back to default L3+R3 pause menu shortcut", e)
+            }
+        }
+    }
+
+    override fun onPause() {
+        clearTrackedPauseInputs()
+        super.onPause()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 &&
+            (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_MENU)
+        ) {
+            val current = uiState.value
+            if (current is UiState.Active && !current.exiting) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+                    current.overlayOpen &&
+                    current.subMenu != StreamSubMenu.NONE
+                ) {
+                    openSubMenu(StreamSubMenu.NONE)
+                } else {
+                    toggleOverlay(!current.overlayOpen)
+                }
+                return true
+            } else if (current !is UiState.Active) {
+                performExit(save = false)
+                return true
+            }
+        }
+
+        val current = uiState.value
+        if (current is UiState.Active && !current.exiting) {
+            val deviceId = event.deviceId
+            val keys = pressedKeysPerDevice.getOrPut(deviceId) { mutableSetOf() }
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        keys.add(event.keyCode)
+                        if (evaluatePauseShortcut(deviceId, current)) {
+                            return true
+                        }
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    keys.remove(event.keyCode)
+                    evaluatePauseShortcut(deviceId, current)
+                }
+            }
+        }
+
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val current = uiState.value
+        if (current is UiState.Active && !current.exiting &&
+            event.action == MotionEvent.ACTION_MOVE
+        ) {
+            val combo = pauseMenuCombination
+            val tracksAxes = combo.first is PhysicalControl.AxisDirection ||
+                combo.second is PhysicalControl.AxisDirection
+            if (tracksAxes) {
+                val deviceId = event.deviceId
+                val axes = axisValuesPerDevice.getOrPut(deviceId) { mutableMapOf() }
+                (combo.first as? PhysicalControl.AxisDirection)?.let {
+                    axes[it.axis] = event.getAxisValue(it.axis)
+                }
+                (combo.second as? PhysicalControl.AxisDirection)?.let {
+                    axes[it.axis] = event.getAxisValue(it.axis)
+                }
+                if (evaluatePauseShortcut(deviceId, current)) {
+                    return true
+                }
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    private fun evaluatePauseShortcut(deviceId: Int, current: UiState.Active): Boolean {
+        val keys = pressedKeysPerDevice[deviceId].orEmpty()
+        val axes = axisValuesPerDevice[deviceId].orEmpty()
+        val pressed = isPauseMenuCombinationPressed(pauseMenuCombination, keys, axes)
+        val wasPressed = pauseChordActivePerDevice[deviceId] == true
+        pauseChordActivePerDevice[deviceId] = pressed
+        if (pressed && !wasPressed) {
+            toggleOverlay(!current.overlayOpen)
+            return true
+        }
+        return false
+    }
+
+    private fun clearTrackedPauseInputs() {
+        pressedKeysPerDevice.clear()
+        axisValuesPerDevice.clear()
+        pauseChordActivePerDevice.clear()
+    }
+
+    override fun onDestroy() {
+        heartbeatJob?.cancel()
+        nativeAudioBridge.release()
+        streamWebView?.let { wv ->
+            wv.stopLoading()
+            wv.destroy()
+        }
+        streamWebView = null
+
+        val claim = activeClaim
+        if (claim != null && sessionReleased.compareAndSet(false, true)) {
+            val targetOrigin = origin
+            val targetPlatform = claim.platform.ifBlank { platformSlug }
+            val container = claim.container
+            val claimedAt = claim.claimedAt
+            val client = apiClient
+            Thread {
+                runCatching {
+                    RommStreamingApi.saveAndExit(
+                        client = client,
+                        origin = targetOrigin,
+                        platform = targetPlatform,
+                        slot = 0,
+                        wait = false,
+                        container = container,
+                        claimedAt = claimedAt,
+                    )
+                }
+            }.start()
+        }
+        super.onDestroy()
+    }
+
+    private fun startClaimFlow(cardImport: String?) {
+        heartbeatJob?.cancel()
+        sessionReleased.set(false)
+        val label = containerLabel.ifBlank { platformSlug.uppercase() }
+        uiState.value = UiState.Claiming("Claiming $label container for $romTitle…")
+
+        lifecycleScope.launch {
+            val claimResult = withContext(Dispatchers.IO) {
+                RommStreamingApi.claimSession(
+                    client = apiClient,
+                    origin = origin,
+                    romId = romId,
+                    stateId = stateId,
+                    saveId = saveId,
+                    cardImport = cardImport,
+                    multiplayer = multiplayer,
+                )
+            }
+            when (claimResult) {
+                is StreamingClaimResult.Claimed -> {
+                    activeClaim = claimResult.claim
+                    pollUntilReady(claimResult.claim)
+                }
+                is StreamingClaimResult.MemoryCardImportRequired -> {
+                    uiState.value = UiState.MemoryCardPrompt(
+                        summary = claimResult.summary,
+                        reason = claimResult.reason,
+                    )
+                }
+                is StreamingClaimResult.ContainerBusy -> {
+                    val busyTitle = claimResult.romName?.let { " (playing $it)" }.orEmpty()
+                    uiState.value = UiState.Error(
+                        message = "${claimResult.message}$busyTitle",
+                        retryable = true,
+                    )
+                }
+                is StreamingClaimResult.Forbidden -> {
+                    uiState.value = UiState.Error(
+                        message = claimResult.detail
+                            ?: "Your RomM account does not have permission to start streaming sessions.",
+                        retryable = false,
+                    )
+                }
+                is StreamingClaimResult.Failure -> {
+                    uiState.value = UiState.Error(
+                        message = claimResult.detail
+                            ?: "Failed to start streaming session (${claimResult.error.name.lowercase().replace('_', ' ')})",
+                        retryable = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun pollUntilReady(claim: StreamingSessionClaim) {
+        val platform = claim.platform.ifBlank { platformSlug }
+        val label = claim.label?.ifBlank { containerLabel } ?: platform.uppercase()
+        val deadline = System.currentTimeMillis() + STATUS_POLL_TIMEOUT_MS
+
+        while (System.currentTimeMillis() < deadline) {
+            val statusResult = withContext(Dispatchers.IO) {
+                RommStreamingApi.fetchStatus(
+                    client = apiClient,
+                    origin = origin,
+                    platform = platform,
+                    claimedAt = claim.claimedAt,
+                )
+            }
+            when (statusResult) {
+                is StreamingStatusResult.Success -> {
+                    val st = statusResult.status
+                    if (st.status.equals("ended", ignoreCase = true)) {
+                        sessionReleased.set(true)
+                        uiState.value = UiState.Error(
+                            message = st.terminationReason ?: "Streaming session ended before launch completed.",
+                            retryable = true,
+                        )
+                        return
+                    }
+                    val resolvedUrl = st.host?.let { RommStreamingApi.resolveRoomUrl(origin, it) }
+                    if (resolvedUrl != null) {
+                        val savedBitrate = streamingPrefs.getInt(KEY_VIDEO_BITRATE_KBPS, -1)
+                            .takeIf { it > 0 }
+                        uiState.value = UiState.Active(
+                            roomUrl = resolvedUrl,
+                            claim = claim,
+                            selectedBitrateKbps = savedBitrate,
+                        )
+                        startHeartbeatLoop(claim)
+                        return
+                    }
+                    val phaseNote = st.extractionPhase?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    uiState.value = UiState.Claiming("Starting $label$phaseNote…")
+                }
+                is StreamingStatusResult.Failure -> {
+                    Log.d(TAG, "pollUntilReady: transient status failure=${statusResult.error} code=${statusResult.httpCode}")
+                }
+            }
+            delay(STATUS_POLL_INTERVAL_MS)
+        }
+
+        uiState.value = UiState.Error(
+            message = "Timed out waiting for the $label container to start.",
+            retryable = true,
+        )
+    }
+
+    private fun startHeartbeatLoop(claim: StreamingSessionClaim) {
+        heartbeatJob?.cancel()
+        val platform = claim.platform.ifBlank { platformSlug }
+        heartbeatJob = lifecycleScope.launch {
+            while (isActive && !sessionReleased.get()) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                val result = withContext(Dispatchers.IO) {
+                    RommStreamingApi.heartbeat(
+                        client = apiClient,
+                        origin = origin,
+                        platform = platform,
+                        container = claim.container,
+                        claimedAt = claim.claimedAt,
+                    )
+                }
+                if (result is StreamingStatusResult.Success &&
+                    result.status.status.equals("ended", ignoreCase = true)
+                ) {
+                    sessionReleased.set(true)
+                    val reason = result.status.terminationReason
+                        ?: result.status.endedBy?.let { "Session ended by $it" }
+                        ?: "Streaming session ended."
+                    uiState.value = UiState.Error(message = reason, retryable = false)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun toggleOverlay(open: Boolean) {
+        val current = uiState.value as? UiState.Active ?: return
+        uiState.value = current.copy(
+            overlayOpen = open,
+            subMenu = StreamSubMenu.NONE,
+            statusNotice = if (!open) null else current.statusNotice,
+        )
+        if (!open) {
+            clearTrackedPauseInputs()
+            streamWebView?.requestFocus()
+        }
+    }
+
+    private fun openSubMenu(subMenu: StreamSubMenu) {
+        val current = uiState.value as? UiState.Active ?: return
+        uiState.value = current.copy(subMenu = subMenu)
+    }
+
+    private fun performSelectBitrate(kbps: Int?) {
+        val current = uiState.value as? UiState.Active ?: return
+        streamingPrefs.edit().apply {
+            if (kbps == null) remove(KEY_VIDEO_BITRATE_KBPS) else putInt(KEY_VIDEO_BITRATE_KBPS, kbps)
+        }.apply()
+
+        val label = STREAM_BITRATE_OPTIONS.firstOrNull { it.kbps == kbps }?.label
+            ?: kbps?.let { "${it / 1000} Mbps" }
+            ?: "Auto (Default)"
+        applyBitrateToSelkies(kbps)
+        uiState.value = current.copy(
+            selectedBitrateKbps = kbps,
+            subMenu = StreamSubMenu.NONE,
+            statusNotice = "Video bitrate: $label",
+        )
+    }
+
+    private fun performSelectResolution(option: StreamResolutionOption) {
+        val current = uiState.value as? UiState.Active ?: return
+        applyResolutionToSelkies(option.width, option.height)
+        uiState.value = current.copy(
+            selectedResolution = option,
+            subMenu = StreamSubMenu.NONE,
+            statusNotice = "Resolution: ${option.shortLabel}",
+        )
+    }
+
+    private fun applyResolutionToSelkies(width: Int, height: Int) {
+        val wv = streamWebView ?: return
+        // Dispatch Selkies's exact manual-resolution message to both the outer window
+        // and the same-origin child #session-frame iframe.
+        val js = """
+            (function() {
+                var msg = { type: 'setManualResolution', width: $width, height: $height };
+                try { window.postMessage(msg, window.location.origin); } catch (e) {}
+                var frames = document.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length; i++) {
+                    try {
+                        if (frames[i].contentWindow) {
+                            frames[i].contentWindow.postMessage(msg, window.location.origin);
+                        }
+                    } catch (e) {}
+                }
+            })();
+        """.trimIndent()
+        wv.post {
+            wv.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun applySavedBitrateIfConfigured() {
+        val kbps = (uiState.value as? UiState.Active)?.selectedBitrateKbps ?: return
+        lifecycleScope.launch {
+            // Allow Selkies WebSocket / settings pipeline a moment to initialize before posting.
+            delay(1_500L)
+            applyBitrateToSelkies(kbps)
+        }
+    }
+
+    private fun applyBitrateToSelkies(kbps: Int?) {
+        val wv = streamWebView ?: return
+        val settingsJson = if (kbps != null) {
+            "{ rate_control_mode: 'cbr', video_bitrate: $kbps }"
+        } else {
+            // Reset to Selkies's default 8 Mbps bitrate when returning to Auto (Default).
+            "{ video_bitrate: 8000 }"
+        }
+        // Selkies runs inside a same-origin child iframe (#session-frame) on RomM 5.4+,
+        // so dispatch the settings message to both the top window and every child iframe.
+        val js = """
+            (function() {
+                var msg = { type: 'settings', settings: $settingsJson };
+                try { window.postMessage(msg, window.location.origin); } catch (e) {}
+                var frames = document.querySelectorAll('iframe');
+                for (var i = 0; i < frames.length; i++) {
+                    try {
+                        if (frames[i].contentWindow) {
+                            frames[i].contentWindow.postMessage(msg, window.location.origin);
+                        }
+                    } catch (e) {}
+                }
+            })();
+        """.trimIndent()
+        wv.post {
+            wv.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun performSlotControl(isSave: Boolean, slot: Int) {
+        val current = uiState.value as? UiState.Active ?: return
+        val platform = current.claim.platform.ifBlank { platformSlug }
+        uiState.value = current.copy(statusNotice = if (isSave) "Saving state to slot $slot…" else "Loading state from slot $slot…")
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (isSave) {
+                    RommStreamingApi.saveState(apiClient, origin, platform, slot, current.claim.container, current.claim.claimedAt)
+                } else {
+                    RommStreamingApi.loadState(apiClient, origin, platform, slot, current.claim.container, current.claim.claimedAt)
+                }
+            }
+            val latest = uiState.value as? UiState.Active ?: return@launch
+            val notice = when (result) {
+                is StreamingControlResult.Success ->
+                    if (isSave) "Saved state to slot $slot" else "Loaded state from slot $slot"
+                is StreamingControlResult.Failure ->
+                    result.detail ?: "State action failed (${result.error.name.lowercase()})"
+            }
+            uiState.value = latest.copy(statusNotice = notice)
+        }
+    }
+
+    private fun performExit(save: Boolean) {
+        val claim = activeClaim
+        if (claim == null) {
+            finish()
+            return
+        }
+        val current = uiState.value
+        if (current is UiState.Active) {
+            uiState.value = current.copy(
+                overlayOpen = true,
+                exiting = true,
+                statusNotice = if (save) "Saving progress and releasing container…" else "Disconnecting…",
+            )
+        }
+        heartbeatJob?.cancel()
+        val platform = claim.platform.ifBlank { platformSlug }
+
+        lifecycleScope.launch {
+            try {
+                if (sessionReleased.compareAndSet(false, true)) {
+                    withContext(Dispatchers.IO) {
+                        if (save) {
+                            when (
+                                val res = RommStreamingApi.saveAndExit(
+                                    client = apiClient,
+                                    origin = origin,
+                                    platform = platform,
+                                    slot = 0,
+                                    wait = true,
+                                    container = claim.container,
+                                    claimedAt = claim.claimedAt,
+                                )
+                            ) {
+                                is StreamingSaveAndExitResult.Success -> {
+                                    if (!res.info.released) {
+                                        RommStreamingApi.releaseSession(
+                                            apiClient, origin, platform, save = false,
+                                            container = claim.container, claimedAt = claim.claimedAt,
+                                        )
+                                    }
+                                    Unit
+                                }
+                                is StreamingSaveAndExitResult.Failure -> {
+                                    RommStreamingApi.releaseSession(
+                                        apiClient, origin, platform, save = false,
+                                        container = claim.container, claimedAt = claim.claimedAt,
+                                    )
+                                    Unit
+                                }
+                            }
+                        } else {
+                            RommStreamingApi.releaseSession(
+                                apiClient, origin, platform, save = false,
+                                container = claim.container, claimedAt = claim.claimedAt,
+                            )
+                        }
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                Log.w(TAG, "performExit error", e)
+            }
+            finish()
+        }
+    }
+
+    private fun applyImmersiveMode(active: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (active) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    companion object {
+        const val EXTRA_ROM_ID = "com.romm.androidtv.streaming.EXTRA_ROM_ID"
+        const val EXTRA_ROM_TITLE = "com.romm.androidtv.streaming.EXTRA_ROM_TITLE"
+        const val EXTRA_PLATFORM_SLUG = "com.romm.androidtv.streaming.EXTRA_PLATFORM_SLUG"
+        const val EXTRA_ORIGIN = "com.romm.androidtv.streaming.EXTRA_ORIGIN"
+        const val EXTRA_CONTAINER_LABEL = "com.romm.androidtv.streaming.EXTRA_CONTAINER_LABEL"
+        const val EXTRA_MAX_SLOTS = "com.romm.androidtv.streaming.EXTRA_MAX_SLOTS"
+        const val EXTRA_SUPPORTS_LIVE_STATES = "com.romm.androidtv.streaming.EXTRA_SUPPORTS_LIVE_STATES"
+        const val EXTRA_MULTIPLAYER = "com.romm.androidtv.streaming.EXTRA_MULTIPLAYER"
+        const val EXTRA_STATE_ID = "com.romm.androidtv.streaming.EXTRA_STATE_ID"
+        const val EXTRA_SAVE_ID = "com.romm.androidtv.streaming.EXTRA_SAVE_ID"
+
+        fun createIntent(
+            context: Context,
+            origin: String,
+            romId: Long,
+            romTitle: String,
+            container: StreamingContainerConfig,
+            stateId: Long? = null,
+            saveId: Long? = null,
+            multiplayer: Boolean = false,
+        ): Intent = Intent(context, StreamingActivity::class.java).apply {
+            putExtra(EXTRA_ORIGIN, origin)
+            putExtra(EXTRA_ROM_ID, romId)
+            putExtra(EXTRA_ROM_TITLE, romTitle)
+            putExtra(EXTRA_PLATFORM_SLUG, container.platform)
+            putExtra(EXTRA_CONTAINER_LABEL, container.label)
+            putExtra(EXTRA_MAX_SLOTS, container.capabilities.maxSlots)
+            putExtra(EXTRA_SUPPORTS_LIVE_STATES, container.supportsLiveStates)
+            putExtra(EXTRA_MULTIPLAYER, multiplayer)
+            stateId?.let { putExtra(EXTRA_STATE_ID, it) }
+            saveId?.let { putExtra(EXTRA_SAVE_ID, it) }
+        }
+    }
+}
+
+@Composable
+private fun StreamingRoot(
+    state: StreamingActivity.UiState,
+    romTitle: String,
+    containerLabel: String,
+    multiplayer: Boolean,
+    maxSlots: Int,
+    supportsLiveStates: Boolean,
+    httpClient: okhttp3.OkHttpClient,
+    nativeAudioBridge: NativeStreamAudioBridge,
+    onWebViewCreated: (WebView) -> Unit,
+    onStreamPageReady: () -> Unit,
+    onRetry: () -> Unit,
+    onCardImportDecision: (String) -> Unit,
+    onToggleOverlay: (Boolean) -> Unit,
+    onOpenSubMenu: (StreamingActivity.StreamSubMenu) -> Unit,
+    onSelectBitrate: (Int?) -> Unit,
+    onSelectResolution: (StreamResolutionOption) -> Unit,
+    onSaveState: (Int) -> Unit,
+    onLoadState: (Int) -> Unit,
+    onSaveAndExit: () -> Unit,
+    onDisconnectWithoutSaving: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val profile = currentDeviceProfile()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        when (state) {
+            is StreamingActivity.UiState.Claiming -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(color = RommTvColors.Romm500)
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RommTvColors.TextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    TextButton(onClick = onClose, modifier = Modifier.tvButtonFocus()) {
+                        Text("Cancel", color = RommTvColors.TextSecondary)
+                    }
+                }
+            }
+
+            is StreamingActivity.UiState.MemoryCardPrompt -> {
+                val adoptFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { adoptFocus.requestFocus() } }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = 560.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RommTvColors.NightHi)
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Existing Memory Card Found",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = RommTvColors.TextPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = state.summary
+                            ?: state.reason
+                            ?: "The streaming container holds an unadopted memory card. Would you like to adopt it or start fresh?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RommTvColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvButton(
+                            onClick = { onCardImportDecision("adopt") },
+                            modifier = Modifier.focusRequester(adoptFocus),
+                        ) {
+                            Text("Adopt Memory Card")
+                        }
+                        TvOutlinedButton(onClick = { onCardImportDecision("discard") }) {
+                            Text("Discard & Start Fresh")
+                        }
+                    }
+                }
+            }
+
+            is StreamingActivity.UiState.Error -> {
+                val actionFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { actionFocus.requestFocus() } }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = 540.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RommTvColors.NightHi)
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Streaming Unavailable",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = RommTvColors.TextPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RommTvColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (state.retryable) {
+                            TvButton(
+                                onClick = onRetry,
+                                modifier = Modifier.focusRequester(actionFocus),
+                            ) {
+                                Text("Retry")
+                            }
+                            TvOutlinedButton(onClick = onClose) {
+                                Text("Back")
+                            }
+                        } else {
+                            TvButton(
+                                onClick = onClose,
+                                modifier = Modifier.focusRequester(actionFocus),
+                            ) {
+                                Text("Back")
+                            }
+                        }
+                    }
+                }
+            }
+
+            is StreamingActivity.UiState.Active -> {
+                StreamWebViewContainer(
+                    roomUrl = state.roomUrl,
+                    httpClient = httpClient,
+                    nativeAudioBridge = nativeAudioBridge,
+                    onWebViewCreated = onWebViewCreated,
+                    onStreamPageReady = onStreamPageReady,
+                )
+
+                // On touchscreens, offer a subtle corner button to open the stream overlay.
+                if (profile.hasTouchscreen && !state.overlayOpen) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(16.dp),
+                    ) {
+                        TvOutlinedButton(onClick = { onToggleOverlay(true) }) {
+                            Text("Stream Menu")
+                        }
+                    }
+                }
+
+                if (state.overlayOpen) {
+                    StreamPauseMenuOverlay(
+                        state = state,
+                        romTitle = romTitle,
+                        containerLabel = containerLabel,
+                        multiplayer = multiplayer,
+                        maxSlots = maxSlots,
+                        supportsLiveStates = supportsLiveStates,
+                        onResume = { onToggleOverlay(false) },
+                        onOpenSubMenu = onOpenSubMenu,
+                        onSelectBitrate = onSelectBitrate,
+                        onSelectResolution = onSelectResolution,
+                        onSaveState = onSaveState,
+                        onLoadState = onLoadState,
+                        onSaveAndExit = onSaveAndExit,
+                        onDisconnectWithoutSaving = onDisconnectWithoutSaving,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamPauseMenuOverlay(
+    state: StreamingActivity.UiState.Active,
+    romTitle: String,
+    containerLabel: String,
+    multiplayer: Boolean,
+    maxSlots: Int,
+    supportsLiveStates: Boolean,
+    onResume: () -> Unit,
+    onOpenSubMenu: (StreamingActivity.StreamSubMenu) -> Unit,
+    onSelectBitrate: (Int?) -> Unit,
+    onSelectResolution: (StreamResolutionOption) -> Unit,
+    onSaveState: (Int) -> Unit,
+    onLoadState: (Int) -> Unit,
+    onSaveAndExit: () -> Unit,
+    onDisconnectWithoutSaving: () -> Unit,
+) {
+    val profile = currentDeviceProfile()
+    val scrollState = rememberScrollState()
+    val shouldScroll = profile.hasTouchscreen && profile.isCompactHeight
+    val mainMenuEnabled = !state.exiting && state.subMenu == StreamingActivity.StreamSubMenu.NONE
+
+    var lastFocusedSubMenu by remember { mutableStateOf(StreamingActivity.StreamSubMenu.NONE) }
+    val resumeFocus = remember { FocusRequester() }
+    val bitrateFocus = remember { FocusRequester() }
+    val resolutionFocus = remember { FocusRequester() }
+    val saveStatesFocus = remember { FocusRequester() }
+    val disconnectFocus = remember { FocusRequester() }
+
+    LaunchedEffect(state.subMenu, state.exiting) {
+        if (!mainMenuEnabled) return@LaunchedEffect
+        val target = when (lastFocusedSubMenu) {
+            StreamingActivity.StreamSubMenu.BITRATE -> bitrateFocus
+            StreamingActivity.StreamSubMenu.RESOLUTION -> resolutionFocus
+            StreamingActivity.StreamSubMenu.SAVE_STATES -> saveStatesFocus
+            StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM -> disconnectFocus
+            StreamingActivity.StreamSubMenu.NONE -> resumeFocus
+        }
+        runCatching { target.requestFocus() }
+        lastFocusedSubMenu = StreamingActivity.StreamSubMenu.NONE
+    }
+
+    val currentBitrateLabel = remember(state.selectedBitrateKbps) {
+        STREAM_BITRATE_OPTIONS.firstOrNull { it.kbps == state.selectedBitrateKbps }?.label
+            ?: state.selectedBitrateKbps?.let { "${it / 1000} Mbps" }
+            ?: "Auto (Default)"
+    }
+    val currentResolutionLabel = state.selectedResolution?.shortLabel ?: "Default (1280×720)"
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(420.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .then(if (shouldScroll) Modifier.verticalScroll(scrollState) else Modifier),
+        ) {
+            Text(
+                text = romTitle.ifBlank { "Paused" },
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = if (multiplayer) {
+                    "Streaming via $containerLabel • Multiplayer"
+                } else {
+                    "Streaming via $containerLabel"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = RommTvColors.Romm300,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+
+            state.statusNotice?.let { notice ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.Romm300,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            if (state.exiting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = RommTvColors.Romm500)
+                }
+            } else {
+                TvButton(
+                    onClick = onResume,
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(resumeFocus),
+                ) {
+                    Text("Resume")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
+                TvOutlinedButton(
+                    onClick = {
+                        lastFocusedSubMenu = StreamingActivity.StreamSubMenu.BITRATE
+                        onOpenSubMenu(StreamingActivity.StreamSubMenu.BITRATE)
+                    },
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(bitrateFocus),
+                ) {
+                    Text("Video Bitrate: $currentBitrateLabel")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
+                TvOutlinedButton(
+                    onClick = {
+                        lastFocusedSubMenu = StreamingActivity.StreamSubMenu.RESOLUTION
+                        onOpenSubMenu(StreamingActivity.StreamSubMenu.RESOLUTION)
+                    },
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(resolutionFocus),
+                ) {
+                    Text("Resolution: $currentResolutionLabel")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (supportsLiveStates) {
+                    TvOutlinedButton(
+                        onClick = {
+                            lastFocusedSubMenu = StreamingActivity.StreamSubMenu.SAVE_STATES
+                            onOpenSubMenu(StreamingActivity.StreamSubMenu.SAVE_STATES)
+                        },
+                        enabled = mainMenuEnabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(saveStatesFocus),
+                    ) {
+                        Text("Save States")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                TvOutlinedButton(
+                    onClick = onSaveAndExit,
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save & Exit")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
+                TvOutlinedButton(
+                    onClick = {
+                        lastFocusedSubMenu = StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM
+                        onOpenSubMenu(StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM)
+                    },
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(disconnectFocus),
+                ) {
+                    Text("Disconnect (No Save)")
+                }
+            }
+        }
+
+        when (state.subMenu) {
+            StreamingActivity.StreamSubMenu.BITRATE -> {
+                StreamBitratePickerOverlay(
+                    selectedBitrateKbps = state.selectedBitrateKbps,
+                    onSelect = onSelectBitrate,
+                    onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                )
+            }
+            StreamingActivity.StreamSubMenu.RESOLUTION -> {
+                StreamResolutionPickerOverlay(
+                    selectedResolution = state.selectedResolution,
+                    onSelect = onSelectResolution,
+                    onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                )
+            }
+            StreamingActivity.StreamSubMenu.SAVE_STATES -> {
+                StreamSaveStatesOverlay(
+                    maxSlots = maxSlots,
+                    statusNotice = state.statusNotice,
+                    onSaveState = onSaveState,
+                    onLoadState = onLoadState,
+                    onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                )
+            }
+            StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM -> {
+                AlertDialog(
+                    onDismissRequest = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                    title = { Text("Disconnect without saving?") },
+                    text = { Text("Unsaved progress in this streaming session may be lost.") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE)
+                                onDisconnectWithoutSaving()
+                            },
+                            modifier = Modifier.tvButtonFocus(),
+                        ) { Text("Disconnect") }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                            modifier = Modifier.tvButtonFocus(),
+                        ) { Text("Cancel") }
+                    },
+                )
+            }
+            StreamingActivity.StreamSubMenu.NONE -> Unit
+        }
+    }
+}
+
+@Composable
+private fun StreamBitratePickerOverlay(
+    selectedBitrateKbps: Int?,
+    onSelect: (Int?) -> Unit,
+    onBack: () -> Unit,
+) {
+    val selectedFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { selectedFocus.requestFocus() } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(420.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "Video Bitrate",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = "Higher bitrates look sharper on fast LANs; lower bitrates reduce stutter.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            STREAM_BITRATE_OPTIONS.forEach { option ->
+                val isSelected = option.kbps == selectedBitrateKbps
+                val modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
+                if (isSelected) {
+                    TvButton(onClick = { onSelect(option.kbps) }, modifier = modifier) {
+                        Text("${option.label}  ✓")
+                    }
+                } else {
+                    TvOutlinedButton(onClick = { onSelect(option.kbps) }, modifier = modifier) {
+                        Text(option.label)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                Text("Back")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamResolutionPickerOverlay(
+    selectedResolution: StreamResolutionOption?,
+    onSelect: (StreamResolutionOption) -> Unit,
+    onBack: () -> Unit,
+) {
+    val activeOption = selectedResolution ?: STREAM_RESOLUTION_OPTIONS.first()
+    val selectedFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { selectedFocus.requestFocus() } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(420.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "Stream Resolution",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = "Choose a 4:3 resolution for classic games or 16:9 for widescreen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            STREAM_RESOLUTION_OPTIONS.forEach { option ->
+                val isSelected = option.width == activeOption.width && option.height == activeOption.height
+                val modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
+                if (isSelected) {
+                    TvButton(onClick = { onSelect(option) }, modifier = modifier) {
+                        Text("${option.label}  ✓")
+                    }
+                } else {
+                    TvOutlinedButton(onClick = { onSelect(option) }, modifier = modifier) {
+                        Text(option.label)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                Text("Back")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamSaveStatesOverlay(
+    maxSlots: Int,
+    statusNotice: String?,
+    onSaveState: (Int) -> Unit,
+    onLoadState: (Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    val slots = if (maxSlots > 0) (1..maxSlots.coerceAtMost(5)).toList() else listOf(1)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(420.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "Live Save States",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            statusNotice?.let { notice ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.Romm300,
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+
+            slots.forEachIndexed { idx, slot ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TvOutlinedButton(
+                        onClick = { onSaveState(slot) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier),
+                    ) {
+                        Text("Save #$slot")
+                    }
+                    TvOutlinedButton(
+                        onClick = { onLoadState(slot) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Load #$slot")
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                Text("Back")
+            }
+        }
+    }
+}
+
+/**
+ * Native Android [AudioTrack] sink bridged into Selkies via `@JavascriptInterface`
+ * (`window.RommNativeAudio`).
+ *
+ * Bypasses Chromium WebView's WebAudio `AudioWorklet` / `PushPullFIFO`, which suffers
+ * severe 512ms periodic underflows (`requestedFrames=8192`) on ARMv7 Android TV devices
+ * when H.265 video decoding runs concurrently. Receives decoded 48 kHz stereo PCM directly
+ * from Selkies's Audio Decoder Worker and writes it to a native `USAGE_GAME` [AudioTrack]
+ * on a dedicated `THREAD_PRIORITY_AUDIO` thread.
+ */
+internal class NativeStreamAudioBridge {
+    // Keep software queue minimal (~30ms max for 10ms packets) so startup bursts or
+    // slight clock drift never accumulate audible A/V lag.
+    private val queue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(3)
+    private val running = AtomicBoolean(false)
+    @Volatile
+    private var volume = 1f
+    @Volatile
+    private var muted = false
+    @Volatile
+    private var audioTrack: AudioTrack? = null
+    private var writerThread: Thread? = null
+
+    @Synchronized
+    private fun ensureStarted() {
+        if (running.get()) return
+        val sampleRate = 48_000
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(3_840) // >= 20ms
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(minBuf)
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        // Trim the active write threshold well below deep-buffer minBuf (e.g. 12,312 frames /
+        // 256.5ms on HDMI) down to ~2x HAL burst (~2,048 frames = 42.7ms) and lower the Android 12+
+        // startThresholdInFrames so AudioTrack starts outputting after ~20ms instead of holding a
+        // permanent quarter-second backlog for the entire session.
+        val capacityFrames = track.bufferCapacityInFrames
+        val desiredFrames = 2_048.coerceAtMost(capacityFrames)
+        val setResult = track.setBufferSizeInFrames(desiredFrames)
+        val effectiveFrames = if (setResult > 0) setResult else track.bufferSizeInFrames
+        val appliedStartThreshold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val targetStart = (effectiveFrames / 2).coerceIn(960.coerceAtMost(effectiveFrames), effectiveFrames)
+            track.startThresholdInFrames = targetStart
+            track.startThresholdInFrames
+        } else {
+            -1
+        }
+
+        track.setVolume(if (muted) 0f else volume)
+        track.play()
+        audioTrack = track
+        running.set(true)
+
+        writerThread = Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            } catch (_: Exception) {}
+            while (running.get()) {
+                val chunk = try {
+                    queue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    break
+                } ?: continue
+                val t = audioTrack ?: break
+                try {
+                    t.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                } catch (e: Exception) {
+                    Log.w(TAG, "NativeStreamAudioBridge write failed", e)
+                }
+            }
+        }, "romm-stream-audio").apply {
+            isDaemon = true
+            start()
+        }
+        Log.i(
+            TAG,
+            "NativeStreamAudioBridge started: 48000Hz stereo lowLatency minBuf=$minBuf " +
+                "capacityFrames=$capacityFrames effectiveFrames=$effectiveFrames " +
+                "startThreshold=$appliedStartThreshold",
+        )
+    }
+
+    @JavascriptInterface
+    fun pushPcm(base64Pcm16: String) {
+        if (base64Pcm16.isEmpty()) return
+        if (!running.get()) ensureStarted()
+        val bytes = try {
+            Base64.decode(base64Pcm16, Base64.DEFAULT)
+        } catch (_: Exception) {
+            return
+        }
+        if (bytes.isEmpty()) return
+        // Bounded drop-oldest to cap latency if audio arrives faster than playback.
+        while (!queue.offer(bytes)) {
+            queue.poll()
+        }
+    }
+
+    @JavascriptInterface
+    fun setVolume(level: Float) {
+        volume = level.coerceIn(0f, 1f)
+        audioTrack?.let { runCatching { it.setVolume(if (muted) 0f else volume) } }
+    }
+
+    @JavascriptInterface
+    fun setMute(isMuted: Boolean) {
+        muted = isMuted
+        audioTrack?.let { runCatching { it.setVolume(if (muted) 0f else volume) } }
+    }
+
+    @Synchronized
+    fun release() {
+        running.set(false)
+        queue.clear()
+        writerThread?.interrupt()
+        writerThread = null
+        audioTrack?.let { track ->
+            runCatching {
+                track.pause()
+                track.flush()
+                track.stop()
+                track.release()
+            }
+        }
+        audioTrack = null
+    }
+}
+
+/**
+ * Patches `selkies-core.js` so decoded 48 kHz stereo PCM audio routes directly to Android's
+ * native [NativeStreamAudioBridge] (`window.RommNativeAudio`), completely bypassing Chromium
+ * WebView's `AudioWorklet` / `PushPullFIFO` (which underflows every ~512ms on ARMv7 Android TV
+ * during H.265 decoding). Falls back cleanly to widened WebAudio buffers if the bridge is absent.
+ */
+internal fun patchSelkiesAudioBufferForAndroidTv(js: String): String {
+    if (!js.contains("AudioFrameProcessor") || !js.contains("MAX_BUFFER_PACKETS")) return js
+    val nativeBridgeFn =
+        """(function(){try{if(!document.getElementById("romm-hide-selkies-ui")){var st=document.createElement("style");st.id="romm-hide-selkies-ui";st.textContent="#dashboard-root{display:none!important;visibility:hidden!important;pointer-events:none!important;}";(document.head||document.documentElement).appendChild(st);}}catch(e){}})();""" +
+            """const __rommNativeAudio=()=>{try{return window.RommNativeAudio||(window.parent&&window.parent.RommNativeAudio)||null}catch(e){return null}};""" +
+            """const __rommPushPcm=(buf)=>{const na=__rommNativeAudio();if(!na||!buf)return false;const f=new Float32Array(buf);const b=new Uint8Array(f.length*2);for(let i=0;i<f.length;i++){let s=f[i];if(s>1)s=1;else if(s<-1)s=-1;const v=s<0?(s*32768)|0:(s*32767)|0;b[i*2]=v&255;b[i*2+1]=(v>>8)&255;}let str="";const CHUNK=8192;for(let i=0;i<b.length;i+=CHUNK){str+=String.fromCharCode.apply(null,b.subarray(i,i+CHUNK));}na.pushPcm(btoa(str));return true;};"""
+
+    return (nativeBridgeFn + js)
+        .replace(
+            "function be(){if(!s||!y)return;",
+            "function be(){if(__rommNativeAudio()){return}if(!s||!y)return;",
+        )
+        .replace(
+            "_.gain.value=v,",
+            "_.gain.value=__rommNativeAudio()?0:v,",
+        )
+        .replace(
+            "else if(t===`decodedAudioData`){let t=e.data.pcmBuffer;t&&y&&h&&h.state===`running`&&window.currentAudioBufferDuration<80&&y.postMessage(e.data.quiet?{audioData:t,quiet:!0}:{audioData:t},[t])}",
+            "else if(t===`decodedAudioData`){let t=e.data.pcmBuffer;if(t&&!__rommPushPcm(t)&&y&&h&&h.state===`running`&&window.currentAudioBufferDuration<550){y.postMessage(e.data.quiet?{audioData:t,quiet:!0}:{audioData:t},[t])}}",
+        )
+        .replace(
+            "_.gain.setValueAtTime(v,h.currentTime)",
+            "(__rommNativeAudio()?(__rommNativeAudio().setMute(false),__rommNativeAudio().setVolume(v)):_.gain.setValueAtTime(v,h.currentTime))",
+        )
+        .replace(
+            "_.gain.setValueAtTime(0,h.currentTime)",
+            "(__rommNativeAudio()?__rommNativeAudio().setMute(true):_.gain.setValueAtTime(0,h.currentTime))",
+        )
+        .replace("this.TARGET_MIN = 2;", "this.TARGET_MIN = packets(260);")
+        .replace("this.TARGET_MAX = 1 + packets(50);", "this.TARGET_MAX = 1 + packets(380);")
+        .replace("this.MAX_BUFFER_PACKETS = this.TARGET_MAX + packets(20);", "this.MAX_BUFFER_PACKETS = this.TARGET_MAX + packets(200);")
+        .replace("window.currentAudioBufferDuration<80", "window.currentAudioBufferDuration<550")
+        .replace("window.currentAudioBufferDuration>=80", "window.currentAudioBufferDuration>=550")
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun StreamWebViewContainer(
+    roomUrl: String,
+    httpClient: okhttp3.OkHttpClient,
+    nativeAudioBridge: NativeStreamAudioBridge,
+    onWebViewCreated: (WebView) -> Unit,
+    onStreamPageReady: () -> Unit,
+) {
+    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { context ->
+            WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                setBackgroundColor(AndroidColor.BLACK)
+                isFocusable = true
+                isFocusableInTouchMode = true
+                addJavascriptInterface(nativeAudioBridge, "RommNativeAudio")
+                // Do NOT force LAYER_TYPE_HARDWARE on WebView: the activity window is already
+                // hardware-accelerated, and forcing an offscreen hardware layer breaks WebCodecs /
+                // WebRTC / canvas video surfaces inside Selkies on Android TV (black screen).
+
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(this, true)
+
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    userAgentString = userAgentString.replace("; wv)", ")")
+                }
+
+                webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest?) {
+                        // Selkies audio/WebRTC stream playback may request protected media or audio output.
+                        request?.grant(request.resources)
+                    }
+
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        consoleMessage?.let {
+                            Log.d(TAG, "WebView[${it.messageLevel()}]: ${it.message()} (${it.sourceId()}:${it.lineNumber()})")
+                        }
+                        return true
+                    }
+                }
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
+                        if (request.method.equals("GET", ignoreCase = true) &&
+                            url.substringBefore('?').endsWith("/selkies-core.js")
+                        ) {
+                            try {
+                                val req = okhttp3.Request.Builder().url(url).get().build()
+                                httpClient.newCall(req).execute().use { resp ->
+                                    if (resp.isSuccessful) {
+                                        val body = resp.body?.string()
+                                        if (body != null) {
+                                            val patched = patchSelkiesAudioBufferForAndroidTv(body)
+                                            Log.i(TAG, "Patched selkies-core.js audio buffer for Android TV WebView (changed=${patched != body})")
+                                            return WebResourceResponse(
+                                                "application/javascript",
+                                                "utf-8",
+                                                200,
+                                                "OK",
+                                                mapOf(
+                                                    "Access-Control-Allow-Origin" to "*",
+                                                    "Cache-Control" to "no-store",
+                                                ),
+                                                patched.byteInputStream(Charsets.UTF_8),
+                                            )
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed to intercept/patch selkies-core.js; falling back to default load", e)
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        Log.i(TAG, "Stream WebView loaded: $url")
+                        // Hide Selkies / Webstation overlay chrome (purple sidebar handle,
+                        // floating keyboard button, chat/video strips) so only the full-screen
+                        // game canvas renders inside our native streaming Activity.
+                        view?.evaluateJavascript(HIDE_SELKIES_UI_JS, null)
+                        view?.requestFocus()
+                        onStreamPageReady()
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?,
+                    ) {
+                        Log.w(TAG, "Stream WebView error on ${request?.url}: ${error?.description}")
+                    }
+                }
+
+                onWebViewCreated(this)
+                lastLoadedUrl = roomUrl
+                loadUrl(roomUrl)
+                requestFocus()
+            }
+        },
+        update = { webView ->
+            if (lastLoadedUrl != roomUrl) {
+                lastLoadedUrl = roomUrl
+                webView.loadUrl(roomUrl)
+            }
+        },
+    )
+}

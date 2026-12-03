@@ -118,7 +118,8 @@ class DesktopSaveLaunchSynchronizer(
         }
 
         return when (operation.action) {
-            SyncAction.NO_OP -> {
+            SyncAction.NO_OP,
+            SyncAction.DELETE -> {
                 saveState.upsert(mergeAgreedMetadata(existingReplica, request, scope, operation, localBytes))
                     .getOrThrow()
                 completeSession(origin, negotiation.sessionId, completed = 1, failed = 0)

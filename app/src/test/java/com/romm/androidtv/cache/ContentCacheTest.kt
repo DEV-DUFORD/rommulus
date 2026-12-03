@@ -269,6 +269,34 @@ class ContentCacheTest {
     }
 
     @Test
+    fun `clearDownloadedRoms deletes ROM files and extracted archives while keeping firmware intact`() {
+        val romDir = cache.contentDir(CacheEntryKind.ROM).apply { mkdirs() }
+        val fwDir = cache.contentDir(CacheEntryKind.FIRMWARE).apply { mkdirs() }
+
+        val romFile = File(romDir, "game.z64").apply { writeBytes(ByteArray(128)) }
+        val extractedDir = File(romDir, "extracted/rom_1").apply { mkdirs() }
+        val extractedFile = File(extractedDir, "disc.bin").apply { writeBytes(ByteArray(256)) }
+        val fwFile = File(fwDir, "scph5501.bin").apply { writeBytes(ByteArray(64)) }
+
+        val romKey = cache.key(CacheEntryKind.ROM, "s", "u", 10)
+        val fwKey = cache.key(CacheEntryKind.FIRMWARE, "s", "u", 99)
+        cache.record(romKey, CacheEntryKind.ROM, "s", "u", 10, "", "h10", romFile, title = "Game")
+        cache.record(fwKey, CacheEntryKind.FIRMWARE, "s", "u", 99, "", "h99", fwFile)
+
+        assertThat(cache.downloadedRomsTotalSizeBytes()).isEqualTo(128L + 256L)
+
+        val cleared = cache.clearDownloadedRoms()
+
+        assertThat(cleared).isEqualTo(1)
+        assertThat(romFile).doesNotExist()
+        assertThat(extractedFile).doesNotExist()
+        assertThat(cache.downloadedRoms()).isEmpty()
+        assertThat(cache.downloadedRomsTotalSizeBytes()).isEqualTo(0L)
+        assertThat(fwFile).exists()
+        assertThat(cache.findValidEntry(fwKey)).isNotNull()
+    }
+
+    @Test
     fun `sweeps orphaned temp files left by a killed download at construction time`() {
         val dir = cache.contentDir(CacheEntryKind.ROM).apply { mkdirs() }
         File(dir, "orphan.bin${AtomicFileStore.TEMP_SUFFIX}").writeText("stale")

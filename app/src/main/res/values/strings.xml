@@ -86,6 +86,12 @@
     <string name="onboarding_login_error_empty">Username and password are required</string>
     <string name="onboarding_server_error_persistence">Could not save this server address. Please try again.</string>
     <string name="onboarding_qr_heading">Or sign in with your phone</string>
+    <string name="onboarding_qr_heading_oidc">Sign in with OIDC / Browser</string>
+    <string name="onboarding_oidc_only_instruction">This server uses OIDC sign-in. Scan the QR code or open the link in a browser to sign in and approve this device.</string>
+    <string name="onboarding_oidc_only_instruction_provider">This server uses %1$s (OIDC) sign-in. Scan the QR code or open the link in a browser to sign in and approve this device.</string>
+    <string name="onboarding_qr_open_browser">Open in Browser</string>
+    <string name="onboarding_qr_open_browser_oidc">Sign in with Browser (OIDC)</string>
+    <string name="onboarding_qr_open_browser_oidc_provider">Sign in with %1$s</string>
     <string name="onboarding_qr_loading">Preparing secure sign-in…</string>
     <string name="onboarding_qr_instruction">Scan this code, sign in to RomM, then approve this device.</string>
     <string name="onboarding_qr_code_label">Pairing code: %1$s</string>

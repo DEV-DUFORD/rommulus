@@ -14,13 +14,15 @@ data class HeartbeatResponse(
     val setupComplete: Boolean,
     val userpassEnabled: Boolean,
     val emulatorJsEnabled: Boolean,
-    val rawMessage: String? = null
+    val rawMessage: String? = null,
+    val oidcEnabled: Boolean = false,
+    val oidcProvider: String? = null,
 ) {
     /** Whether the server is reachable and returned a structurally valid heartbeat. */
     fun isReachable(): Boolean = version != null || setupComplete != false
 
-    /** Whether we can proceed to login (setup done + userpass enabled). */
-    fun canLogin(): Boolean = setupComplete && userpassEnabled
+    /** Whether we can proceed to login (setup done + password or OIDC auth enabled). */
+    fun canLogin(): Boolean = setupComplete && (userpassEnabled || oidcEnabled)
 
     /** Human-readable status summary for the TV screen. */
     fun statusSummary(): String {

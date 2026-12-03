@@ -226,7 +226,7 @@ class FilesystemCandidateAdoptionHelper : CandidateAdoptionHelper {
                     userKey = scope.userKey,
                     romId = scope.romId,
                     romHash = scope.romHash,
-                    slot = "autosave",
+                    slot = scope.slot,
                     candidateIdentifier = candidateMetadata.rommSaveId,
                     nowEpochMs = System.currentTimeMillis(),
                 )
@@ -277,15 +277,16 @@ class FilesystemCandidateAdoptionHelper : CandidateAdoptionHelper {
      */
     private fun parseScopeFromPath(path: String): Scope? {
         val parts = path.split('/')
-        // Expected structure: [..., "saves", serverKey, userKey, romId, romHash, "autosave", filename]
+        // Expected structure: [..., "saves", serverKey, userKey, romId, romHash, slot, filename]
         val savesIndex = parts.indexOf("saves")
         if (savesIndex < 0 || parts.size < savesIndex + 6) return null
         val serverKey = parts[savesIndex + 1]
         val userKey = parts[savesIndex + 2]
         val romId = parts[savesIndex + 3].toLongOrNull() ?: return null
         val romHash = parts[savesIndex + 4]
+        val slot = parts.getOrNull(savesIndex + 5)?.takeIf { it.isNotBlank() } ?: SavePathPolicy.AUTOSAVE_SLOT
         if (serverKey.isBlank() || userKey.isBlank() || romHash.isBlank()) return null
-        return Scope(serverKey, userKey, romId, romHash)
+        return Scope(serverKey, userKey, romId, romHash, slot)
     }
 
     private data class Scope(
@@ -293,5 +294,6 @@ class FilesystemCandidateAdoptionHelper : CandidateAdoptionHelper {
         val userKey: String,
         val romId: Long,
         val romHash: String,
+        val slot: String = SavePathPolicy.AUTOSAVE_SLOT,
     )
 }

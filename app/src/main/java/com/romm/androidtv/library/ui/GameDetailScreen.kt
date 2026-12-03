@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,6 +79,8 @@ import com.romm.androidtv.library.RomDetailUiState
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.library.isPlatformNativelySupported
 import com.romm.androidtv.platform.currentDeviceProfile
+import com.romm.androidtv.romm.StreamingConfig
+import com.romm.androidtv.romm.StreamingContainerConfig
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -152,6 +155,10 @@ fun GameDetailScreen(
     biosState: RequiredBiosState = RequiredBiosState.Ready,
     onCheckBios: (String) -> Unit = {},
     onOpenScreenshot: (List<String>, Int) -> Unit = { _, _ -> },
+    streamingConfig: StreamingConfig? = null,
+    onStream: (Long, String, StreamingContainerConfig, Boolean) -> Unit = { _, _, _, _ -> },
+    bearerTokenForVideo: String? = null,
+    serverOriginForVideo: String? = null,
     onBack: () -> Unit,
 ) {
     val state: RomDetailUiState by viewModel.uiState.collectAsState()
@@ -160,6 +167,16 @@ fun GameDetailScreen(
     val playButtonFocusRequester = remember { FocusRequester() }
     val favoriteFocusRequester = remember { FocusRequester() }
     val addFocusRequester = remember { FocusRequester() }
+    // Tracks whether playButtonFocusRequester is currently attached in composition
+    // (it is omitted on unsupported platforms, missing BIOS, offline-uncached, auth-expired,
+    // or when scrolled off-screen in LazyColumn). Passing an unattached FocusRequester to
+    // Modifier.focusProperties { down = ... } crashes Compose with IllegalStateException on
+    // D-pad Down from the action rail.
+    var isPlayButtonAttached by remember { mutableStateOf(false) }
+    var showVideoPreview by remember { mutableStateOf(false) }
+    var pendingStreamLaunch by remember {
+        mutableStateOf<Triple<Long, String, StreamingContainerConfig>?>(null)
+    }
 
     // Shared with the content's LazyColumn so the fixed rail overlay (which sits
     // outside the scrollable list) can scroll the page back to the top on request.
@@ -240,7 +257,13 @@ fun GameDetailScreen(
                 biosState = biosState,
                 onCheckBios = onCheckBios,
                 onOpenScreenshot = onOpenScreenshot,
+                streamingContainer = streamingConfig?.containerForPlatform(section.data.platformSlug),
+                onStream = { container ->
+                    pendingStreamLaunch = Triple(section.data.id, section.data.title, container)
+                },
+                onWatchVideo = { showVideoPreview = true },
                 playButtonFocusRequester = playButtonFocusRequester,
+                onPlayButtonAttachedChanged = { isPlayButtonAttached = it },
                 upFocusTarget = favoriteFocusRequester,
                 listState = contentListState,
             )
@@ -258,7 +281,7 @@ fun GameDetailScreen(
                     .padding(end = 32.dp, top = 24.dp),
                 favoriteFocusRequester = favoriteFocusRequester,
                 addFocusRequester = addFocusRequester,
-                downFocusTarget = playButtonFocusRequester,
+                downFocusTarget = if (isPlayButtonAttached) playButtonFocusRequester else null,
                 onScrollToTop = {
                     contentScrollScope.launch { contentListState.animateScrollToItem(0) }
                 },
@@ -309,7 +332,84 @@ fun GameDetailScreen(
                 onOk = viewModel::onAlertDismissed,
             )
         }
+
+        // ── Gameplay video preview overlay (issue #12) ───────────────────
+        if (showVideoPreview && loadedDetail != null &&
+            (!loadedDetail.videoUrl.isNullOrBlank() || !loadedDetail.youtubeVideoId.isNullOrBlank())
+        ) {
+            GameplayVideoPreviewDialog(
+                title = loadedDetail.title,
+                videoUrl = loadedDetail.videoUrl,
+                youtubeVideoId = loadedDetail.youtubeVideoId,
+                bearerToken = bearerTokenForVideo,
+                serverOrigin = serverOriginForVideo,
+                onDismiss = { showVideoPreview = false },
+            )
+        }
+
+        // ── Stream launch mode prompt (Single Player vs Multiplayer) ─────
+        pendingStreamLaunch?.let { (streamRomId, streamRomTitle, container) ->
+            StreamModePromptDialog(
+                gameTitle = streamRomTitle,
+                onStartSinglePlayer = {
+                    pendingStreamLaunch = null
+                    onStream(streamRomId, streamRomTitle, container, false)
+                },
+                onStartMultiplayer = {
+                    pendingStreamLaunch = null
+                    onStream(streamRomId, streamRomTitle, container, true)
+                },
+                onDismiss = { pendingStreamLaunch = null },
+            )
+        }
     }
+}
+
+@Composable
+private fun StreamModePromptDialog(
+    gameTitle: String,
+    onStartSinglePlayer: () -> Unit,
+    onStartMultiplayer: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val singlePlayerFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { singlePlayerFocus.requestFocusSafely() }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Start stream") },
+        text = {
+            Column {
+                Text(
+                    text = "Start $gameTitle in multiplayer mode so other players on your RomM server can join?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RommTvColors.TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                TvButton(
+                    onClick = onStartSinglePlayer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(singlePlayerFocus),
+                ) {
+                    Text("Single Player")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TvOutlinedButton(
+                    onClick = onStartMultiplayer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Multiplayer")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.tvButtonFocus()) {
+                Text("Cancel", color = RommTvColors.TextSecondary)
+            }
+        },
+    )
 }
 
 /** Maps the ViewModel's [FavoriteUiState] to the rail's [FavoriteRailState]. */
@@ -337,7 +437,11 @@ private fun GameDetailContent(
     biosState: RequiredBiosState,
     onCheckBios: (String) -> Unit,
     onOpenScreenshot: (List<String>, Int) -> Unit,
+    streamingContainer: StreamingContainerConfig?,
+    onStream: (StreamingContainerConfig) -> Unit,
+    onWatchVideo: () -> Unit,
     playButtonFocusRequester: FocusRequester,
+    onPlayButtonAttachedChanged: (Boolean) -> Unit,
     upFocusTarget: FocusRequester?,
     listState: LazyListState,
 ) {
@@ -409,15 +513,52 @@ private fun GameDetailContent(
                         )
                     }
                     Spacer(modifier = Modifier.height(20.dp))
+                    val hasVideoPreview = !rom.videoUrl.isNullOrBlank() || !rom.youtubeVideoId.isNullOrBlank()
+                    val canStream = streamingContainer != null && !isOffline && !isAuthExpired
                     if (isAuthExpired) {
                         AuthExpiredState(onLogin = onLogin, onDismiss = onDismissError)
                     } else if (!isPlatformNativelySupported(rom.platformSlug)) {
-                        // Proactive native "not supported yet" state (LIBRETRO_REFACTOR.md
-                        // section 13, Phase 6): checked up front from CoreManifest, not
-                        // discovered reactively only after a failed Play attempt.
-                        UnsupportedSystemState(platformDisplayName = rom.platformDisplayName)
+                        if (canStream && streamingContainer != null) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                StreamButton(
+                                    label = "Stream",
+                                    onClick = { onStream(streamingContainer) },
+                                    focusRequester = playButtonFocusRequester,
+                                    onAttachedChanged = onPlayButtonAttachedChanged,
+                                    upFocusTarget = upFocusTarget,
+                                )
+                                if (rom.siblingRoms.isNotEmpty()) {
+                                    ChooseVersionButton(onClick = { onChooseVersion(rom.id) }, enabled = true)
+                                }
+                                if (hasVideoPreview) {
+                                    WatchVideoButton(onClick = onWatchVideo)
+                                }
+                            }
+                            Text(
+                                text = "Streams remotely from your RomM server (${streamingContainer.label})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RommTvColors.TextSecondary,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        } else {
+                            // Proactive native "not supported yet" state (LIBRETRO_REFACTOR.md
+                            // section 13, Phase 6): checked up front from CoreManifest, not
+                            // discovered reactively only after a failed Play attempt.
+                            UnsupportedSystemState(platformDisplayName = rom.platformDisplayName)
+                            if (hasVideoPreview) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                WatchVideoButton(onClick = onWatchVideo)
+                            }
+                        }
                     } else if (rom.platformSlug == "segacd" && biosState !is RequiredBiosState.Ready) {
                         RequiredBiosUnavailableState(biosState)
+                        if (hasVideoPreview) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            WatchVideoButton(onClick = onWatchVideo)
+                        }
                     } else if (isOffline && !isAvailableOffline) {
                         DisabledPlayButton()
                         Text(
@@ -435,11 +576,23 @@ private fun GameDetailContent(
                                 onPlay = { onPlay(rom.id) },
                                 isStaging = isStaging,
                                 focusRequester = playButtonFocusRequester,
+                                onAttachedChanged = onPlayButtonAttachedChanged,
                                 upFocusTarget = upFocusTarget,
                             )
+                            if (canStream && streamingContainer != null) {
+                                SecondaryStreamButton(
+                                    label = "Stream",
+                                    onClick = { onStream(streamingContainer) },
+                                    enabled = !isStaging,
+                                    upFocusTarget = upFocusTarget,
+                                )
+                            }
                             ChooseSaveButton(onClick = { onChooseSave(rom.id) }, enabled = !isStaging)
                             if (rom.siblingRoms.isNotEmpty()) {
                                 ChooseVersionButton(onClick = { onChooseVersion(rom.id) }, enabled = !isStaging)
+                            }
+                            if (hasVideoPreview) {
+                                WatchVideoButton(onClick = onWatchVideo, enabled = !isStaging)
                             }
                         }
 
@@ -663,11 +816,17 @@ private fun PlayButton(
     onPlay: () -> Unit,
     isStaging: Boolean = false,
     focusRequester: FocusRequester,
+    onAttachedChanged: (Boolean) -> Unit = {},
     upFocusTarget: FocusRequester? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     var initialFocusRequested by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onAttachedChanged(true)
+        onDispose { onAttachedChanged(false) }
+    }
 
     // Request initial focus only once the button is actually attached and laid
     // out (it lives in a LazyColumn item, so requesting focus during the first
@@ -675,7 +834,7 @@ private fun PlayButton(
     // not initialized"). Deferred via a LaunchedEffect so it never runs mid-layout.
     LaunchedEffect(initialFocusRequested) {
         if (initialFocusRequested) {
-            focusRequester.requestFocus()
+            focusRequester.requestFocusSafely()
         }
     }
 
@@ -750,6 +909,135 @@ private fun PreparingDots(): String {
         label = "preparingDots",
     )
     return ".".repeat(dots.roundToInt())
+}
+
+@Composable
+private fun StreamButton(
+    label: String,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester,
+    onAttachedChanged: (Boolean) -> Unit = {},
+    upFocusTarget: FocusRequester? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    var initialFocusRequested by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onAttachedChanged(true)
+        onDispose { onAttachedChanged(false) }
+    }
+
+    LaunchedEffect(initialFocusRequested) {
+        if (initialFocusRequested) {
+            focusRequester.requestFocusSafely()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .focusRequester(focusRequester)
+            .onGloballyPositioned { initialFocusRequested = true }
+            .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (isFocused) RommTvColors.Romm500
+                else RommTvColors.Romm600.copy(alpha = 0.6f),
+            )
+            .tvFocusRing(isFocused)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 28.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = "▶  $label",
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+private fun SecondaryStreamButton(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    upFocusTarget: FocusRequester? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = Modifier
+            .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (!enabled) RommTvColors.NightLo
+                else if (isFocused) RommTvColors.Romm500
+                else RommTvColors.Romm600.copy(alpha = 0.6f),
+            )
+            .tvFocusRing(isFocused && enabled)
+            .then(
+                if (enabled) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 28.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = "▶  $label",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) Color.White else RommTvColors.TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun WatchVideoButton(onClick: () -> Unit, enabled: Boolean = true) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (!enabled) RommTvColors.NightLo
+                else if (isFocused) RommTvColors.NightHi
+                else RommTvColors.NightLo,
+            )
+            .border(
+                width = if (isFocused && enabled) 3.dp else 1.dp,
+                color = if (isFocused && enabled) RommTvColors.Romm300 else RommTvColors.TextSecondary.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(8.dp),
+            )
+            .then(
+                if (enabled) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = "Video Preview",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+        )
+    }
 }
 
 @Composable

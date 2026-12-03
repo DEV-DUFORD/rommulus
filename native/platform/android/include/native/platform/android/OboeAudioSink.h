@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 namespace romm {
 class AudioRingBuffer;  // Defined in the host tree; owned by the adapter.
@@ -56,6 +57,9 @@ public:
     void onErrorAfterClose(oboe::AudioStream* stream, oboe::Result error) override;
 
 private:
+    bool startLocked(const romm::audio::StartConfig& config);
+
+    std::mutex lifecycleMutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::unique_ptr<romm::AudioRingBuffer> ring_;
     double sampleRate_ = 0.0;
@@ -64,6 +68,7 @@ private:
     std::atomic<uint64_t> underrunFrames_{0};
     std::atomic<uint64_t> overrunFrames_{0};
     std::atomic<bool> restarting_{false};
+    std::atomic<bool> stopped_{false};
     std::atomic<bool> streamStartRequested_{false};
 };
 

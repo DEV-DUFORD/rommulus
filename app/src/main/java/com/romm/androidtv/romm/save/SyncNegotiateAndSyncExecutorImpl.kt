@@ -108,7 +108,7 @@ class SyncNegotiateAndSyncExecutorImpl(
                         fileName = negotiateFileName,
                         slot = op.slot,
                         emulator = negotiateCoreId,
-                        contentHash = replica.localHash,
+                        contentHash = com.romm.androidtv.emulation.model.md5Hex(localBytes),
                         updatedAt = Instant.ofEpochMilli(replica.localWrittenAtEpochMs),
                         fileSizeBytes = localBytes.size.toLong(),
                     )
@@ -151,7 +151,8 @@ class SyncNegotiateAndSyncExecutorImpl(
             // --- Execute the returned action ---
             val (completed, failed) = when (operation.action) {
                 SyncAction.UPLOAD -> executeUploadAction(op, replica, deviceIdentity, origin, negotiateFileName, now, currentAttempt)
-                SyncAction.NO_OP -> executeNoOpAction(op, replica, operation, now, currentAttempt)
+                SyncAction.NO_OP,
+                SyncAction.DELETE -> executeNoOpAction(op, replica, operation, now, currentAttempt)
                 SyncAction.DOWNLOAD -> executeDownloadAction(op, replica, negotiateCoreId, deviceIdentity, origin, negotiation, operation, now, currentAttempt)
                 SyncAction.CONFLICT -> executeConflictAction(op, replica, operation, now, currentAttempt)
             }
@@ -196,6 +197,7 @@ class SyncNegotiateAndSyncExecutorImpl(
             // May be disabled by the user via Settings → Advanced → "Auto-clean uploaded saves".
             autocleanup = shouldAutoclean(),
             autocleanupLimit = 5,
+            contentHash = com.romm.androidtv.emulation.model.md5Hex(sramBytes),
         )
         val uploadResult = uploadCaller.call(origin, uploadRequest)
 

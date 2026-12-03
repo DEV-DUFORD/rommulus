@@ -164,6 +164,76 @@ class ContentCache(
     /** Total size in bytes of every currently-recorded cache entry. */
     fun totalSizeBytes(): Long = database.all().sumOf { it.sizeBytes }
 
+    /**
+     * Total disk size in bytes of all cached ROM files, including extracted archives
+     * under `roms/extracted/`. Excludes firmware/BIOS files and local saves.
+     */
+    fun downloadedRomsTotalSizeBytes(): Long {
+        val seenPaths = mutableSetOf<String>()
+        var total = 0L
+        val romDir = contentDir(CacheEntryKind.ROM)
+        if (romDir.isDirectory) {
+            romDir.walkTopDown()
+                .filter { it.isFile }
+                .forEach { file ->
+                    if (seenPaths.add(file.absolutePath)) {
+                        total += file.length()
+                    }
+                }
+        }
+        database.all()
+            .asSequence()
+            .filter { it.kind == CacheEntryKind.ROM }
+            .forEach { entry ->
+                val file = File(entry.absolutePath)
+                if (file.isFile && seenPaths.add(file.absolutePath)) {
+                    total += file.length()
+                }
+            }
+        return total
+    }
+
+    /**
+     * Removes all cached ROM files (including extracted archives under `roms/`) and
+     * their index records. Never touches firmware/BIOS cache entries or local saves.
+     *
+     * Follows the same crash-safe invariant as [evictIfOverQuota]: a database record
+     * is only removed once its backing file is actually deleted.
+     *
+     * Returns the number of ROM index entries cleared.
+     */
+    fun clearDownloadedRoms(): Int {
+        val romEntries = database.all().filter { it.kind == CacheEntryKind.ROM }
+        var clearedCount = 0
+        val failedPaths = mutableSetOf<String>()
+
+        for (entry in romEntries) {
+            val file = File(entry.absolutePath)
+            val deleted = !file.exists() || file.delete()
+            if (deleted) {
+                database.remove(entry.key)
+                clearedCount++
+            } else {
+                failedPaths += file.absolutePath
+            }
+        }
+
+        // Sweep any extracted archive directories or leftover files inside roms/
+        // without touching firmware/ or any file whose deletion failed above.
+        val romDir = contentDir(CacheEntryKind.ROM)
+        if (romDir.isDirectory) {
+            romDir.listFiles()?.forEach { child ->
+                if (child.absolutePath in failedPaths) return@forEach
+                if (failedPaths.any { it.startsWith(child.absolutePath + File.separator) }) {
+                    return@forEach
+                }
+                child.deleteRecursively()
+            }
+        }
+
+        return clearedCount
+    }
+
     /** Directory a given [kind] of content should be downloaded/staged into. */
     fun contentDir(kind: CacheEntryKind): File =
         File(cacheRoot, if (kind == CacheEntryKind.ROM) "roms" else "firmware")

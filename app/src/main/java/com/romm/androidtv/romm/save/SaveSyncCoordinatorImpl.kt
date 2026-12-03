@@ -117,7 +117,7 @@ class SaveSyncCoordinatorImpl(
                     fileName = request.fileName,
                     slot = request.slot,
                     emulator = request.coreId,
-                    contentHash = existingReplica.localHash,
+                    contentHash = com.romm.androidtv.emulation.model.md5Hex(localBytes),
                     updatedAt = Instant.ofEpochMilli(existingReplica.localWrittenAtEpochMs),
                     fileSizeBytes = localBytes.size.toLong(),
                 )
@@ -130,8 +130,15 @@ class SaveSyncCoordinatorImpl(
             val result = RommSyncApi.negotiateSync(client, origin, SyncNegotiateRequest(deviceId, clientSaves))
         ) {
             is SyncNegotiateResult.Success -> result.negotiation
-            is SyncNegotiateResult.Failure ->
+            is SyncNegotiateResult.Failure -> {
+                // Older RomM backends (< 4.9.0) do not implement /api/sync/negotiate (404/405).
+                // Allow launching locally instead of blocking playback on legacy servers.
+                if (result.error == RommApiError.NOT_FOUND || result.httpCode == 405) {
+                    Log.info("syncBeforeLaunch: negotiate endpoint unsupported (${result.httpCode}) — continuing locally")
+                    return@withContext SaveSyncOutcome.NoOpSynced(0L)
+                }
                 return@withContext saveOutcomeForFailure(result.error, result.httpCode)
+            }
         }
 
         val operation = negotiation.operations.firstOrNull { op ->
@@ -146,7 +153,10 @@ class SaveSyncCoordinatorImpl(
         }
 
         when (operation.action) {
-            SyncAction.NO_OP -> {
+            SyncAction.NO_OP,
+            SyncAction.DELETE -> {
+                // Treat RomM 5.4+ DELETE safely as non-destructive locally (never delete user's
+                // local save without explicit confirmation); settle metadata and report complete.
                 saveReplicaDao.upsert(
                     mergeAgreedMetadata(existingReplica, request, serverKey, userKey, operation, localBytes)
                 )
@@ -662,6 +672,18 @@ class SaveSyncCoordinatorImpl(
             }
             val downloadOperation = operation.copy(action = SyncAction.DOWNLOAD)
             return handleDownload(request, serverKey, userKey, origin, deviceId, negotiation, downloadOperation, existingReplica)
+        }
+
+        // Skip redundant upload when local bytes already match the server's save hash (issue #13).
+        val serverHash = operation.serverContentHash
+        if (serverHash != null &&
+            com.romm.androidtv.emulation.model.md5Hex(localBytes).equals(serverHash, ignoreCase = true)
+        ) {
+            saveReplicaDao.upsert(
+                mergeAgreedMetadata(existingReplica, request, serverKey, userKey, operation, localBytes)
+            )
+            completeSession(origin, negotiation.sessionId, completed = 1, failed = 0)
+            return SaveSyncOutcome.NoOpSynced(negotiation.sessionId)
         }
 
         // Idempotent resume (section 11.4 dedupe rule): drop any queued operation for an older

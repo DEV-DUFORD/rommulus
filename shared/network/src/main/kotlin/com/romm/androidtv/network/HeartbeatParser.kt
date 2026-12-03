@@ -27,12 +27,21 @@ data class HeartbeatJson(
     val SYSTEM: SystemSection? = null,
     val EMULATION: EmulationSection? = null,
     val FRONTEND: FrontendSection? = null,
+    val OIDC: OidcSection? = null,
     // Legacy flat fields (pre-RomM 5 compatibility)
     val version: String? = null,
     val setup_complete: Boolean? = null,
     val userpass_enabled: Boolean? = false,
     val emulatorjs_enabled: Boolean? = false,
     val message: String? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class OidcSection(
+    @Json(name = "ENABLED")
+    val enabled: Boolean = false,
+    @Json(name = "PROVIDER")
+    val provider: String? = null,
 )
 
 @JsonClass(generateAdapter = false)
@@ -97,13 +106,18 @@ object HeartbeatParser {
                     else -> false
                 }
 
+                val oidcEnabled = json.OIDC?.enabled == true
+                val oidcProvider = json.OIDC?.provider?.takeIf { it.isNotBlank() }
+
                 HeartbeatParseResult(
                     HeartbeatResponse(
                         version = version,
                         setupComplete = setupComplete,
                         userpassEnabled = userpassEnabled,
                         emulatorJsEnabled = emulatorJsEnabled,
-                        rawMessage = json.message
+                        rawMessage = json.message,
+                        oidcEnabled = oidcEnabled,
+                        oidcProvider = oidcProvider,
                     ),
                     null
                 )

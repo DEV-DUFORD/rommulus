@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -31,6 +32,8 @@ class SearchPresenter(
     private val supportedCoreAbis: Set<String> = ANDROID_CORE_ABIS,
     hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
     refreshEvents: Flow<Unit>? = null,
+    private val extraSupportedSlugs: () -> Set<String> = { emptySet() },
+    extraSupportedSlugsFlow: Flow<Set<String>>? = null,
 ) {
 
     private val _uiState = MutableStateFlow(SearchUiState())
@@ -49,6 +52,11 @@ class SearchPresenter(
         hideUnsupportedSystemsFlow?.let { flow ->
             scope.launch {
                 flow.drop(1).collect { refresh() }
+            }
+        }
+        extraSupportedSlugsFlow?.let { flow ->
+            scope.launch {
+                flow.distinctUntilChanged().drop(1).collect { refresh() }
             }
         }
         refreshEvents?.let { events ->
@@ -110,6 +118,7 @@ class SearchPresenter(
 
         searchJob = scope.launch {
             val isHidingUnsupported = hideUnsupportedSystems() // Snapshot once for this operation.
+            val extraSlugs = extraSupportedSlugs()
             _uiState.value = current.copy(isLoading = true, hideUnsupportedSystems = isHidingUnsupported)
             when (val result = repository.fetchRomsPage(
                 RomQuery.Search(activeTerm),
@@ -129,6 +138,7 @@ class SearchPresenter(
                                     result.data.roms.filterUnsupportedIfHidden(
                                         isHidingUnsupported,
                                         supportedCoreAbis,
+                                        extraSlugs,
                                     )
                                 )
                                 .distinctBy { it.id },
@@ -174,6 +184,7 @@ class SearchPresenter(
 
         searchJob = scope.launch {
             val isHidingUnsupported = hideUnsupportedSystems() // Snapshot once for this operation.
+            val extraSlugs = extraSupportedSlugs()
             _uiState.value = SearchUiState(
                 query = rawQuery,
                 activeQuery = normalizedTerm,
@@ -192,6 +203,7 @@ class SearchPresenter(
                             roms = result.data.roms.filterUnsupportedIfHidden(
                                 isHidingUnsupported,
                                 supportedCoreAbis,
+                                extraSlugs,
                             ),
                             rawFetchedCount = result.data.roms.size,
                             total = result.data.total,

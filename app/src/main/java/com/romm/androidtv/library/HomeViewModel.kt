@@ -19,6 +19,8 @@ class HomeViewModel(
     hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
     refreshEvents: Flow<Unit>? = null,
     onRetrySucceeded: () -> Unit = {},
+    extraSupportedSlugs: () -> Set<String> = { emptySet() },
+    extraSupportedSlugsFlow: Flow<Set<String>>? = null,
 ) : ViewModel() {
 
     private val presenter = HomePresenter(
@@ -28,6 +30,8 @@ class HomeViewModel(
         hideUnsupportedSystemsFlow = hideUnsupportedSystemsFlow,
         refreshEvents = refreshEvents,
         onRetrySucceeded = onRetrySucceeded,
+        extraSupportedSlugs = extraSupportedSlugs,
+        extraSupportedSlugsFlow = extraSupportedSlugsFlow,
     )
 
     val uiState: StateFlow<HomeUiState> = presenter.uiState
@@ -63,6 +67,8 @@ class HomeViewModel(
         private val hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
         private val refreshEvents: Flow<Unit>? = null,
         private val onRetrySucceeded: () -> Unit = {},
+        private val extraSupportedSlugs: () -> Set<String> = { emptySet() },
+        private val extraSupportedSlugsFlow: Flow<Set<String>>? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -72,6 +78,8 @@ class HomeViewModel(
                 hideUnsupportedSystemsFlow,
                 refreshEvents,
                 onRetrySucceeded,
+                extraSupportedSlugs,
+                extraSupportedSlugsFlow,
             ) as T
         }
     }

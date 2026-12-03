@@ -88,6 +88,7 @@ class SaveLaunchOrchestrator(
         @Suppress("UNUSED_PARAMETER") coreBuildRevision: String, // Intentionally resolved from CoreManifest internally.
         expectedSramSizeBytes: Long?,
         fileName: String,
+        slot: String = SavePathPolicy.AUTOSAVE_SLOT,
     ): PreparationResult {
         // Resolve authoritative core build revision from CoreManifest — never fabricate.
         val coreFinding = CoreManifest.findById(coreId)
@@ -102,6 +103,7 @@ class SaveLaunchOrchestrator(
                 SaveSyncRequest(
                     romId = romId,
                     romHash = romHash,
+                    slot = slot,
                     coreId = coreId,
                     coreBuildRevision = resolvedCoreBuildRevision,
                     expectedSramSizeBytes = expectedSramSizeBytes,
@@ -136,6 +138,7 @@ class SaveLaunchOrchestrator(
         chosenSaveId: Long,
         chosenSaveEmulator: String?,
         chosenSaveContentHash: String?,
+        slot: String = SavePathPolicy.AUTOSAVE_SLOT,
     ): PreparationResult {
         val coreFinding = CoreManifest.findById(coreId)
             ?: return PreparationResult.Failed("No approved core manifest for $coreId")
@@ -149,6 +152,7 @@ class SaveLaunchOrchestrator(
                 com.romm.androidtv.romm.save.AdoptSaveRequest(
                     romId = romId,
                     romHash = romHash,
+                    slot = slot,
                     coreId = coreId,
                     coreBuildRevision = resolvedCoreBuildRevision,
                     expectedSramSizeBytes = expectedSramSizeBytes,

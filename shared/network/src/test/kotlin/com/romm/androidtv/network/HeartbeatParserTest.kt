@@ -212,6 +212,22 @@ class HeartbeatParserTest {
             assertThat(result.response).isNotNull
             assertThat(result.response!!.version).isEqualTo("5.0.0")
         }
+
+        @Test
+        @DisplayName("parses OIDC section when DISABLE_USERPASS_LOGIN is true")
+        fun `parses oidc enabled server`() {
+            val json = """{
+                "SYSTEM": { "VERSION": "5.4.1", "SHOW_SETUP_WIZARD": false },
+                "FRONTEND": { "DISABLE_USERPASS_LOGIN": true },
+                "OIDC": { "ENABLED": true, "PROVIDER": "Authentik" }
+            }"""
+            val result = parser.parse(json)
+            assertThat(result.response).isNotNull
+            assertThat(result.response!!.userpassEnabled).isFalse()
+            assertThat(result.response!!.oidcEnabled).isTrue()
+            assertThat(result.response!!.oidcProvider).isEqualTo("Authentik")
+            assertThat(result.response!!.canLogin()).isTrue()
+        }
     }
 
     @Nested

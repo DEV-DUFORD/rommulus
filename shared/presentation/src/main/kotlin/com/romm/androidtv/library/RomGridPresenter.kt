@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
@@ -38,6 +39,8 @@ class RomGridPresenter(
     private val supportedCoreAbis: Set<String> = ANDROID_CORE_ABIS,
     hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
     refreshEvents: Flow<Unit>? = null,
+    private val extraSupportedSlugs: () -> Set<String> = { emptySet() },
+    extraSupportedSlugsFlow: Flow<Set<String>>? = null,
 ) {
 
     private val _uiState = MutableStateFlow(RomGridUiState())
@@ -62,6 +65,11 @@ class RomGridPresenter(
                 flow.drop(1).collect { refresh() }
             }
         }
+        extraSupportedSlugsFlow?.let { flow ->
+            scope.launch {
+                flow.distinctUntilChanged().drop(1).collect { refresh() }
+            }
+        }
         refreshEvents?.let { events ->
             scope.launch {
                 events.collect { refresh() }
@@ -78,10 +86,11 @@ class RomGridPresenter(
         _uiState.value = RomGridUiState()
         refreshJob = scope.launch {
             val hideFlag = hideUnsupportedSystems()
+            val extraSlugs = extraSupportedSlugs()
             val state = when (val result = repository.fetchRomsPage(query, PAGE_SIZE, offset = 0)) {
                 is LibraryResult.Success -> RomGridUiState(
                     section = SectionState.Loaded(
-                        result.data.roms.filterUnsupportedIfHidden(hideFlag, supportedCoreAbis),
+                        result.data.roms.filterUnsupportedIfHidden(hideFlag, supportedCoreAbis, extraSlugs),
                     ),
                     total = result.data.total,
                     rawFetchedCount = result.data.roms.size,
@@ -119,13 +128,14 @@ class RomGridPresenter(
         _uiState.value = current.copy(isLoadingMore = true)
         loadMoreJob = scope.launch {
             val hideFlag = hideUnsupportedSystems()
+            val extraSlugs = extraSupportedSlugs()
             when (val result = repository.fetchRomsPage(query, PAGE_SIZE, offset = current.rawFetchedCount)) {
                 is LibraryResult.Success -> {
                     // Only append if no newer refresh has begun since we started.
                     if (generation == capturedGeneration) {
                         val merged = (
                             loadedRoms +
-                                result.data.roms.filterUnsupportedIfHidden(hideFlag, supportedCoreAbis)
+                                result.data.roms.filterUnsupportedIfHidden(hideFlag, supportedCoreAbis, extraSlugs)
                             )
                             .distinctBy { it.id }
                         _uiState.value = _uiState.value.copy(

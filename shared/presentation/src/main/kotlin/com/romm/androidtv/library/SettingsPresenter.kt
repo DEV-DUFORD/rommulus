@@ -50,6 +50,8 @@ class SettingsPresenter(
     private val onSessionInvalidated: () -> Unit,
     private val getHideUnsupportedSystems: () -> Boolean = { false },
     private val setHideUnsupportedSystemsFn: (Boolean) -> Unit = {},
+    private val getShowStreamableGames: () -> Boolean = { true },
+    private val setShowStreamableGamesFn: (Boolean) -> Unit = {},
     private val getVerifySha1OnLaunch: () -> Boolean = { false },
     private val setVerifySha1OnLaunchFn: (Boolean) -> Unit = {},
     private val getAutocleanSavesOnUpload: () -> Boolean = { true },
@@ -99,6 +101,7 @@ class SettingsPresenter(
             currentOrigin = profile.origin,
             currentUsername = session?.username,
             hideUnsupportedSystems = getHideUnsupportedSystems(),
+            showStreamableGames = getShowStreamableGames(),
             verifySha1OnLaunch = getVerifySha1OnLaunch(),
             autocleanSavesOnUpload = getAutocleanSavesOnUpload(),
             onScreenGameControlsEnabled = getOnScreenGameControlsEnabled(),
@@ -111,6 +114,12 @@ class SettingsPresenter(
     fun onHideUnsupportedSystemsChanged(hide: Boolean) {
         setHideUnsupportedSystemsFn(hide)
         _uiState.value = _uiState.value.copy(hideUnsupportedSystems = hide)
+    }
+
+    /** Toggles whether server-streamable games are shown in the library and persists it immediately. */
+    fun onShowStreamableGamesChanged(show: Boolean) {
+        setShowStreamableGamesFn(show)
+        _uiState.value = _uiState.value.copy(showStreamableGames = show)
     }
 
     /** Toggles the opt-in "verify SHA-1 on launch" advanced setting and persists it immediately. */

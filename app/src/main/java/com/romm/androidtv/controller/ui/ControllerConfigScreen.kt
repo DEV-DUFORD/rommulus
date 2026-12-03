@@ -129,15 +129,18 @@ fun ControllerConfigScreen(
         initialListPositioned = true
     }
 
-    // Initial focus goes to the first binding row; tab changes still restore that tab's last row.
+    // Initial focus goes to the first binding row, but moving horizontally across
+    // player tabs (e.g. Controller 1 -> Controller 2) must keep focus on the tab bar
+    // rather than dropping back down to the mapping list (issue #11).
     LaunchedEffect(currentPlayer, initialListPositioned, listLaidOut) {
         if (!initialListPositioned || !listLaidOut) return@LaunchedEffect
+        if (focusedTabIndex.value != null) return@LaunchedEffect
         val requester = rowFocusRequesters[
             lastFocusedRowByPlayer[currentPlayer] to lastFocusedSlotByPlayer[currentPlayer]
         ]
         if (requester != null) {
             focusManager.clearFocus()
-            requester.requestFocus()
+            runCatching { requester.requestFocus() }
         }
     }
 
@@ -152,7 +155,7 @@ fun ControllerConfigScreen(
             ]
             if (requester != null) {
                 focusManager.clearFocus()
-                requester.requestFocus()
+                runCatching { requester.requestFocus() }
             }
         }
         wasCapturing = state.capture != null

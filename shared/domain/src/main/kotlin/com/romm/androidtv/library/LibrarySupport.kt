@@ -22,23 +22,38 @@ fun isPlatformNativelySupported(
 
 /**
  * Filters out ROMs whose platform has no approved native core, when [hide]
- * is true. Used by the opt-in "Hide unsupported-system games" Settings
- * toggle (off by default; LIBRETRO_REFACTOR.md section 13).
+ * is true — unless the platform is present in [extraSupportedSlugs] (e.g.
+ * remote-streamable platforms when "Show streamable games" is enabled).
  */
 fun List<LibraryRom>.filterUnsupportedIfHidden(
     hide: Boolean,
     supportedAbis: Set<String> = ANDROID_CORE_ABIS,
+    extraSupportedSlugs: Set<String> = emptySet(),
 ): List<LibraryRom> =
-    if (hide) filter { isPlatformNativelySupported(it.platformSlug, supportedAbis) } else this
+    if (hide) {
+        filter { rom ->
+            isPlatformNativelySupported(rom.platformSlug, supportedAbis) ||
+                (rom.platformSlug.isNotBlank() && rom.platformSlug.lowercase() in extraSupportedSlugs)
+        }
+    } else {
+        this
+    }
 
 /**
- * Filters out platforms that have no approved native core, when [hide] is true.
- * Used by the same Settings toggle to hide unsupported platform cards from the
- * Platforms grid on the Home screen. Named distinctly from the LibraryRom variant
- * to avoid JVM signature clashes (type-erased List<T> extensions).
+ * Filters out platforms that have no approved native core, when [hide] is true —
+ * unless the platform is present in [extraSupportedSlugs] (e.g. remote-streamable
+ * platforms when "Show streamable games" is enabled).
  */
 fun List<PlatformSummary>.filterUnsupportedPlatformsIfHidden(
     hide: Boolean,
     supportedAbis: Set<String> = ANDROID_CORE_ABIS,
+    extraSupportedSlugs: Set<String> = emptySet(),
 ): List<PlatformSummary> =
-    if (hide) filter { isPlatformNativelySupported(it.slug, supportedAbis) } else this
+    if (hide) {
+        filter { platform ->
+            isPlatformNativelySupported(platform.slug, supportedAbis) ||
+                (platform.slug.isNotBlank() && platform.slug.lowercase() in extraSupportedSlugs)
+        }
+    } else {
+        this
+    }

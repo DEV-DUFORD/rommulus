@@ -41,11 +41,34 @@ object SavePathPolicy {
         romId: Long,
         romHash: String,
         memoryId: String = SAVE_RAM_MEMORY_ID,
+    ): String = slotSramPath(
+        filesDir = filesDir,
+        serverKey = serverKey,
+        userKey = userKey,
+        romId = romId,
+        romHash = romHash,
+        slot = AUTOSAVE_SLOT,
+        memoryId = memoryId,
+    )
+
+    /**
+     * Returns the absolute path to the SRAM file for a specific save [slot]
+     * (e.g. `"autosave"`, `"slot-1"`, or a custom RomM save slot name).
+     */
+    fun slotSramPath(
+        filesDir: File,
+        serverKey: String,
+        userKey: String,
+        romId: Long,
+        romHash: String,
+        slot: String = AUTOSAVE_SLOT,
+        memoryId: String = SAVE_RAM_MEMORY_ID,
     ): String {
         require(serverKey.isNotBlank()) { "serverKey must not be blank" }
         require(userKey.isNotBlank()) { "userKey must not be blank" }
         require(romId > 0) { "romId must be a positive RomM ROM ID" }
         require(romHash.isNotBlank()) { "romHash must not be blank" }
+        val normalizedSlot = slot.trim().ifBlank { AUTOSAVE_SLOT }
 
         return File(
             filesDir,
@@ -55,7 +78,7 @@ object SavePathPolicy {
                 sanitizeSegment(userKey),
                 romId.toString(),
                 sanitizeSegment(romHash),
-                AUTOSAVE_SLOT,
+                sanitizeSegment(normalizedSlot),
                 "$memoryId.srm",
             ).joinToString(File.separator)
         ).absolutePath
@@ -79,4 +102,17 @@ object SavePathPolicy {
         segment.map { c -> if (c == '/' || c == '\\' || c == '\u0000') '_' else c }
             .joinToString("")
             .let { if (it == "." || it == "..") "_" else it }
+
+    /**
+     * Extracts the slot segment from a canonical save path structured as
+     * `.../saves/<serverKey>/<userKey>/<romId>/<romHash>/<slot>/<filename>`,
+     * falling back to [AUTOSAVE_SLOT] if the path doesn't match that layout.
+     */
+    fun extractSlotFromPath(path: String?): String {
+        if (path.isNullOrBlank()) return AUTOSAVE_SLOT
+        val parts = path.replace('\\', '/').split('/')
+        val savesIndex = parts.indexOf("saves")
+        if (savesIndex < 0 || parts.size <= savesIndex + 5) return AUTOSAVE_SLOT
+        return parts[savesIndex + 5].takeIf { it.isNotBlank() } ?: AUTOSAVE_SLOT
+    }
 }

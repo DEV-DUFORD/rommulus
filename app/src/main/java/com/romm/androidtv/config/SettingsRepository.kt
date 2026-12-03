@@ -81,6 +81,22 @@ class SettingsRepository(
     }
 
     /**
+     * When true (default), platforms that have an active remote streaming
+     * container configured on the RomM server remain visible in the library
+     * even when [hideUnsupportedSystems] is enabled, and the Stream action is
+     * shown on Game Detail.
+     */
+    fun showStreamableGames(): Boolean = prefs.getBoolean(KEY_SHOW_STREAMABLE, true)
+
+    private val _showStreamableGamesFlow = MutableStateFlow(showStreamableGames())
+    val showStreamableGamesFlow: StateFlow<Boolean> = _showStreamableGamesFlow.asStateFlow()
+
+    fun setShowStreamableGames(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_STREAMABLE, show).apply()
+        _showStreamableGamesFlow.value = show
+    }
+
+    /**
      * Advanced, opt-in integrity check (off by default): when true,
      * [com.romm.androidtv.romm.RomRepositoryImpl.stageForLaunch] verifies a
      * ROM's declared `sha1_hash` (pre-download for a raw file, post-extraction
@@ -256,6 +272,7 @@ class SettingsRepository(
         private const val KEY_THEME = "theme"
         private const val KEY_ORIGIN = "romm_origin"
         private const val KEY_HIDE_UNSUPPORTED = "hide_unsupported_systems"
+        private const val KEY_SHOW_STREAMABLE = "show_streamable_games"
         private const val KEY_VERIFY_SHA1 = "verify_sha1_on_launch"
         private const val KEY_AUTOCLEAN_SAVES = "autoclean_saves_on_upload"
         private const val KEY_SCANLINES_ENABLED = "video_scanlines_enabled"

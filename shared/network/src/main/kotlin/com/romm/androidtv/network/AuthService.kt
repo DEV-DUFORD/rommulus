@@ -60,7 +60,8 @@ sealed interface AuthFlowResult {
  */
 data class VerifiedUser(
     val username: String?,
-    val isAdmin: Boolean
+    val isAdmin: Boolean,
+    val oauthScopes: List<String> = emptyList(),
 )
 
 /**
@@ -71,7 +72,8 @@ internal data class VerifiedUserJson(
     val username: String? = null,
     val name: String? = null,
     val user: String? = null,
-    val admin: Boolean = false
+    val admin: Boolean = false,
+    val oauth_scopes: List<String>? = null,
 )
 
 /**
@@ -235,7 +237,7 @@ fun parseVerifiedUser(json: String): VerifiedUser {
             VerifiedUser(null, false)
         } else {
             val username = parsed.username ?: parsed.name ?: parsed.user
-            VerifiedUser(username, parsed.admin)
+            VerifiedUser(username, parsed.admin, parsed.oauth_scopes.orEmpty())
         }
     } catch (_: Exception) {
         VerifiedUser(null, false)

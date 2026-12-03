@@ -128,6 +128,10 @@ data class RomDetail(
      * grouped any siblings for it server-side. Empty for the vast majority of roms.
      */
     val siblingRoms: List<SiblingRomInfo> = emptyList(),
+    /** YouTube video ID for a gameplay trailer/preview (from RomM `youtube_video_id` / IGDB). */
+    val youtubeVideoId: String? = null,
+    /** Direct gameplay video URL hosted on RomM (`path_video`) or metadata provider, if available. */
+    val videoUrl: String? = null,
 )
 
 /** One page of a paginated `GET /api/roms` query, e.g. for a platform/collection detail grid. */

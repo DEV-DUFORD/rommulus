@@ -106,7 +106,7 @@ data class SyncNegotiateRequest(
     val saves: List<ClientSaveState>,
 )
 
-enum class SyncAction { UPLOAD, DOWNLOAD, CONFLICT, NO_OP }
+enum class SyncAction { UPLOAD, DOWNLOAD, CONFLICT, NO_OP, DELETE }
 
 data class SyncOperation(
     val action: SyncAction,
@@ -275,6 +275,8 @@ data class SaveUploadRequest(
      */
     val autocleanup: Boolean = false,
     val autocleanupLimit: Int = 10,
+    /** MD5 hex digest of [bytes], sent as `content_hash` so RomM records the device baseline and deduplicates identical saves. */
+    val contentHash: String? = null,
 )
 
 data class ServerSaveInfo(
@@ -290,7 +292,26 @@ data class ServerSaveInfo(
     val contentHash: String?,
     val updatedAt: Instant?,
     val fileSizeBytes: Long,
+    val isFavorite: Boolean = false,
+    val labels: List<String> = emptyList(),
+    val originDeviceId: String? = null,
 )
+
+data class SaveSlotSummary(
+    val slot: String?,
+    val count: Int,
+    val latest: ServerSaveInfo?,
+)
+
+data class SaveSummaryInfo(
+    val totalCount: Int,
+    val slots: List<SaveSlotSummary>,
+)
+
+sealed interface SaveSummaryResult {
+    data class Success(val summary: SaveSummaryInfo) : SaveSummaryResult
+    data class Failure(val error: RommApiError, val httpCode: Int? = null) : SaveSummaryResult
+}
 
 sealed interface SaveUploadResult {
     data class Success(val save: ServerSaveInfo) : SaveUploadResult
@@ -324,6 +345,22 @@ internal data class SaveSchemaJson(
     val content_hash: String? = null,
     val updated_at: String? = null,
     val file_size_bytes: Long = 0,
+    val is_favorite: Boolean = false,
+    val labels: List<String>? = null,
+    val origin_device_id: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
+internal data class SlotSummaryJson(
+    val slot: String? = null,
+    val count: Int = 0,
+    val latest: SaveSchemaJson? = null,
+)
+
+@JsonClass(generateAdapter = false)
+internal data class SaveSummaryJson(
+    val total_count: Int = 0,
+    val slots: List<SlotSummaryJson>? = null,
 )
 
 data class ClientToken(val raw: String) {
@@ -442,6 +479,7 @@ object RommSyncApi {
                     "download" -> SyncAction.DOWNLOAD
                     "conflict" -> SyncAction.CONFLICT
                     "no_op" -> SyncAction.NO_OP
+                    "delete" -> SyncAction.DELETE
                     else -> return@mapNotNull null
                 }
                 SyncOperation(
@@ -477,16 +515,7 @@ object RommSyncApi {
     fun parseSaveSchema(body: String): ServerSaveInfo? = try {
         val json = saveSchemaAdapter.fromJson(body.trim())
         if (json == null || json.id <= 0) null
-        else ServerSaveInfo(
-            saveId = json.id,
-            romId = json.rom_id,
-            fileName = json.file_name,
-            slot = json.slot,
-            emulator = json.emulator,
-            contentHash = json.content_hash,
-            updatedAt = json.updated_at?.let(::parseInstantOrNull),
-            fileSizeBytes = json.file_size_bytes,
-        )
+        else json.toServerSaveInfo()
     } catch (_: Exception) {
         null
     }
@@ -494,21 +523,42 @@ object RommSyncApi {
     /** Parses a `GET /api/saves` list response body (a bare JSON array of save schemas). */
     fun parseSaveSchemaList(body: String): List<ServerSaveInfo>? = try {
         val json = saveSchemaListAdapter.fromJson(body.trim())
-        json?.filter { it.id > 0 }?.map { j ->
-            ServerSaveInfo(
-                saveId = j.id,
-                romId = j.rom_id,
-                fileName = j.file_name,
-                slot = j.slot,
-                emulator = j.emulator,
-                contentHash = j.content_hash,
-                updatedAt = j.updated_at?.let(::parseInstantOrNull),
-                fileSizeBytes = j.file_size_bytes,
-            )
-        }
+        json?.filter { it.id > 0 }?.map { it.toServerSaveInfo() }
     } catch (_: Exception) {
         null
     }
+
+    fun parseSaveSummary(body: String): SaveSummaryInfo? = try {
+        val adapter = moshi.adapter<SaveSummaryJson>()
+        val json = adapter.fromJson(body.trim())
+        if (json == null) null
+        else SaveSummaryInfo(
+            totalCount = json.total_count,
+            slots = json.slots.orEmpty().map { s ->
+                SaveSlotSummary(
+                    slot = s.slot,
+                    count = s.count,
+                    latest = s.latest?.takeIf { it.id > 0 }?.toServerSaveInfo(),
+                )
+            },
+        )
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun SaveSchemaJson.toServerSaveInfo(): ServerSaveInfo = ServerSaveInfo(
+        saveId = id,
+        romId = rom_id,
+        fileName = file_name,
+        slot = slot,
+        emulator = emulator,
+        contentHash = content_hash,
+        updatedAt = updated_at?.let(::parseInstantOrNull),
+        fileSizeBytes = file_size_bytes,
+        isFavorite = is_favorite,
+        labels = labels.orEmpty(),
+        originDeviceId = origin_device_id,
+    )
 
     private fun parseInstantOrNull(raw: String): Instant? = try {
         Instant.parse(raw)
@@ -551,7 +601,9 @@ object RommSyncApi {
             )
         )
         val body = payloadJson.toRequestBody("application/json".toMediaType())
-        val httpRequest = okhttp3.Request.Builder().url(url).post(body).build()
+        val reqBuilder = okhttp3.Request.Builder().url(url).post(body)
+        csrfTokenFor(client, url)?.let { reqBuilder.header("X-CSRFToken", it) }
+        val httpRequest = reqBuilder.build()
 
         return try {
             client.newCall(httpRequest).execute().use { response ->
@@ -791,7 +843,9 @@ object RommSyncApi {
             )
         )
         val body = payloadJson.toRequestBody("application/json".toMediaType())
-        val httpRequest = okhttp3.Request.Builder().url(url).post(body).build()
+        val reqBuilder = okhttp3.Request.Builder().url(url).post(body)
+        csrfTokenFor(client, url)?.let { reqBuilder.header("X-CSRFToken", it) }
+        val httpRequest = reqBuilder.build()
 
         return try {
             client.newCall(httpRequest).execute().use { response ->
@@ -836,7 +890,9 @@ object RommSyncApi {
             )
         )
         val body = payloadJson.toRequestBody("application/json".toMediaType())
-        val httpRequest = okhttp3.Request.Builder().url(url).post(body).build()
+        val reqBuilder = okhttp3.Request.Builder().url(url).post(body)
+        csrfTokenFor(client, url)?.let { reqBuilder.header("X-CSRFToken", it) }
+        val httpRequest = reqBuilder.build()
 
         return try {
             client.newCall(httpRequest).execute().use { response ->
@@ -880,7 +936,9 @@ object RommSyncApi {
             )
         )
         val body = payloadJson.toRequestBody("application/json".toMediaType())
-        val httpRequest = okhttp3.Request.Builder().url(url).post(body).build()
+        val reqBuilder = okhttp3.Request.Builder().url(url).post(body)
+        csrfTokenFor(client, url)?.let { reqBuilder.header("X-CSRFToken", it) }
+        val httpRequest = reqBuilder.build()
 
         return try {
             client.newCall(httpRequest).execute().use { response ->
@@ -920,6 +978,7 @@ object RommSyncApi {
         request.emulator?.let { urlBuilder.addQueryParameter("emulator", it) }
         request.slot?.let { urlBuilder.addQueryParameter("slot", it) }
         urlBuilder.addQueryParameter("device_id", request.deviceId)
+        request.contentHash?.takeIf { it.isNotBlank() }?.let { urlBuilder.addQueryParameter("content_hash", it) }
         request.sessionId?.let { urlBuilder.addQueryParameter("session_id", it.toString()) }
         urlBuilder.addQueryParameter("overwrite", request.overwrite.toString())
         if (request.autocleanup) {
@@ -936,7 +995,10 @@ object RommSyncApi {
             )
             .build()
 
-        val httpRequest = okhttp3.Request.Builder().url(urlBuilder.build()).post(multipart).build()
+        val builtUrl = urlBuilder.build()
+        val reqBuilder = okhttp3.Request.Builder().url(builtUrl).post(multipart)
+        csrfTokenFor(client, builtUrl.toString())?.let { reqBuilder.header("X-CSRFToken", it) }
+        val httpRequest = reqBuilder.build()
 
         return try {
             client.newCall(httpRequest).execute().use { response ->
@@ -1031,6 +1093,7 @@ object RommSyncApi {
         origin: String,
         romId: Long,
         deviceId: String? = null,
+        slot: String? = null,
     ): SaveListResult {
         if (origin.isBlank()) return SaveListResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
         val base = apiUrl(origin, "saves") ?: return SaveListResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
@@ -1038,6 +1101,7 @@ object RommSyncApi {
             ?: return SaveListResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
         urlBuilder.addQueryParameter("rom_id", romId.toString())
         deviceId?.let { urlBuilder.addQueryParameter("device_id", it) }
+        slot?.let { urlBuilder.addQueryParameter("slot", it) }
 
         val httpRequest = okhttp3.Request.Builder().url(urlBuilder.build()).get().build()
 
@@ -1065,6 +1129,52 @@ object RommSyncApi {
         }
     }
 
+    /** `GET /api/saves/summary?rom_id={romId}` — slot counts and latest save per slot (RomM 4.7+). */
+    fun fetchSaveSummary(
+        client: okhttp3.OkHttpClient,
+        origin: String,
+        romId: Long,
+    ): SaveSummaryResult {
+        if (origin.isBlank()) return SaveSummaryResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val base = apiUrl(origin, "saves/summary") ?: return SaveSummaryResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val url = base.toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("rom_id", romId.toString())
+            ?.build()
+            ?: return SaveSummaryResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val httpRequest = okhttp3.Request.Builder().url(url).get().build()
+
+        return try {
+            client.newCall(httpRequest).execute().use { response ->
+                classifyResponse(response)?.let { return SaveSummaryResult.Failure(it, response.code) }
+                val responseBody = response.body?.string()
+                val summary = responseBody?.let(::parseSaveSummary)
+                if (summary == null) SaveSummaryResult.Failure(RommApiError.PARSE_ERROR, response.code)
+                else SaveSummaryResult.Success(summary)
+            }
+        } catch (e: IOException) {
+            SaveSummaryResult.Failure(classifyIOException(e))
+        }
+    }
+
+    /** `PUT /api/saves/{id}/favorite` — toggle favorite status on a save (RomM 5.4+). */
+    fun setSaveFavorite(
+        client: okhttp3.OkHttpClient,
+        origin: String,
+        saveId: Long,
+        isFavorite: Boolean,
+    ): Boolean {
+        if (origin.isBlank() || saveId <= 0) return false
+        val url = apiUrl(origin, "saves/$saveId/favorite") ?: return false
+        val body = """{"is_favorite":$isFavorite}""".toRequestBody("application/json".toMediaType())
+        val builder = okhttp3.Request.Builder().url(url).put(body)
+        csrfTokenFor(client, url)?.let { builder.header("X-CSRFToken", it) }
+        return try {
+            client.newCall(builder.build()).execute().use { it.isSuccessful }
+        } catch (_: IOException) {
+            false
+        }
+    }
+
     /** `POST /api/saves/{id}/downloaded` — durable download confirmation (section 11.3). */
     fun confirmDownload(
         client: okhttp3.OkHttpClient,
@@ -1077,7 +1187,9 @@ object RommSyncApi {
 
         val json = "{\"device_id\":${jsonQuote(deviceId)}}"
         val body = json.toRequestBody("application/json".toMediaType())
-        val httpRequest = okhttp3.Request.Builder().url(url).post(body).build()
+        val reqBuilder = okhttp3.Request.Builder().url(url).post(body)
+        csrfTokenFor(client, url)?.let { reqBuilder.header("X-CSRFToken", it) }
+        val httpRequest = reqBuilder.build()
 
         return try {
             client.newCall(httpRequest).execute().use { response ->

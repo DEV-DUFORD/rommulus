@@ -36,6 +36,8 @@ class SettingsViewModel(
     private val onSessionInvalidated: () -> Unit,
     private val getHideUnsupportedSystems: () -> Boolean = { false },
     private val setHideUnsupportedSystemsFn: (Boolean) -> Unit = {},
+    private val getShowStreamableGames: () -> Boolean = { true },
+    private val setShowStreamableGamesFn: (Boolean) -> Unit = {},
     private val getVerifySha1OnLaunch: () -> Boolean = { false },
     private val setVerifySha1OnLaunchFn: (Boolean) -> Unit = {},
     private val getAutocleanSavesOnUpload: () -> Boolean = { true },
@@ -72,6 +74,8 @@ class SettingsViewModel(
         onSessionInvalidated = onSessionInvalidated,
         getHideUnsupportedSystems = getHideUnsupportedSystems,
         setHideUnsupportedSystemsFn = setHideUnsupportedSystemsFn,
+        getShowStreamableGames = getShowStreamableGames,
+        setShowStreamableGamesFn = setShowStreamableGamesFn,
         getVerifySha1OnLaunch = getVerifySha1OnLaunch,
         setVerifySha1OnLaunchFn = setVerifySha1OnLaunchFn,
         getAutocleanSavesOnUpload = getAutocleanSavesOnUpload,
@@ -117,6 +121,10 @@ class SettingsViewModel(
 
     fun onHideUnsupportedSystemsChanged(hide: Boolean) {
         presenter.onHideUnsupportedSystemsChanged(hide)
+    }
+
+    fun onShowStreamableGamesChanged(show: Boolean) {
+        presenter.onShowStreamableGamesChanged(show)
     }
 
     fun onVerifySha1OnLaunchChanged(verify: Boolean) {
@@ -173,6 +181,8 @@ class SettingsViewModel(
                 onSessionInvalidated = onSessionInvalidated,
                 getHideUnsupportedSystems = { settingsRepository.hideUnsupportedSystems() },
                 setHideUnsupportedSystemsFn = { hide -> settingsRepository.setHideUnsupportedSystems(hide) },
+                getShowStreamableGames = { settingsRepository.showStreamableGames() },
+                setShowStreamableGamesFn = { show -> settingsRepository.setShowStreamableGames(show) },
                 getVerifySha1OnLaunch = { settingsRepository.verifySha1OnLaunch() },
                 setVerifySha1OnLaunchFn = { verify -> settingsRepository.setVerifySha1OnLaunch(verify) },
                 getAutocleanSavesOnUpload = { settingsRepository.autocleanSavesOnUpload() },

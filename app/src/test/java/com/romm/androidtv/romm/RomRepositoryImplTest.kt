@@ -389,8 +389,8 @@ class RomRepositoryImplTest {
             assertThat(spec.coreId).isEqualTo("test-core")
             // Never actually routes to native playback regardless of a successfully-staged spec.
             assertThat(spec.backend).isEqualTo(com.romm.androidtv.config.PlaybackBackend.WEBVIEW)
-            // serverSaveFileName is the authoritative RomM file name, distinct from local path.
-            assertThat(spec.serverSaveFileName).isEqualTo("game.gb")
+            // serverSaveFileName uses the save extension (.srm), not the ROM's extension (issue #13).
+            assertThat(spec.serverSaveFileName).isEqualTo("game.srm")
         }
 
         @Test
