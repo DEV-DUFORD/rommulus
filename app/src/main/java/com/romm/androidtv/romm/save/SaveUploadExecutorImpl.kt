@@ -136,6 +136,7 @@ class SaveUploadExecutorImpl(
             // May be disabled by the user via Settings → Advanced → "Auto-clean uploaded saves".
             autocleanup = shouldAutoclean(),
             autocleanupLimit = 5,
+            contentHash = com.romm.androidtv.emulation.model.md5Hex(sramBytes),
         )
         val uploadResult = uploadCaller.call(origin, uploadRequest)
 

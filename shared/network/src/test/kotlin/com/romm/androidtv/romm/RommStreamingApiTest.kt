@@ -1,0 +1,149 @@
+package com.romm.androidtv.romm
+
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Test
+
+@DisplayName("RommStreamingApi — RomM 5.1+/5.4+ remote container streaming client")
+class RommStreamingApiTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var client: OkHttpClient
+
+    @BeforeEach
+    fun setUp() {
+        server = MockWebServer()
+        server.start(0)
+        client = OkHttpClient.Builder().build()
+    }
+
+    @AfterEach
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    private fun baseUrl(): String = server.url("/").toString().removeSuffix("/")
+
+    @Test
+    fun `fetchConfig parses containers and capabilities from RomM 5_4_1 response`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "enabled": true,
+                  "containers": [
+                    {
+                      "platform": "ps2",
+                      "host": "/streaming-1",
+                      "label": "PCSX2",
+                      "emulator": "pcsx2",
+                      "capabilities": {
+                        "max_slots": 9,
+                        "has_autosave": true,
+                        "autosave_slot": 10,
+                        "has_memory_card": true,
+                        "supports_disc_swap": false,
+                        "has_manual_disc_swap": true
+                      },
+                      "supports_memory_cards": false,
+                      "supports_save_picker": false,
+                      "supports_live_states": true,
+                      "import_kinds": ["save"]
+                    }
+                  ],
+                  "emulator_labels": {"pcsx2": "PCSX2"}
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val result = RommStreamingApi.fetchConfig(client, baseUrl()) as StreamingConfigResult.Success
+        assertThat(result.config.enabled).isTrue()
+        val ps2 = result.config.containerForPlatform("ps2")
+        assertThat(ps2).isNotNull()
+        assertThat(ps2!!.label).isEqualTo("PCSX2")
+        assertThat(ps2.capabilities.maxSlots).isEqualTo(9)
+        assertThat(ps2.supportsLiveStates).isTrue()
+        assertThat(result.config.containerForPlatform("gba")).isNull()
+    }
+
+    @Test
+    fun `fetchConfig treats 404 on older RomM backends as disabled`() {
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"detail":"Not Found"}"""))
+
+        val result = RommStreamingApi.fetchConfig(client, baseUrl()) as StreamingConfigResult.Success
+        assertThat(result.config.enabled).isFalse()
+        assertThat(result.config.containers).isEmpty()
+    }
+
+    @Test
+    fun `resolveRoomUrl resolves relative reverse-proxy paths and rejects unsafe schemes`() {
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "/streaming-1/?token=abc"))
+            .isEqualTo("https://romm.dufserver.net/streaming-1/?token=abc")
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "https://stream.example.com/?token=xyz"))
+            .isEqualTo("https://stream.example.com/?token=xyz")
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "javascript:alert(1)")).isNull()
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "file:///etc/passwd")).isNull()
+    }
+
+    @Test
+    fun `claimSession handles 202 claimed, 409 busy, 428 memory card import, and 403 forbidden`() {
+        server.enqueue(
+            MockResponse().setResponseCode(202).setBody(
+                """{"platform":"ps2","container":"pcsx2-1","label":"PCSX2","rom_name":"Shadow","claimed_at":"2026-12-03T19:00:00Z"}""",
+            ),
+        )
+        val claimed = RommStreamingApi.claimSession(client, baseUrl(), romId = 42L, multiplayer = true)
+        assertThat(claimed).isInstanceOf(StreamingClaimResult.Claimed::class.java)
+        assertThat((claimed as StreamingClaimResult.Claimed).claim.container).isEqualTo("pcsx2-1")
+        val recordedClaim = server.takeRequest()
+        assertThat(recordedClaim.body.readUtf8()).contains("\"multiplayer\":true")
+
+        server.enqueue(
+            MockResponse().setResponseCode(409).setBody(
+                """{"detail":{"message":"All containers busy","rom_name":"God of War"}}""",
+            ),
+        )
+        val busy = RommStreamingApi.claimSession(client, baseUrl(), romId = 42L)
+        assertThat(busy).isInstanceOf(StreamingClaimResult.ContainerBusy::class.java)
+        assertThat((busy as StreamingClaimResult.ContainerBusy).romName).isEqualTo("God of War")
+
+        server.enqueue(
+            MockResponse().setResponseCode(428).setBody(
+                """{"detail":{"code":"memory_card_import_required","outcome":"found","summary":"Existing PS2 memory card"}}""",
+            ),
+        )
+        val importReq = RommStreamingApi.claimSession(client, baseUrl(), romId = 42L)
+        assertThat(importReq).isInstanceOf(StreamingClaimResult.MemoryCardImportRequired::class.java)
+
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"detail":"Insufficient permissions"}"""))
+        val forbidden = RommStreamingApi.claimSession(client, baseUrl(), romId = 42L)
+        assertThat(forbidden).isInstanceOf(StreamingClaimResult.Forbidden::class.java)
+    }
+
+    @Test
+    fun `heartbeat and saveAndExit parse active, terminated, and released responses`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"status":"ended","platform":"ps2","termination":{"ended_by":"admin","reason":"Maintenance"}}""",
+            ),
+        )
+        val hb = RommStreamingApi.heartbeat(client, baseUrl(), "ps2", "pcsx2-1", "t1") as StreamingStatusResult.Success
+        assertThat(hb.status.status).isEqualTo("ended")
+        assertThat(hb.status.terminationReason).isEqualTo("Maintenance")
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"status":"ok","saved":true,"platform":"ps2","released":true}""",
+            ),
+        )
+        val exit = RommStreamingApi.saveAndExit(client, baseUrl(), "ps2") as StreamingSaveAndExitResult.Success
+        assertThat(exit.info.saved).isTrue()
+        assertThat(exit.info.released).isTrue()
+    }
+}

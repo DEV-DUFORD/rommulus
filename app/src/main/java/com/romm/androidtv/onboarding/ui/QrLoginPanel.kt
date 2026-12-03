@@ -1,6 +1,8 @@
 package com.romm.androidtv.onboarding.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -39,7 +42,10 @@ fun QrLoginPanel(
     state: QrLoginUiState,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    oidcEnabled: Boolean = false,
+    oidcProvider: String? = null,
 ) {
+    val context = LocalContext.current
     Column(
         modifier = modifier
             .testTag("onboarding_qr_panel")
@@ -50,7 +56,11 @@ fun QrLoginPanel(
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = stringResource(R.string.onboarding_qr_heading),
+            text = if (oidcEnabled) {
+                stringResource(R.string.onboarding_qr_heading_oidc)
+            } else {
+                stringResource(R.string.onboarding_qr_heading)
+            },
             style = MaterialTheme.typography.titleMedium,
             color = RommTvColors.TextPrimary,
             textAlign = TextAlign.Center,
@@ -99,6 +109,29 @@ fun QrLoginPanel(
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
+                )
+                Spacer(modifier = Modifier.size(12.dp))
+                val openLabel = when {
+                    !oidcProvider.isNullOrBlank() ->
+                        stringResource(R.string.onboarding_qr_open_browser_oidc_provider, oidcProvider)
+                    oidcEnabled ->
+                        stringResource(R.string.onboarding_qr_open_browser_oidc)
+                    else ->
+                        stringResource(R.string.onboarding_qr_open_browser)
+                }
+                OnboardingPrimaryButton(
+                    text = openLabel,
+                    loadingText = "",
+                    loading = false,
+                    enabled = true,
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.session.verificationUrl))
+                            context.startActivity(intent)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "onboarding_qr_open_browser",
                 )
             }
 

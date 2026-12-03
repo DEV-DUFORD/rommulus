@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -36,6 +37,8 @@ class HomePresenter(
     hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
     refreshEvents: Flow<Unit>? = null,
     private val onRetrySucceeded: () -> Unit = {},
+    private val extraSupportedSlugs: () -> Set<String> = { emptySet() },
+    extraSupportedSlugsFlow: Flow<Set<String>>? = null,
 ) {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -56,6 +59,11 @@ class HomePresenter(
         hideUnsupportedSystemsFlow?.let { flow ->
             scope.launch {
                 flow.drop(1).collect { refresh() }
+            }
+        }
+        extraSupportedSlugsFlow?.let { flow ->
+            scope.launch {
+                flow.distinctUntilChanged().drop(1).collect { refresh() }
             }
         }
         refreshEvents?.let { events ->
@@ -100,7 +108,7 @@ class HomePresenter(
             _uiState.update { it.copy(continuePlaying = SectionState.Loading) }
             val state = loadSection(
                 keySelector = LibraryRom::id,
-                transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+                transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
                 fetch = { repository.fetchContinuePlaying() },
             )
             if (generation == gen) {
@@ -116,7 +124,7 @@ class HomePresenter(
             _uiState.update { it.copy(recentlyAdded = SectionState.Loading) }
             val state = loadSection(
                 keySelector = LibraryRom::id,
-                transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+                transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
                 fetch = { repository.fetchRecentlyAdded() },
             )
             if (generation == gen) {
@@ -132,7 +140,7 @@ class HomePresenter(
             _uiState.update { it.copy(favorites = SectionState.Loading) }
             val state = loadSection(
                 keySelector = LibraryRom::id,
-                transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+                transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
                 fetch = { repository.fetchFavorites() },
             )
             if (generation == gen) {
@@ -148,7 +156,7 @@ class HomePresenter(
             _uiState.update { it.copy(platforms = SectionState.Loading) }
             val state = loadSection(
                 keySelector = PlatformSummary::id,
-                transform = { it.filterUnsupportedPlatformsIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+                transform = { it.filterUnsupportedPlatformsIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
                 fetch = { repository.fetchPlatforms() },
             )
             if (generation == gen) {
@@ -178,7 +186,7 @@ class HomePresenter(
         _uiState.update { it.copy(continuePlaying = SectionState.Loading) }
         val state = loadSection(
             keySelector = LibraryRom::id,
-            transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+            transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
             fetch = { repository.fetchContinuePlaying() },
         )
         if (generation == gen) {
@@ -190,7 +198,7 @@ class HomePresenter(
         _uiState.update { it.copy(recentlyAdded = SectionState.Loading) }
         val state = loadSection(
             keySelector = LibraryRom::id,
-            transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+            transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
             fetch = { repository.fetchRecentlyAdded() },
         )
         if (generation == gen) {
@@ -202,7 +210,7 @@ class HomePresenter(
         _uiState.update { it.copy(favorites = SectionState.Loading) }
         val state = loadSection(
             keySelector = LibraryRom::id,
-            transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+            transform = { it.filterUnsupportedIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
             fetch = { repository.fetchFavorites() },
         )
         if (generation == gen) {
@@ -214,7 +222,7 @@ class HomePresenter(
         _uiState.update { it.copy(platforms = SectionState.Loading) }
         val state = loadSection(
             keySelector = PlatformSummary::id,
-            transform = { it.filterUnsupportedPlatformsIfHidden(hideUnsupportedSystems(), supportedCoreAbis) },
+            transform = { it.filterUnsupportedPlatformsIfHidden(hideUnsupportedSystems(), supportedCoreAbis, extraSupportedSlugs()) },
             fetch = { repository.fetchPlatforms() },
         )
         if (generation == gen) {

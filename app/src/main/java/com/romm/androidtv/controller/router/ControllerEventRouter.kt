@@ -792,8 +792,13 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
         }?.toMap() ?: emptyMap()
 
     /**
-     * Check whether a device is likely a TV remote based on its motion ranges.
-     * A device with DPAD source but no joystick axes is a remote.
+     * Check whether a device is likely a TV remote based on its motion ranges,
+     * button capabilities, and device name.
+     *
+     * Many Android TV remotes (NVIDIA SHIELD Remote, TCL/Google TV remotes)
+     * advertise SOURCE_GAMEPAD despite having zero joystick axes and no actual
+     * gamepad action buttons (A/B/X/Y/L1/R1). Treating them as remotes prevents
+     * them from stealing Controller 1 ahead of a connected gamepad (issue #10).
      */
     private fun isTvRemoteByAxes(device: InputDevice, sources: Int): Boolean {
         val neutralSources = sourceMaskFromAndroid(sources)
@@ -810,7 +815,26 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
                 neutral == NeutralAxis.RZ
         }
 
-        return SourceFilterPolicy.isTvRemote(neutralSources, joystickAxisCount)
+        if (SourceFilterPolicy.isTvRemote(neutralSources, joystickAxisCount)) return true
+
+        if (joystickAxisCount == 0) {
+            val hasGamepadActionButton = try {
+                device.hasKeys(
+                    KeyEvent.KEYCODE_BUTTON_A,
+                    KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_X,
+                    KeyEvent.KEYCODE_BUTTON_Y,
+                    KeyEvent.KEYCODE_BUTTON_L1,
+                    KeyEvent.KEYCODE_BUTTON_R1,
+                ).any { it }
+            } catch (_: Exception) {
+                true
+            }
+            if (!hasGamepadActionButton || isLikelyTvRemoteName(device.name)) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -992,7 +1016,11 @@ internal fun reconcilePhysicalControllerAssignments(
             deviceId != virtualRemoteDeviceId &&
                 !deviceSignatures[deviceId].isAndroidTvVirtualController()
         }
-        .sorted()
+        .sortedWith(
+            compareBy<Int> { deviceId ->
+                if (isLikelyTvRemoteName(deviceSignatures[deviceId]?.name)) 1 else 0
+            }.thenBy { it },
+        )
         .toMutableSet()
     val restoredSlots = slots.map(::emptyControllerSlot).toMutableList()
     val restoredDeviceSlots = mutableMapOf<Int, Int>()
@@ -1087,6 +1115,17 @@ internal fun applyControllerPortAssignment(
         currentSnapshot = GamepadSnapshot.EMPTY,
     )
     return ControllerPortAssignment(updatedSlots, updatedDeviceSlots)
+}
+
+internal fun isLikelyTvRemoteName(name: String?): Boolean {
+    if (name.isNullOrBlank()) return false
+    val lower = name.lowercase()
+    return lower.contains("remote") ||
+        lower.contains("tv rc") ||
+        lower.startsWith("rc80") ||
+        lower.startsWith("rc90") ||
+        lower.contains("cec") ||
+        lower.contains("shield accessory")
 }
 
 private fun emptyControllerSlot(slot: ControllerSlot): ControllerSlot =

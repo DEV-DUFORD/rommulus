@@ -29,10 +29,18 @@ data class SavePickerEntryUiModel(
      * over from another disc. Null for saves of the currently-launched game file.
      */
     val sourceFileLabel: String? = null,
+    /** RomM save slot name (e.g. "autosave", "slot-1"), or null for archival/manual saves. */
+    val slot: String? = null,
+    /** Whether the save is starred/favorited on RomM 5.4+. */
+    val isFavorite: Boolean = false,
+    /** Optional RomM 5.4+ labels attached to this save. */
+    val labels: List<String> = emptyList(),
 )
 
 /** Pure-UI model for the save-picker screen's full state. */
 data class SavePickerUiModel(
     val romTitle: String,
     val entries: List<SavePickerEntryUiModel>,
+    /** Available RomM save slots (autosave, server slots, and quick named slots). */
+    val availableSlots: List<String> = emptyList(),
 )

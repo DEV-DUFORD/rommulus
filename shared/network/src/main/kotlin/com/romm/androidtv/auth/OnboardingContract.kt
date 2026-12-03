@@ -107,6 +107,37 @@ object RommClientTokenScopes {
         "collections.read",
         "collections.write",
     )
+
+    /** Fallback scope set for RomM 4.8.x servers before device/roms.user scopes existed. */
+    val LEGACY_COMPAT = listOf(
+        "me.read",
+        "roms.read",
+        "platforms.read",
+        "assets.read",
+        "assets.write",
+        "firmware.read",
+        "collections.read",
+    )
+
+    /** Minimum scopes required to browse and launch games (supported even for read-only/viewer roles). */
+    val MINIMUM_REQUIRED = listOf(
+        "me.read",
+        "roms.read",
+        "platforms.read",
+    )
+
+    /**
+     * Resolves the scopes to request when creating a client token for a user.
+     * When the server reported the user's granted `oauth_scopes` on `/api/users/me`,
+     * intersect [FOREGROUND_NATIVE] with those scopes so viewer/restricted accounts do
+     * not fail token creation with 400/403 Insufficient Scope.
+     */
+    fun resolveForUser(userOauthScopes: List<String>): List<String> {
+        if (userOauthScopes.isEmpty()) return FOREGROUND_NATIVE
+        val allowed = userOauthScopes.toSet()
+        val intersection = FOREGROUND_NATIVE.filter { it in allowed }
+        return intersection.ifEmpty { FOREGROUND_NATIVE }
+    }
 }
 
 data class QrLoginSession(

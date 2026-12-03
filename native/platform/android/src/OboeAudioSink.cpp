@@ -61,6 +61,12 @@ OboeAudioSink::~OboeAudioSink() {
 }
 
 bool OboeAudioSink::start(const romm::audio::StartConfig& config) {
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
+    stopped_.store(false, std::memory_order_release);
+    return startLocked(config);
+}
+
+bool OboeAudioSink::startLocked(const romm::audio::StartConfig& config) {
     sampleRate_ = config.sampleRate > 0.0 ? config.sampleRate : 44100.0;
     prebufferSeconds_ = std::max(config.prebufferSeconds, 0.0);
     prebufferFrames_ = static_cast<size_t>(sampleRate_ * prebufferSeconds_);
@@ -116,6 +122,8 @@ bool OboeAudioSink::start(const romm::audio::StartConfig& config) {
 }
 
 void OboeAudioSink::stop() {
+    stopped_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
     if (stream_) {
         // stop() blocks until the stream is actually stopped, so no
         // onAudioReady call can still be in flight once this returns —
@@ -126,13 +134,16 @@ void OboeAudioSink::stop() {
     }
     ring_.reset();
     // A deliberate session stop starts a new one-shot restart budget. Do not
-    // reset this in start(): onErrorAfterClose() calls start() itself, and
+    // reset this in start(): onErrorAfterClose() calls startLocked() itself, and
     // doing so there would turn the bounded retry into an infinite loop.
     restarting_.store(false, std::memory_order_relaxed);
 }
 
 void OboeAudioSink::pushSamples(const int16_t* interleaved, size_t frames) {
-    if (!ring_) return;
+    // Non-blocking try_lock serializes against stop()/onErrorAfterClose() tearing
+    // down ring_/stream_ without stalling the emulation thread if a reopen is active.
+    std::unique_lock<std::mutex> lock(lifecycleMutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !ring_ || !stream_) return;
     const size_t written = ring_->write(interleaved, frames);
     if (written < frames) {
         overrunFrames_.fetch_add(frames - written, std::memory_order_relaxed);
@@ -198,9 +209,18 @@ void OboeAudioSink::onErrorAfterClose(oboe::AudioStream* /*stream*/, oboe::Resul
     logAt(romm::log::Severity::Error, "audio stream error after close: %s",
           oboe::convertToText(error));
 
+    if (stopped_.load(std::memory_order_acquire)) {
+        return;
+    }
+
     if (restarting_.exchange(true, std::memory_order_relaxed)) {
         logAt(romm::log::Severity::Error,
               "audio stream already attempted one restart; not retrying again");
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(lifecycleMutex_);
+    if (stopped_.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -210,7 +230,7 @@ void OboeAudioSink::onErrorAfterClose(oboe::AudioStream* /*stream*/, oboe::Resul
     romm::audio::StartConfig config;
     config.sampleRate = rate;
     config.prebufferSeconds = prebufferSeconds_;
-    if (!start(config)) {
+    if (!startLocked(config)) {
         logAt(romm::log::Severity::Error, "one-shot audio stream restart failed");
     }
 }

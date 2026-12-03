@@ -109,6 +109,22 @@ object RommOkHttpClient {
         tokenProvider: () -> String?,
     ): okhttp3.OkHttpClient =
         build().newBuilder()
+            // When a durable Bearer token is present, do NOT attach browser session cookies
+            // (`romm_session`): RomM's CSRFMiddleware inspects `romm_session` even on Bearer
+            // requests and rejects mutating POST/PUT/DELETE calls (e.g. POST /api/devices,
+            // POST /api/sync/negotiate, POST /api/saves, POST /api/streaming/sessions) with
+            // HTTP 403 "CSRF token verification failed" when a session cookie is sent without
+            // X-CSRFToken. Fall back to cookieSync only when no Bearer token exists.
+            .cookieJar(
+                object : CookieJar {
+                    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                        if (tokenProvider() == null) cookieSync.saveFromResponse(url, cookies)
+                    }
+
+                    override fun loadForRequest(url: HttpUrl): List<Cookie> =
+                        if (tokenProvider() != null) emptyList() else cookieSync.loadForRequest(url)
+                },
+            )
             .addInterceptor(com.romm.androidtv.romm.BearerAuthInterceptor(originProvider, tokenProvider))
             .build()
 }

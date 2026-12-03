@@ -330,16 +330,18 @@ private fun CredentialsStep(
     val removeOldestFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
-    LaunchedEffect(Unit) {
-        focusManager.clearFocus()
-        usernameFocus.requestFocus()
+    LaunchedEffect(state.userpassEnabled) {
+        if (state.userpassEnabled) {
+            focusManager.clearFocus()
+            runCatching { usernameFocus.requestFocus() }
+        }
     }
 
     // When the token-limit error first appears, the remediation button becomes the
     // recommended next action — move focus to it so the user doesn't have to hunt for it.
     LaunchedEffect(state.loginError) {
         if (state.loginError is OnboardingLoginError.TokenLimitReached) {
-            removeOldestFocus.requestFocus()
+            runCatching { removeOldestFocus.requestFocus() }
         }
     }
 
@@ -479,7 +481,48 @@ private fun CredentialsStep(
         }
     }
 
-    if (useSingleColumn) {
+    if (!state.userpassEnabled) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("onboarding_credentials"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = stringResource(R.string.onboarding_credentials_headline),
+                style = MaterialTheme.typography.headlineMedium,
+                color = RommTvColors.TextPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (!state.oidcProvider.isNullOrBlank()) {
+                    stringResource(R.string.onboarding_oidc_only_instruction_provider, state.oidcProvider!!)
+                } else {
+                    stringResource(R.string.onboarding_oidc_only_instruction)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = RommTvColors.TextSecondary,
+                textAlign = TextAlign.Center,
+            )
+            state.normalizedOrigin?.let { host ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.onboarding_connecting_to, host),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.TextSecondary,
+                )
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            QrLoginPanel(
+                state = state.qrLoginState,
+                onRetry = onRetryQrLogin,
+                oidcEnabled = state.oidcEnabled,
+                oidcProvider = state.oidcProvider,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    } else if (useSingleColumn) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -490,6 +533,8 @@ private fun CredentialsStep(
             QrLoginPanel(
                 state = state.qrLoginState,
                 onRetry = onRetryQrLogin,
+                oidcEnabled = state.oidcEnabled,
+                oidcProvider = state.oidcProvider,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -510,6 +555,8 @@ private fun CredentialsStep(
             QrLoginPanel(
                 state = state.qrLoginState,
                 onRetry = onRetryQrLogin,
+                oidcEnabled = state.oidcEnabled,
+                oidcProvider = state.oidcProvider,
                 modifier = Modifier.weight(1f),
             )
         }

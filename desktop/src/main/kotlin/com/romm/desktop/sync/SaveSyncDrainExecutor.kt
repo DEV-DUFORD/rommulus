@@ -365,7 +365,8 @@ class SaveSyncDrainExecutor(
         // --- Execute the returned action ---
         val (completed, failed) = when (operation.action) {
             com.romm.androidtv.romm.SyncAction.UPLOAD -> executeUploadAction(op, replica, deviceIdentity, origin, negotiateFileName, now, currentAttempt)
-            com.romm.androidtv.romm.SyncAction.NO_OP -> executeNoOpAction(op, replica, operation, now, currentAttempt)
+            com.romm.androidtv.romm.SyncAction.NO_OP,
+            com.romm.androidtv.romm.SyncAction.DELETE -> executeNoOpAction(op, replica, operation, now, currentAttempt)
             com.romm.androidtv.romm.SyncAction.DOWNLOAD -> executeDownloadAction(op, replica, negotiateCoreId, deviceIdentity, origin, negotiation, operation, now, currentAttempt)
             com.romm.androidtv.romm.SyncAction.CONFLICT -> executeConflictAction(op, replica, operation, now, currentAttempt)
         }

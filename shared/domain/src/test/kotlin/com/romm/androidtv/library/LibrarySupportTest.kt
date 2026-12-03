@@ -262,4 +262,31 @@ class LibrarySupportTest {
         assertThat(filtered[0].slug).isEqualTo("gb")
         assertThat(filtered[0].romCount).isEqualTo(0)
     }
+
+    @Test
+    fun `filterUnsupportedIfHidden keeps streamable platforms listed in extraSupportedSlugs`() {
+        val roms = listOf(
+            LibraryRom(id = 1, title = "Pokemon", platformDisplayName = "GB", platformSlug = "gb", coverUrl = null, lastPlayedIso = null, nowPlaying = false),
+            LibraryRom(id = 2, title = "Shadow of the Colossus", platformDisplayName = "PS2", platformSlug = "ps2", coverUrl = null, lastPlayedIso = null, nowPlaying = false),
+            LibraryRom(id = 3, title = "Halo", platformDisplayName = "Xbox", platformSlug = "xbox", coverUrl = null, lastPlayedIso = null, nowPlaying = false),
+        )
+
+        val withStreamable = roms.filterUnsupportedIfHidden(hide = true, extraSupportedSlugs = setOf("ps2"))
+        assertThat(withStreamable.map { it.platformSlug }).containsExactly("gb", "ps2")
+
+        val withoutStreamable = roms.filterUnsupportedIfHidden(hide = true, extraSupportedSlugs = emptySet())
+        assertThat(withoutStreamable.map { it.platformSlug }).containsExactly("gb")
+    }
+
+    @Test
+    fun `PlatformSummary filterUnsupportedPlatformsIfHidden keeps streamable platforms in extraSupportedSlugs`() {
+        val platforms = listOf(
+            PlatformSummary(id = 1, displayName = "Game Boy", romCount = 50, logoUrl = null, slug = "gb"),
+            PlatformSummary(id = 2, displayName = "PlayStation 2", romCount = 20, logoUrl = null, slug = "ps2"),
+            PlatformSummary(id = 3, displayName = "Xbox", romCount = 10, logoUrl = null, slug = "xbox"),
+        )
+
+        val withStreamable = platforms.filterUnsupportedPlatformsIfHidden(hide = true, extraSupportedSlugs = setOf("ps2"))
+        assertThat(withStreamable.map { it.slug }).containsExactly("gb", "ps2")
+    }
 }

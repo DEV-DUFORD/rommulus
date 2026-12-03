@@ -831,4 +831,97 @@ class RommSyncApiTest {
             assertThat(recorded.getHeader("Authorization")).isNull()
         }
     }
+
+    @Nested
+    @DisplayName("RomM 5.4+ save slots, summary, and delete action")
+    inner class Romm54SaveSlots {
+        @Test
+        fun `negotiate parses RomM 5_4 delete action without failing`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "session_id": 99,
+                      "operations": [
+                        {"action": "delete", "rom_id": 7, "save_id": 12, "file_name": "game.srm", "slot": "slot-1", "reason": "deleted on server"}
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val res = RommSyncApi.negotiateSync(client, baseUrl(), SyncNegotiateRequest("dev-1", emptyList()))
+            val ok = res as SyncNegotiateResult.Success
+            assertThat(ok.negotiation.operations).hasSize(1)
+            assertThat(ok.negotiation.operations[0].action).isEqualTo(SyncAction.DELETE)
+            assertThat(ok.negotiation.operations[0].slot).isEqualTo("slot-1")
+        }
+
+        @Test
+        fun `fetchSaveSummary parses slot summaries and RomM 5_4 favorite and labels fields`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "total_count": 3,
+                      "slots": [
+                        {
+                          "slot": "slot-1",
+                          "count": 2,
+                          "latest": {
+                            "id": 75,
+                            "rom_id": 344,
+                            "file_name": "game [2026-08-10_17-07-55].srm",
+                            "slot": "slot-1",
+                            "emulator": "mgba",
+                            "content_hash": "decf952c6bbfa6ef3dc1955b11b52eda",
+                            "updated_at": "2026-08-10T17:07:55+00:00",
+                            "file_size_bytes": 518,
+                            "is_favorite": true,
+                            "labels": ["boss-fight", "100%"],
+                            "origin_device_id": "dev-1"
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+            )
+            val res = RommSyncApi.fetchSaveSummary(client, baseUrl(), 344L) as SaveSummaryResult.Success
+            assertThat(res.summary.totalCount).isEqualTo(3)
+            assertThat(res.summary.slots).hasSize(1)
+            val slot = res.summary.slots[0]
+            assertThat(slot.slot).isEqualTo("slot-1")
+            assertThat(slot.count).isEqualTo(2)
+            assertThat(slot.latest!!.isFavorite).isTrue()
+            assertThat(slot.latest!!.labels).containsExactly("boss-fight", "100%")
+        }
+
+        @Test
+        fun `uploadSave forwards MD5 content_hash query parameter when provided`() {
+            server.enqueue(
+                MockResponse().setResponseCode(201).setBody(
+                    """{"id": 88, "rom_id": 1, "file_name": "game.srm", "slot": "slot-1", "emulator": "mgba", "content_hash": "098f6bcd4621d373cade4e832627b4f6", "updated_at": "2026-10-01T00:00:00Z", "file_size_bytes": 4}""",
+                ),
+            )
+            val res = RommSyncApi.uploadSave(
+                client,
+                baseUrl(),
+                SaveUploadRequest(
+                    romId = 1L,
+                    slot = "slot-1",
+                    emulator = "mgba",
+                    deviceId = "dev-1",
+                    sessionId = null,
+                    overwrite = true,
+                    fileName = "game.srm",
+                    bytes = "test".toByteArray(),
+                    contentHash = "098f6bcd4621d373cade4e832627b4f6",
+                ),
+            )
+            assertThat(res).isInstanceOf(SaveUploadResult.Success::class.java)
+            val recorded = server.takeRequest()
+            assertThat(recorded.requestUrl?.queryParameter("content_hash"))
+                .isEqualTo("098f6bcd4621d373cade4e832627b4f6")
+        }
+    }
 }

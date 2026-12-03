@@ -435,7 +435,7 @@ class RomRepositoryImpl(
         // regardless of anything the content-staging pipeline is capable of preparing.
         backend = com.romm.androidtv.config.PlaybackBackendPolicy.resolve(),
         sessionId = java.util.UUID.randomUUID(),
-        serverSaveFileName = serverSaveFileName,
+        serverSaveFileName = com.romm.androidtv.emulation.model.toSaveFileName(serverSaveFileName),
     )
 
     private fun requireOrigin(): String? = sessionStore.current()?.origin

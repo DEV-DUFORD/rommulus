@@ -13,8 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -56,13 +59,15 @@ fun SavePickerScreen(
     modifier: Modifier = Modifier,
     state: SavePickerState,
     onSelect: (SavePickerEntryUiModel) -> Unit,
+    onPlayInSlot: (String) -> Unit = {},
     onBack: () -> Unit,
     onRetry: () -> Unit = {},
 ) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(RommTvColors.NightHi),
+            .background(RommTvColors.NightHi)
+            .safeDrawingPadding(),
     ) {
         when (state) {
             is SavePickerState.Loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -87,6 +92,7 @@ fun SavePickerScreen(
             is SavePickerState.Loaded -> SavePickerContent(
                 model = state.model,
                 onSelect = onSelect,
+                onPlayInSlot = onPlayInSlot,
                 onBack = onBack,
             )
         }
@@ -97,10 +103,23 @@ fun SavePickerScreen(
 private fun SavePickerContent(
     model: SavePickerUiModel,
     onSelect: (SavePickerEntryUiModel) -> Unit,
+    onPlayInSlot: (String) -> Unit,
     onBack: () -> Unit,
 ) {
-    val firstEntryFocusRequester = remember(model.entries) { FocusRequester() }
-    var firstEntryReady by remember(model.entries) { mutableStateOf(false) }
+    var selectedSlotFilter by remember(model) { mutableStateOf<String?>(null) }
+    val slotTabs = remember(model) {
+        val discovered = model.entries.mapNotNull { it.slot?.takeIf(String::isNotBlank) }
+        (listOf("autosave") + model.availableSlots + discovered + listOf("slot-1", "slot-2", "slot-3"))
+            .distinct()
+    }
+    val visibleEntries = remember(model.entries, selectedSlotFilter) {
+        if (selectedSlotFilter == null) model.entries
+        else model.entries.filter { it.slot == selectedSlotFilter }
+    }
+    val firstEntryFocusRequester = remember(visibleEntries) { FocusRequester() }
+    val firstChipFocusRequester = remember(model) { FocusRequester() }
+    var firstEntryReady by remember(visibleEntries) { mutableStateOf(false) }
+    var firstChipReady by remember(model) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -114,7 +133,7 @@ private fun SavePickerContent(
         ) {
             Column {
                 Text(
-                    text = "Choose Save",
+                    text = "Choose Save / Slot",
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                 )
@@ -130,18 +149,68 @@ private fun SavePickerContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        if (model.entries.isEmpty()) {
+        // Slot filter chips (RomM 5.4+ save slots)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            item {
+                SlotFilterChip(
+                    label = "All (${model.entries.size})",
+                    selected = selectedSlotFilter == null,
+                    onClick = { selectedSlotFilter = null },
+                    modifier = Modifier
+                        .focusRequester(firstChipFocusRequester)
+                        .onGloballyPositioned { firstChipReady = true },
+                )
+            }
+            items(slotTabs) { slotName ->
+                val count = model.entries.count { it.slot == slotName }
+                val label = if (count > 0) "$slotName ($count)" else slotName
+                SlotFilterChip(
+                    label = label,
+                    selected = selectedSlotFilter == slotName,
+                    onClick = { selectedSlotFilter = slotName },
+                )
+            }
+        }
+
+        if (selectedSlotFilter != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TvButton(onClick = { onPlayInSlot(selectedSlotFilter!!) }) {
+                    Text(
+                        text = if (visibleEntries.isEmpty()) {
+                            "Start New Save in \"$selectedSlotFilter\""
+                        } else {
+                            "Play Latest in \"$selectedSlotFilter\""
+                        },
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (visibleEntries.isEmpty()) {
             Text(
-                text = "No saves found for this game yet.",
+                text = if (selectedSlotFilter != null) {
+                    "No saves in slot \"$selectedSlotFilter\" yet. Use the button above to start playing in this slot."
+                } else {
+                    "No saves found for this game yet."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = RommTvColors.TextSecondary,
             )
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(model.entries.size) { index ->
-                    val entry = model.entries[index]
+                items(visibleEntries.size) { index ->
+                    val entry = visibleEntries[index]
                     SaveEntryRow(
                         entry = entry,
                         onClick = { onSelect(entry) },
@@ -158,8 +227,47 @@ private fun SavePickerContent(
         }
     }
 
-    LaunchedEffect(firstEntryReady) {
-        if (firstEntryReady) firstEntryFocusRequester.requestFocus()
+    LaunchedEffect(firstEntryReady, firstChipReady, visibleEntries.isEmpty()) {
+        if (visibleEntries.isNotEmpty() && firstEntryReady) {
+            runCatching { firstEntryFocusRequester.requestFocus() }
+        } else if (visibleEntries.isEmpty() && firstChipReady) {
+            runCatching { firstChipFocusRequester.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun SlotFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isFocused -> RommTvColors.Romm500
+                    selected -> RommTvColors.Romm600.copy(alpha = 0.55f)
+                    else -> RommTvColors.NightLo
+                },
+            )
+            .tvFocusRing(isFocused)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (isFocused || selected) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+        )
     }
 }
 
@@ -196,13 +304,36 @@ private fun SaveEntryRow(
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.fileName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = RommTvColors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (entry.isFavorite) {
+                        Text(
+                            text = "★",
+                            color = RommTvColors.Romm300,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Text(
+                        text = entry.fileName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RommTvColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    val slotLabel = entry.slot?.takeIf { it.isNotBlank() } ?: "manual"
+                    Text(
+                        text = slotLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RommTvColors.Romm300,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(RommTvColors.Romm600.copy(alpha = 0.35f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
                 if (entry.sourceFileLabel != null) {
                     Text(
                         text = "From ${entry.sourceFileLabel}",
@@ -214,7 +345,8 @@ private fun SaveEntryRow(
                     )
                 }
                 Row(modifier = Modifier.padding(top = 2.dp)) {
-                    val meta = listOfNotNull(entry.coreId, entry.sizeText, entry.updatedAtText)
+                    val labelPart = entry.labels.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                    val meta = listOfNotNull(entry.coreId, entry.sizeText, entry.updatedAtText, labelPart)
                     Text(
                         text = meta.joinToString("  •  "),
                         style = MaterialTheme.typography.labelSmall,

@@ -153,6 +153,13 @@ internal data class SiblingRomJson(
 )
 
 @JsonClass(generateAdapter = false)
+internal data class RomVideoMetadataJson(
+    val youtube_video_id: String? = null,
+    val video_url: String? = null,
+    val video_normalized_url: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
 internal data class RomDetailJson(
     val id: Long = 0,
     val name: String? = null,
@@ -172,6 +179,11 @@ internal data class RomDetailJson(
     val fs_size_bytes: Long = 0,
     val rom_user: RomUserJson? = null,
     val sibling_roms: List<SiblingRomJson>? = null,
+    val youtube_video_id: String? = null,
+    val path_video: String? = null,
+    val igdb_metadata: RomVideoMetadataJson? = null,
+    val ss_metadata: RomVideoMetadataJson? = null,
+    val launchbox_metadata: RomVideoMetadataJson? = null,
 )
 
 object LibraryApi {
@@ -353,6 +365,18 @@ object LibraryApi {
                         isMainSibling = it.is_main_sibling,
                     )
                 },
+                youtubeVideoId = (json.youtube_video_id
+                    ?: json.igdb_metadata?.youtube_video_id
+                    ?: json.launchbox_metadata?.youtube_video_id)
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() },
+                videoUrl = resolveCoverUrl(
+                    origin,
+                    json.path_video,
+                    json.ss_metadata?.video_normalized_url
+                        ?: json.ss_metadata?.video_url
+                        ?: json.launchbox_metadata?.video_url,
+                ),
             )
         } catch (_: Exception) {
             null

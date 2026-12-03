@@ -416,12 +416,9 @@ class AuthRepository(
             return LoginCompletionResult.PersistenceFailure
         }
 
-        // 2. Create the full-scope, non-expiring client token.
-        val tokenInfo = when (val acquire = RommSyncApi.acquireClientToken(
-            client = client,
-            origin = origin,
-            scopes = RommClientTokenScopes.FOREGROUND_NATIVE,
-        )) {
+        // 2. Create the full-scope, non-expiring client token (scoped to user's granted
+        // oauth_scopes when reported, with fallback for older RomM servers / restricted roles).
+        val tokenInfo = when (val acquire = acquireClientTokenWithFallback(origin, verifiedUser.oauthScopes)) {
             is ClientTokenAcquireResult.Success -> acquire.info
             is ClientTokenAcquireResult.TokenLimitReached -> {
                 RommLog.warn(TAG, "loginOnboarding: tokenLimitReached detail=${acquire.detail}")
@@ -553,7 +550,7 @@ class AuthRepository(
 
             when {
                 !heartbeat.setupComplete -> ServerValidationResult.SetupIncomplete
-                !heartbeat.userpassEnabled -> ServerValidationResult.UserpassDisabled
+                !heartbeat.userpassEnabled && !heartbeat.oidcEnabled -> ServerValidationResult.UserpassDisabled
                 else -> ServerValidationResult.Valid(origin = origin, heartbeat = heartbeat)
             }
         } finally {
@@ -570,13 +567,45 @@ class AuthRepository(
         return if (isTls) ServerValidationResult.TlsFailure else ServerValidationResult.NetworkFailure
     }
 
+    private fun acquireClientTokenWithFallback(
+        origin: String,
+        userOauthScopes: List<String> = emptyList(),
+    ): ClientTokenAcquireResult {
+        val primary = RommClientTokenScopes.resolveForUser(userOauthScopes)
+        val first = RommSyncApi.acquireClientToken(client = client, origin = origin, scopes = primary)
+        if (first !is ClientTokenAcquireResult.Failure) return first
+        // Older RomM versions (e.g. 4.8) or restricted permission groups reject unrecognized or
+        // ungranted scopes with 400/403/422. Fall back to narrower scope lists once each.
+        if (first.httpCode !in setOf(400, 403, 422)) return first
+
+        val fallbacks = listOf(
+            RommClientTokenScopes.LEGACY_COMPAT,
+            RommClientTokenScopes.MINIMUM_REQUIRED,
+        ).filter { it != primary }
+
+        var last: ClientTokenAcquireResult = first
+        for (candidate in fallbacks) {
+            RommLog.debug(TAG, "acquireClientTokenWithFallback: retrying with scopes=$candidate after httpCode=${first.httpCode}")
+            val attempt = RommSyncApi.acquireClientToken(client = client, origin = origin, scopes = candidate)
+            if (attempt !is ClientTokenAcquireResult.Failure) return attempt
+            last = attempt
+            if (attempt.httpCode !in setOf(400, 403, 422)) return attempt
+        }
+        return last
+    }
+
     private fun recordIfSuccessful(origin: String, result: AuthFlowResult, forceReplaceToken: Boolean) {
         if (result is AuthFlowResult.Success) {
             val usernamePresent = result.verifiedUser.username != null
             RommLog.debug(TAG, "recordIfSuccessful: success=true usernamePresent=$usernamePresent")
             sessionStore.save(origin, result.verifiedUser.username)
             // Acquire durable ClientToken for worker execution while foreground client is authenticated.
-            acquireAndPersistClientToken(origin, result.verifiedUser.username, forceReplaceToken)
+            acquireAndPersistClientToken(
+                origin = origin,
+                username = result.verifiedUser.username,
+                forceReplace = forceReplaceToken,
+                userOauthScopes = result.verifiedUser.oauthScopes,
+            )
         } else {
             val httpCode = (result as? AuthFlowResult.Failure)?.httpCode ?: -1
             RommLog.warn(TAG, "recordIfSuccessful: success=false httpCode=$httpCode")
@@ -590,7 +619,12 @@ class AuthRepository(
      * Silently ignores acquisition failures — the worker will fall back to AUTH_REQUIRED if
      * no token is available, which is the correct terminal state for that case.
      */
-    private fun acquireAndPersistClientToken(origin: String, username: String?, forceReplace: Boolean = false) {
+    private fun acquireAndPersistClientToken(
+        origin: String,
+        username: String?,
+        forceReplace: Boolean = false,
+        userOauthScopes: List<String> = emptyList(),
+    ) {
         val uname = username ?: run {
             RommLog.debug(TAG, "acquireAndPersistClientToken: skipped username=null")
             return
@@ -609,11 +643,7 @@ class AuthRepository(
         }
 
         try {
-            val result = RommSyncApi.acquireClientToken(
-                client = client,
-                origin = origin,
-                scopes = RommClientTokenScopes.FOREGROUND_NATIVE,
-            )
+            val result = acquireClientTokenWithFallback(origin, userOauthScopes)
             when (result) {
                 is ClientTokenAcquireResult.Success -> {
                     val persist = storage.setToken(origin, uname, result.info.token)

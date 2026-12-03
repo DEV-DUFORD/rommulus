@@ -73,6 +73,13 @@
             android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
             android:screenOrientation="sensorLandscape" />
 
+        <activity
+            android:name=".streaming.StreamingActivity"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:screenOrientation="sensorLandscape" />
+
         <!--
           Remove WorkManager's default InitializationProvider because RommApplication
           implements Configuration.Provider for on-demand (lazy) initialization with a

@@ -133,7 +133,16 @@ fun RomGridScreen(
                             // to attach before asking its requester for focus.
                             withFrameNanos { }
                             withFrameNanos { }
-                            cardFocusRequesters[section.data[restoreIndex].id]?.requestFocus()
+                            val targetRomId = section.data.getOrNull(restoreIndex)?.id
+                            if (targetRomId != null) {
+                                try {
+                                    cardFocusRequesters[targetRomId]?.requestFocus()
+                                } catch (_: IllegalStateException) {
+                                    // Item not attached yet on this frame; retry once after layout.
+                                    withFrameNanos { }
+                                    runCatching { cardFocusRequesters[targetRomId]?.requestFocus() }
+                                }
+                            }
                             onFocusRestored()
                         }
 
@@ -172,7 +181,13 @@ fun RomGridScreen(
                                                     withFrameNanos { }
                                                     withFrameNanos { }
                                                 }
-                                                cardFocusRequesters[section.data[targetIndex].id]?.requestFocus()
+                                                val targetRomId = section.data.getOrNull(targetIndex)?.id ?: return@launch
+                                                try {
+                                                    cardFocusRequesters[targetRomId]?.requestFocus()
+                                                } catch (_: IllegalStateException) {
+                                                    withFrameNanos { }
+                                                    runCatching { cardFocusRequesters[targetRomId]?.requestFocus() }
+                                                }
                                             }
                                             true
                                         },

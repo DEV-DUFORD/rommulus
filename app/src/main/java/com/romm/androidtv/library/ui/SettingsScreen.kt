@@ -79,6 +79,7 @@ fun SettingsScreen(
     onOpenPlayStationBios: () -> Unit = {},
     onOpenControllerSettings: () -> Unit = {},
     onOpenOnScreenControllerSettings: () -> Unit = {},
+    onSignInWithQrOrOidc: () -> Unit = {},
 ) {
     val viewModel: SettingsViewModel = viewModel(factory = viewModelFactory)
 
@@ -93,6 +94,7 @@ fun SettingsScreen(
     val passwordFieldFocusRequester = remember { FocusRequester() }
     val loginFocusRequester = remember { FocusRequester() }
     val filterToggleFocusRequester = remember { FocusRequester() }
+    val streamableToggleFocusRequester = remember { FocusRequester() }
     val controllerSettingsFocusRequester = remember { FocusRequester() }
     val onScreenControllerSettingsFocusRequester = remember { FocusRequester() }
     val segaCdFocusRequester = remember { FocusRequester() }
@@ -113,7 +115,7 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         focusManager.clearFocus()
-        originFieldFocusRequester.requestFocus()
+        runCatching { originFieldFocusRequester.requestFocus() }
     }
 
     Column(
@@ -351,13 +353,24 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        SettingsActionButton(
-            label = "Log In",
-            focusRequester = loginFocusRequester,
-            isLoading = uiState.loginState is SettingsLoginState.Loading,
-            onClick = viewModel::onLogin,
-            modifier = Modifier.focusProperties { down = filterToggleFocusRequester },
-        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsActionButton(
+                label = "Log In",
+                focusRequester = loginFocusRequester,
+                isLoading = uiState.loginState is SettingsLoginState.Loading,
+                onClick = viewModel::onLogin,
+                modifier = Modifier.focusProperties { down = filterToggleFocusRequester },
+            )
+            TvOutlinedButton(
+                onClick = onSignInWithQrOrOidc,
+                modifier = Modifier.focusProperties { down = filterToggleFocusRequester },
+            ) {
+                Text("Sign in with QR / OIDC")
+            }
+        }
 
         // Login feedback
         when (val loginState = uiState.loginState) {
@@ -417,6 +430,33 @@ fun SettingsScreen(
                     .focusRequester(filterToggleFocusRequester)
                     .focusProperties {
                         up = loginFocusRequester
+                        down = streamableToggleFocusRequester
+                    },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "Show streamable games", color = RommTvColors.TextPrimary)
+                Text(
+                    text = "Show games on platforms available for remote streaming from your RomM server",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.TextSecondary,
+                )
+            }
+            TvSwitch(
+                checked = uiState.showStreamableGames,
+                onCheckedChange = viewModel::onShowStreamableGamesChanged,
+                modifier = Modifier
+                    .focusRequester(streamableToggleFocusRequester)
+                    .focusProperties {
+                        up = filterToggleFocusRequester
                         down = themeFocusRequester
                     },
             )
@@ -442,7 +482,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .focusRequester(themeFocusRequester)
                 .focusProperties {
-                    up = filterToggleFocusRequester
+                    up = streamableToggleFocusRequester
                     down = controllerSettingsFocusRequester
                 },
         ) {

@@ -70,6 +70,8 @@ fun SearchScreen(
     hideUnsupportedSystems: () -> Boolean = { true },
     hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
     refreshEvents: Flow<Unit>? = null,
+    extraSupportedSlugs: () -> Set<String> = { emptySet() },
+    extraSupportedSlugsFlow: Flow<Set<String>>? = null,
 ) {
     val profile = com.romm.androidtv.platform.currentDeviceProfile()
     val portraitTouchLayout = profile.usePortraitTouchLayout
@@ -80,6 +82,8 @@ fun SearchScreen(
                 hideUnsupportedSystems,
                 hideUnsupportedSystemsFlow,
                 refreshEvents,
+                extraSupportedSlugs,
+                extraSupportedSlugsFlow,
             )
         },
     )

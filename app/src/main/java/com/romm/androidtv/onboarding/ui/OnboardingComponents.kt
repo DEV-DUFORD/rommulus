@@ -88,7 +88,11 @@ fun OnboardingScreenShell(
         contentAlignment = Alignment.Center,
     ) {
         Box(modifier = Modifier.widthIn(max = maxContentWidth)) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 24.dp),
+            ) {
                 content()
             }
         }

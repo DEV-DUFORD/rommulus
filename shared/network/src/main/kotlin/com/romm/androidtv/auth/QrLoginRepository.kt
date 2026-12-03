@@ -77,7 +77,7 @@ class QrLoginRepository(
         session: QrLoginSession,
         approved: DeviceAuthTokenResult.Approved,
     ): QrLoginPollResult {
-        if (!approved.scopes.containsAll(RommClientTokenScopes.FOREGROUND_NATIVE)) {
+        if (!approved.scopes.containsAll(RommClientTokenScopes.MINIMUM_REQUIRED)) {
             return QrLoginPollResult.InsufficientScopes
         }
 

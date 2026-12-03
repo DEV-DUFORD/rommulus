@@ -19,6 +19,8 @@ class RomGridViewModel(
     hideUnsupportedSystems: () -> Boolean = { true },
     hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
     refreshEvents: Flow<Unit>? = null,
+    extraSupportedSlugs: () -> Set<String> = { emptySet() },
+    extraSupportedSlugsFlow: Flow<Set<String>>? = null,
 ) : ViewModel() {
 
     private val presenter = RomGridPresenter(
@@ -28,6 +30,8 @@ class RomGridViewModel(
         hideUnsupportedSystems = hideUnsupportedSystems,
         hideUnsupportedSystemsFlow = hideUnsupportedSystemsFlow,
         refreshEvents = refreshEvents,
+        extraSupportedSlugs = extraSupportedSlugs,
+        extraSupportedSlugsFlow = extraSupportedSlugsFlow,
     )
 
     val uiState: StateFlow<RomGridUiState> = presenter.uiState
@@ -47,6 +51,8 @@ class RomGridViewModel(
         private val hideUnsupportedSystems: () -> Boolean = { true },
         private val hideUnsupportedSystemsFlow: Flow<Boolean>? = null,
         private val refreshEvents: Flow<Unit>? = null,
+        private val extraSupportedSlugs: () -> Set<String> = { emptySet() },
+        private val extraSupportedSlugsFlow: Flow<Set<String>>? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -56,6 +62,8 @@ class RomGridViewModel(
                 hideUnsupportedSystems,
                 hideUnsupportedSystemsFlow,
                 refreshEvents,
+                extraSupportedSlugs,
+                extraSupportedSlugsFlow,
             ) as T
         }
     }

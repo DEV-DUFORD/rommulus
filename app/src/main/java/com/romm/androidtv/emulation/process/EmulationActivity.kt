@@ -152,7 +152,14 @@ class EmulationActivity : ComponentActivity() {
 
     private val host = NativeLibretroHost()
     private var ownsSessionGuard = false
+    @Volatile
     private var sessionStarted = false
+    private val checkpointLock = Any()
+    private val checkpointExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "emulation-checkpoint").apply { isDaemon = true }
+    }
+    @Volatile
+    private var pendingPauseCheckpoint: java.util.concurrent.Future<*>? = null
     private var savePath: String? = null
     private var recoveryStatePath: String? = null
     private var sessionIdForJournal: String? = null
@@ -345,6 +352,8 @@ class EmulationActivity : ComponentActivity() {
             "com.romm.androidtv.emulation.EXTRA_TOUCH_CONTROL_HAPTICS_ENABLED"
         const val EXTRA_CONTROLLER_DEVICE_IDS =
             "com.romm.androidtv.emulation.EXTRA_CONTROLLER_DEVICE_IDS"
+        const val EXTRA_CONTROLLER_RECONNECT_KEYS =
+            "com.romm.androidtv.emulation.EXTRA_CONTROLLER_RECONNECT_KEYS"
         /** Authoritative app launch session ID (UUID string from LaunchSpec.sessionId). Required for journal/result correlation. */
         const val EXTRA_APP_SESSION_ID = "com.romm.androidtv.emulation.EXTRA_APP_SESSION_ID"
         private const val SRAM_CHECKPOINT_INTERVAL_SECONDS = 30L
@@ -639,14 +648,19 @@ class EmulationActivity : ComponentActivity() {
             // cancels when the assigned controller is physically removed.
             inputManager.registerInputDeviceListener(captureCoordinator, null)
             controllerRouter.attachLifecycle(this)
+            intent.getStringArrayExtra(EXTRA_CONTROLLER_RECONNECT_KEYS)
+                ?.let { keys ->
+                    controllerRouter.restorePreferredSlotAssignments(
+                        keys.map { it.ifEmpty { null } },
+                    )
+                }
             controllerRouter.enumerateExistingDevices(inputManager)
             intent.getIntArrayExtra(EXTRA_CONTROLLER_DEVICE_IDS)
                 ?.take(ControllerSlot.SLOT_COUNT)
                 ?.forEachIndexed { slotIndex, deviceId ->
-                    controllerRouter.assignControllerToSlot(
-                        slotIndex,
-                        deviceId.takeIf { it >= 0 },
-                    )
+                    if (deviceId >= 0) {
+                        controllerRouter.assignControllerToSlot(slotIndex, deviceId)
+                    }
                 }
             lifecycle.addObserver(LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_START) {
@@ -820,7 +834,7 @@ class EmulationActivity : ComponentActivity() {
         finish()
     }
 
-    private fun checkpointIfRunning(): CheckpointOutcome {
+    private fun checkpointIfRunning(): CheckpointOutcome = synchronized(checkpointLock) {
         if (!sessionStarted) return CheckpointOutcome.FAILED
         val path = savePath ?: return CheckpointOutcome.FAILED
         val saveMemorySizeBytes = host.nativeGetSramSizeBytes()
@@ -867,10 +881,10 @@ class EmulationActivity : ComponentActivity() {
         }
     }
 
-    private fun checkpointRecoveryState() {
-        if (!sessionStarted) return
-        val sid = sessionIdForJournal ?: return
-        val path = recoveryStatePath ?: return
+    private fun checkpointRecoveryState(): Unit = synchronized(checkpointLock) {
+        if (!sessionStarted) return@synchronized
+        val sid = sessionIdForJournal ?: return@synchronized
+        val path = recoveryStatePath ?: return@synchronized
         File(path).parentFile?.mkdirs()
 
         val checkpointed = host.nativeCheckpointState(path)
@@ -920,7 +934,12 @@ class EmulationActivity : ComponentActivity() {
      * purely a local safety net (e.g. against a later improper app kill).
      */
     private fun checkpointForPauseMenu() {
-        checkpointIfRunning()
+        if (!sessionStarted) return
+        pendingPauseCheckpoint = try {
+            checkpointExecutor.submit { checkpointIfRunning() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun requestQuickBackNavigation() {
@@ -938,13 +957,18 @@ class EmulationActivity : ComponentActivity() {
             // menu rather than silently resuming gameplay.
             host.nativeSetPaused(true)
             pauseOverlay.value = pauseOverlayOnBackground(pauseOverlay.value)
+            // Checkpoint off the main thread so acquiring native coreExecutionMutex_ while
+            // retro_run() is mid-frame cannot block Activity.performPause and trigger an ANR.
+            // (When isFinishing == true, finishAndDeliverResult already ran the final checkpoint.)
+            pendingPauseCheckpoint = try {
+                checkpointExecutor.submit {
+                    checkpointIfRunning()
+                    checkpointRecoveryState()
+                }
+            } catch (_: Exception) {
+                null
+            }
         }
-        // Checkpoint on pause, not just on destroy: LIBRETRO_REFACTOR.md section
-        // 11.1 requires checkpointing "on pause or quit", so a task switch or
-        // screen-off doesn't lose progress if the process is later killed outright
-        // (onDestroy is not guaranteed to run in that case).
-        checkpointIfRunning()
-        checkpointRecoveryState()
         // Phase 4: capture must not survive activity stop (spec rule 8).
         captureCoordinator.cancel()
         // Key-up and neutral-axis events may be delivered to the launcher after Home takes
@@ -1055,7 +1079,15 @@ class EmulationActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        checkpointIfRunning()
+        try {
+            pendingPauseCheckpoint?.get(2, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            // Bounded wait so shutdown never hangs if the core is stalled.
+        }
+        checkpointExecutor.shutdownNow()
+        if (!isFinishing) {
+            checkpointIfRunning()
+        }
         inputAdapter.stop()
         // Phase 4: capture must not survive activity destroy (spec rule 8).
         captureCoordinator.cancel()
@@ -1068,9 +1100,11 @@ class EmulationActivity : ComponentActivity() {
             // the listener may already be gone if the session never
             // fully started.
         }
-        if (sessionStarted) {
-            host.nativeStopSession()
-            sessionStarted = false
+        synchronized(checkpointLock) {
+            if (sessionStarted) {
+                host.nativeStopSession()
+                sessionStarted = false
+            }
         }
         if (isFinishing) {
             recoveryStatePath?.let { File(it).delete() }
@@ -1100,6 +1134,10 @@ class EmulationActivity : ComponentActivity() {
             if (stageRomHash.isNotBlank()) putExtra("rom_hash", stageRomHash)
             putExtra(EXTRA_ON_SCREEN_CONTROLS_ENABLED, onScreenControlsEnabled.value)
             putExtra(EXTRA_TOUCH_CONTROL_HAPTICS_ENABLED, touchControlHapticsEnabled.value)
+            putExtra(
+                EXTRA_CONTROLLER_RECONNECT_KEYS,
+                controllerRouter.preferredSlotReconnectKeys().map { it.orEmpty() }.toTypedArray(),
+            )
         }
     }
 

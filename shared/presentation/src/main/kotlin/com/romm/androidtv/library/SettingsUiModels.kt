@@ -49,6 +49,12 @@ data class SettingsUiState(
      */
     val hideUnsupportedSystems: Boolean = true,
     /**
+     * When true, platforms configured for remote container streaming on the
+     * RomM server are shown in the library (even while [hideUnsupportedSystems]
+     * is enabled) and the Stream action is available on Game Detail.
+     */
+    val showStreamableGames: Boolean = true,
+    /**
      * Advanced, opt-in setting (LIBRETRO_REFACTOR.md section 10): when true,
      * the ROM repository verifies a ROM's declared SHA-1 hash before launch
      * and rejects a mismatch. Off by default — most users trust their library
