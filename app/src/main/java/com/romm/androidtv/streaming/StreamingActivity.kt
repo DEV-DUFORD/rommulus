@@ -121,7 +121,9 @@ private val HIDE_SELKIES_UI_JS = """
     (function() {
         var outerCss = '#video-grid,#chat-dock,#chat-peek,#video-toggle-handle,#touch-opacity-popover{display:none!important;visibility:hidden!important;pointer-events:none!important;}' +
             '#content,#session-frame{width:100vw!important;height:100vh!important;inset:0!important;}';
-        var innerCss = '#dashboard-root{display:none!important;visibility:hidden!important;pointer-events:none!important;}';
+        var innerCss = '#dashboard-root{display:none!important;visibility:hidden!important;pointer-events:none!important;}' +
+            'html,body,canvas,video{cursor:none!important;}' +
+            'body>canvas[style*="999999"]{display:none!important;visibility:hidden!important;}';
         function inject(doc, id, css) {
             try {
                 if (!doc || doc.getElementById(id)) return;
@@ -1645,11 +1647,15 @@ internal class NativeStreamAudioBridge {
 internal fun patchSelkiesAudioBufferForAndroidTv(js: String): String {
     if (!js.contains("AudioFrameProcessor") || !js.contains("MAX_BUFFER_PACKETS")) return js
     val nativeBridgeFn =
-        """(function(){try{if(!document.getElementById("romm-hide-selkies-ui")){var st=document.createElement("style");st.id="romm-hide-selkies-ui";st.textContent="#dashboard-root{display:none!important;visibility:hidden!important;pointer-events:none!important;}";(document.head||document.documentElement).appendChild(st);}}catch(e){}})();""" +
+        """(function(){try{if(!document.getElementById("romm-hide-selkies-ui")){var st=document.createElement("style");st.id="romm-hide-selkies-ui";st.textContent="#dashboard-root{display:none!important;visibility:hidden!important;pointer-events:none!important;}html,body,canvas,video{cursor:none!important;}body>canvas[style*=\"999999\"]{display:none!important;visibility:hidden!important;}";(document.head||document.documentElement).appendChild(st);}}catch(e){}})();""" +
             """const __rommNativeAudio=()=>{try{return window.RommNativeAudio||(window.parent&&window.parent.RommNativeAudio)||null}catch(e){return null}};""" +
             """const __rommPushPcm=(buf)=>{const na=__rommNativeAudio();if(!na||!buf)return false;const f=new Float32Array(buf);const b=new Uint8Array(f.length*2);for(let i=0;i<f.length;i++){let s=f[i];if(s>1)s=1;else if(s<-1)s=-1;const v=s<0?(s*32768)|0:(s*32767)|0;b[i*2]=v&255;b[i*2+1]=(v>>8)&255;}let str="";const CHUNK=8192;for(let i=0;i<b.length;i+=CHUNK){str+=String.fromCharCode.apply(null,b.subarray(i,i+CHUNK));}na.pushPcm(btoa(str));return true;};"""
 
     return (nativeBridgeFn + js)
+        .replace(
+            "async updateServerCursor(e){",
+            "async updateServerCursor(e){if(this.cursorDiv)this.cursorDiv.style.display=`none`;if(this.element)this.element.style.setProperty(`cursor`,`none`,`important`);return;",
+        )
         .replace(
             "function be(){if(!s||!y)return;",
             "function be(){if(__rommNativeAudio()){return}if(!s||!y)return;",
