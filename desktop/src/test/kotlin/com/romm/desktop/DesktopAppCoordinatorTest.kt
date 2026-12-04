@@ -1597,27 +1597,32 @@ class DesktopAppCoordinatorTest {
             appVersion = "test",
             buildDefaultOrigin = "https://romm.example.com",
         )
-        kotlinx.coroutines.runBlocking {
-            c.settingsAdapter.persistValidatedOrigin("https://romm.example.com")
+        try {
+            kotlinx.coroutines.runBlocking {
+                c.settingsAdapter.persistValidatedOrigin("https://romm.example.com")
+            }
+            c.sessionStorage.save(origin = "https://romm.example.com", username = "alice", kioskMode = false)
+            c.appMode = com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.MAIN
+            c.navigate(Screen.SETTINGS)
+
+            c.openQrOrOidcLoginFromSettings()
+
+            assertThat(c.appMode).isEqualTo(com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.ONBOARDING)
+            assertThat(c.onboardingReturnToSettings).isTrue()
+
+            val presenter = c.onboardingPresenter()
+            assertThat(presenter.uiState.value.step).isEqualTo(com.romm.androidtv.onboarding.OnboardingStep.CREDENTIALS)
+
+            c.handleOnboardingBack(presenter)
+
+            assertThat(c.appMode).isEqualTo(com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.MAIN)
+            assertThat(c.currentScreen).isEqualTo(Screen.SETTINGS)
+            assertThat(c.onboardingReturnToSettings).isFalse()
+            assertThat(c.sessionStorage.coherentRecord("https://romm.example.com")?.username).isEqualTo("alice")
+        } finally {
+            c.network.okHttpClient.dispatcher.cancelAll()
+            c.network.okHttpClient.dispatcher.executorService.shutdownNow()
         }
-        c.sessionStorage.save(origin = "https://romm.example.com", username = "alice", kioskMode = false)
-        c.appMode = com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.MAIN
-        c.navigate(Screen.SETTINGS)
-
-        c.openQrOrOidcLoginFromSettings()
-
-        assertThat(c.appMode).isEqualTo(com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.ONBOARDING)
-        assertThat(c.onboardingReturnToSettings).isTrue()
-
-        val presenter = c.onboardingPresenter()
-        assertThat(presenter.uiState.value.step).isEqualTo(com.romm.androidtv.onboarding.OnboardingStep.CREDENTIALS)
-
-        c.handleOnboardingBack(presenter)
-
-        assertThat(c.appMode).isEqualTo(com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.MAIN)
-        assertThat(c.currentScreen).isEqualTo(Screen.SETTINGS)
-        assertThat(c.onboardingReturnToSettings).isFalse()
-        assertThat(c.sessionStorage.coherentRecord("https://romm.example.com")?.username).isEqualTo("alice")
     }
 
     @Test

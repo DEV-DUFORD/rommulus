@@ -1722,6 +1722,7 @@ class DesktopAppCoordinator(
             sessionStorage.coherentRecord(settingsAdapter.currentProfile().origin) != null
         ) {
             onboardingReturnToSettings = false
+            presenter.onCleared()
             onboardingPresenterInstance = null
             appMode = AppMode.MAIN
             currentScreen = Screen.SETTINGS
