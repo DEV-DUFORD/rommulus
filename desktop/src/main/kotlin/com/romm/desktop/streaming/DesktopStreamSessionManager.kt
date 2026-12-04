@@ -26,6 +26,7 @@ import java.util.logging.Logger
 private const val STATUS_POLL_INTERVAL_MS = 1_200L
 private const val STATUS_POLL_TIMEOUT_MS = 90_000L
 private const val HEARTBEAT_INTERVAL_MS = 30_000L
+private const val REOPEN_DEBOUNCE_MS = 1_500L
 
 /**
  * Manages the full RomM 5.1+ / 5.4+ remote container streaming lifecycle on Linux/Desktop:
@@ -87,6 +88,8 @@ class DesktopStreamSessionManager(
     private var activePlatform: String = ""
     @Volatile
     private var browserProcess: Process? = null
+    @Volatile
+    private var lastWindowLaunchMs: Long = 0L
     private var sessionJob: Job? = null
     private var heartbeatJob: Job? = null
 
@@ -229,6 +232,7 @@ class DesktopStreamSessionManager(
                     }
                     val resolvedUrl = st.host?.let { RommStreamingApi.resolveRoomUrl(origin, it) }
                     if (resolvedUrl != null) {
+                        lastWindowLaunchMs = System.currentTimeMillis()
                         val launchRes = withContext(Dispatchers.IO) { launchWindow(resolvedUrl) }
                         browserProcess = launchRes.getOrNull()
                         val notice = launchRes.exceptionOrNull()?.let {
@@ -330,6 +334,9 @@ class DesktopStreamSessionManager(
 
     fun reopenStreamWindow() {
         val current = _uiState.value as? UiState.Active ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastWindowLaunchMs < REOPEN_DEBOUNCE_MS) return
+        lastWindowLaunchMs = now
         scope.launch {
             val res = withContext(Dispatchers.IO) { launchWindow(current.roomUrl) }
             res.getOrNull()?.let { browserProcess = it }

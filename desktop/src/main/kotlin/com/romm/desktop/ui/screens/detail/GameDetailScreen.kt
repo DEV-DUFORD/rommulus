@@ -549,46 +549,17 @@ private fun GameDetailContent(
 
         // ── Stream launch mode prompt (Single Player vs Multiplayer) ─────
         pendingStreamLaunch?.let { (streamRomId, streamRomTitle, container) ->
-            val singlePlayerFocus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { singlePlayerFocus.requestFocusSafely() }
-            AlertDialog(
-                onDismissRequest = { pendingStreamLaunch = null },
-                title = { Text("Start stream") },
-                text = {
-                    Column {
-                        Text(
-                            text = "Start $streamRomTitle in multiplayer mode so other players on your RomM server can join?",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        TvButton(
-                            onClick = {
-                                pendingStreamLaunch = null
-                                coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = false)
-                            },
-                            modifier = Modifier.fillMaxWidth().focusRequester(singlePlayerFocus),
-                        ) {
-                            Text("Single Player")
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        TvOutlinedButton(
-                            onClick = {
-                                pendingStreamLaunch = null
-                                coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = true)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Multiplayer")
-                        }
-                    }
+            StreamLaunchModeOverlay(
+                romTitle = streamRomTitle,
+                onSelectSinglePlayer = {
+                    pendingStreamLaunch = null
+                    coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = false)
                 },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { pendingStreamLaunch = null }) {
-                        Text("Cancel")
-                    }
+                onSelectMultiplayer = {
+                    pendingStreamLaunch = null
+                    coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = true)
                 },
+                onDismiss = { pendingStreamLaunch = null },
             )
         }
 
@@ -1534,6 +1505,112 @@ private fun SavePickerRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+private fun StreamLaunchModeOverlay(
+    romTitle: String,
+    onSelectSinglePlayer: () -> Unit,
+    onSelectMultiplayer: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val focusManager = LocalFocusManager.current
+    val focusOverrideOwner = remember { Any() }
+    val overlayFocusRequester = remember { FocusRequester() }
+    val singlePlayerFocus = remember { FocusRequester() }
+    val multiplayerFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+
+    DisposableEffect(navigator, focusManager, focusOverrideOwner, onDismiss) {
+        navigator.installSpatialFocusOverride(
+            owner = focusOverrideOwner,
+            moveFocus = focusManager::moveFocus,
+            onBack = onDismiss,
+        )
+        onDispose { navigator.removeSpatialFocusOverride(focusOverrideOwner) }
+    }
+    LaunchedEffect(Unit) {
+        overlayFocusRequester.requestFocusSafely()
+        singlePlayerFocus.requestFocusSafely()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .focusProperties { exit = { FocusRequester.Cancel } }
+            .focusGroup()
+            .focusRequester(overlayFocusRequester)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.nightHi)
+                .padding(24.dp),
+        ) {
+            Text(
+                text = "Start stream",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.textPrimary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Start $romTitle in multiplayer mode so other players on your RomM server can join?",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            TvButton(
+                onClick = onSelectSinglePlayer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(singlePlayerFocus)
+                    .focusProperties { down = multiplayerFocus }
+                    .focusableItem("detail:stream-single", navigator, onSelectSinglePlayer),
+            ) {
+                Text("Single Player")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            TvOutlinedButton(
+                onClick = onSelectMultiplayer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(multiplayerFocus)
+                    .focusProperties {
+                        up = singlePlayerFocus
+                        down = cancelFocus
+                    }
+                    .focusableItem("detail:stream-multi", navigator, onSelectMultiplayer),
+            ) {
+                Text("Multiplayer")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            TvOutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(cancelFocus)
+                    .focusProperties { up = multiplayerFocus }
+                    .focusableItem("detail:stream-cancel", navigator, onDismiss),
+            ) {
+                Text("Cancel")
             }
         }
     }

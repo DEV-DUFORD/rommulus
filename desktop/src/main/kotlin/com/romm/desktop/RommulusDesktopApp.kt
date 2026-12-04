@@ -92,6 +92,7 @@ fun RommulusDesktopApp(
     coordinator: DesktopAppCoordinator,
     onCloseRequest: () -> Unit,
     onRequestForeground: () -> Unit = {},
+    isWindowFocused: () -> Boolean = { true },
 ) {
     // Exit-on-request: when the coordinator flags a root exit, close the window.
     LaunchedEffect(coordinator.exitRequested) {
@@ -193,7 +194,7 @@ fun RommulusDesktopApp(
             }
             LaunchedEffect(router, focusManager, focusNavigator, activePlayerSessionId) {
                 router.focusActions.collect { action ->
-                    if (activePlayerSessionId != null) return@collect
+                    if (activePlayerSessionId != null || !isWindowFocused()) return@collect
                     when (action) {
                         is FocusAction.Move -> {
                             val moved = try {

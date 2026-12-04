@@ -117,6 +117,7 @@ fun main() {
                     window.toFront()
                     window.requestFocus()
                 },
+                isWindowFocused = { window.isFocused },
             )
         }
     }

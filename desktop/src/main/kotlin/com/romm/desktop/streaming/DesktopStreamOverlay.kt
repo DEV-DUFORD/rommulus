@@ -18,11 +18,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -277,8 +275,8 @@ fun DesktopStreamOverlay(
 
             is DesktopStreamSessionManager.UiState.Active -> {
                 val primaryFocus = remember { FocusRequester() }
-                LaunchedEffect(activeSessionKey, showSaveStates) {
-                    if (!showSaveStates) runCatching { primaryFocus.requestFocus() }
+                LaunchedEffect(activeSessionKey, showSaveStates, showDisconnectConfirm) {
+                    if (!showSaveStates && !showDisconnectConfirm) runCatching { primaryFocus.requestFocus() }
                 }
                 val label = current.container.label.ifBlank { current.container.platform.uppercase() }
                 val hasManualStateSlots = current.container.supportsLiveStates && current.container.capabilities.maxSlots > 0
@@ -416,24 +414,69 @@ fun DesktopStreamOverlay(
                 }
 
                 if (showDisconnectConfirm) {
-                    AlertDialog(
-                        onDismissRequest = { showDisconnectConfirm = false },
-                        title = { Text("Disconnect without saving?") },
-                        text = { Text("Unsaved progress in this streaming session may be lost.") },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    showDisconnectConfirm = false
-                                    manager.endStream(save = false)
-                                },
-                            ) { Text("Disconnect") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showDisconnectConfirm = false }) {
-                                Text("Cancel")
+                    val cancelFocus = remember { FocusRequester() }
+                    val disconnectFocus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+                    val cancelAction = { showDisconnectConfirm = false }
+                    val confirmAction = {
+                        showDisconnectConfirm = false
+                        manager.endStream(save = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .focusProperties { exit = { FocusRequester.Cancel } }
+                            .focusGroup()
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 440.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.nightLo)
+                                .padding(24.dp),
+                        ) {
+                            Text(
+                                text = "Disconnect without saving?",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.textPrimary,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Unsaved progress in this streaming session may be lost.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                TvOutlinedButton(
+                                    onClick = cancelAction,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(cancelFocus)
+                                        .focusProperties { right = disconnectFocus }
+                                        .focusableItem("stream:disconnect-cancel", navigator, cancelAction),
+                                ) {
+                                    Text("Cancel")
+                                }
+                                TvButton(
+                                    onClick = confirmAction,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(disconnectFocus)
+                                        .focusProperties { left = cancelFocus }
+                                        .focusableItem("stream:disconnect-confirm", navigator, confirmAction),
+                                ) {
+                                    Text("Disconnect")
+                                }
                             }
-                        },
-                    )
+                        }
+                    }
                 }
             }
         }
