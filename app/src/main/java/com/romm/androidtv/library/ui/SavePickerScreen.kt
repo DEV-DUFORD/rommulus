@@ -38,6 +38,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.romm.androidtv.romm.StreamResumeChoice
+
+private const val ANDROID_STREAM_STATES_FILTER = "__stream_states__"
 
 /**
  * Native save-picker screen (game-detail "Choose Save" flow, Session 15/16 follow-up):
@@ -60,6 +63,7 @@ fun SavePickerScreen(
     state: SavePickerState,
     onSelect: (SavePickerEntryUiModel) -> Unit,
     onPlayInSlot: (String) -> Unit = {},
+    onSelectStreamChoice: (StreamResumeChoice) -> Unit = {},
     onBack: () -> Unit,
     onRetry: () -> Unit = {},
 ) {
@@ -93,6 +97,7 @@ fun SavePickerScreen(
                 model = state.model,
                 onSelect = onSelect,
                 onPlayInSlot = onPlayInSlot,
+                onSelectStreamChoice = onSelectStreamChoice,
                 onBack = onBack,
             )
         }
@@ -104,21 +109,25 @@ private fun SavePickerContent(
     model: SavePickerUiModel,
     onSelect: (SavePickerEntryUiModel) -> Unit,
     onPlayInSlot: (String) -> Unit,
+    onSelectStreamChoice: (StreamResumeChoice) -> Unit,
     onBack: () -> Unit,
 ) {
-    var selectedSlotFilter by remember(model) { mutableStateOf<String?>(null) }
+    var selectedSlotFilter by remember(model) {
+        mutableStateOf<String?>(if (model.isStreamOnly) ANDROID_STREAM_STATES_FILTER else null)
+    }
     val slotTabs = remember(model) {
         val discovered = model.entries.mapNotNull { it.slot?.takeIf(String::isNotBlank) }
         (listOf("autosave") + model.availableSlots + discovered + listOf("slot-1", "slot-2", "slot-3"))
             .distinct()
     }
+    val showingStreamStates = selectedSlotFilter == ANDROID_STREAM_STATES_FILTER
     val visibleEntries = remember(model.entries, selectedSlotFilter) {
-        if (selectedSlotFilter == null) model.entries
+        if (selectedSlotFilter == null || selectedSlotFilter == ANDROID_STREAM_STATES_FILTER) model.entries
         else model.entries.filter { it.slot == selectedSlotFilter }
     }
-    val firstEntryFocusRequester = remember(visibleEntries) { FocusRequester() }
+    val firstEntryFocusRequester = remember(visibleEntries, showingStreamStates, model.streamStates) { FocusRequester() }
     val firstChipFocusRequester = remember(model) { FocusRequester() }
-    var firstEntryReady by remember(visibleEntries) { mutableStateOf(false) }
+    var firstEntryReady by remember(visibleEntries, showingStreamStates, model.streamStates) { mutableStateOf(false) }
     var firstChipReady by remember(model) { mutableStateOf(false) }
 
     Column(
@@ -133,7 +142,7 @@ private fun SavePickerContent(
         ) {
             Column {
                 Text(
-                    text = "Choose Save / Slot",
+                    text = if (model.isStreamOnly) "Choose Stream State / Save" else "Choose Save / Slot",
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                 )
@@ -151,87 +160,231 @@ private fun SavePickerContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Slot filter chips (RomM 5.4+ save slots)
+        // Slot / Stream States filter chips
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            item {
-                SlotFilterChip(
-                    label = "All (${model.entries.size})",
-                    selected = selectedSlotFilter == null,
-                    onClick = { selectedSlotFilter = null },
-                    modifier = Modifier
-                        .focusRequester(firstChipFocusRequester)
-                        .onGloballyPositioned { firstChipReady = true },
-                )
+            if (model.canStream) {
+                item {
+                    SlotFilterChip(
+                        label = "Stream States (${model.streamStates.size})",
+                        selected = showingStreamStates,
+                        onClick = { selectedSlotFilter = ANDROID_STREAM_STATES_FILTER },
+                        modifier = if (model.isStreamOnly) {
+                            Modifier
+                                .focusRequester(firstChipFocusRequester)
+                                .onGloballyPositioned { firstChipReady = true }
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
             }
-            items(slotTabs) { slotName ->
-                val count = model.entries.count { it.slot == slotName }
-                val label = if (count > 0) "$slotName ($count)" else slotName
-                SlotFilterChip(
-                    label = label,
-                    selected = selectedSlotFilter == slotName,
-                    onClick = { selectedSlotFilter = slotName },
-                )
+            if (!model.isStreamOnly || (model.streamSupportsSavePicker && model.entries.isNotEmpty())) {
+                item {
+                    SlotFilterChip(
+                        label = if (model.isStreamOnly) "Saves (${model.entries.size})" else "All (${model.entries.size})",
+                        selected = selectedSlotFilter == null,
+                        onClick = { selectedSlotFilter = null },
+                        modifier = if (!model.isStreamOnly) {
+                            Modifier
+                                .focusRequester(firstChipFocusRequester)
+                                .onGloballyPositioned { firstChipReady = true }
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
+            }
+            if (!model.isStreamOnly) {
+                items(slotTabs) { slotName ->
+                    val count = model.entries.count { it.slot == slotName }
+                    val label = if (count > 0) "$slotName ($count)" else slotName
+                    SlotFilterChip(
+                        label = label,
+                        selected = selectedSlotFilter == slotName,
+                        onClick = { selectedSlotFilter = slotName },
+                    )
+                }
             }
         }
 
-        if (selectedSlotFilter != null) {
+        if (showingStreamStates) {
             Spacer(modifier = Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TvButton(onClick = { onPlayInSlot(selectedSlotFilter!!) }) {
-                    Text(
-                        text = if (visibleEntries.isEmpty()) {
-                            "Start New Save in \"$selectedSlotFilter\""
-                        } else {
-                            "Play Latest in \"$selectedSlotFilter\""
-                        },
-                    )
+                if (model.currentStreamChoice is StreamResumeChoice.Latest) {
+                    TvButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Latest) }) {
+                        Text("Latest Save")
+                    }
+                } else {
+                    TvOutlinedButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Latest) }) {
+                        Text("Latest Save")
+                    }
+                }
+                if (model.currentStreamChoice is StreamResumeChoice.Fresh) {
+                    TvButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Fresh) }) {
+                        Text("Start Fresh")
+                    }
+                } else {
+                    TvOutlinedButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Fresh) }) {
+                        Text("Start Fresh")
+                    }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        if (visibleEntries.isEmpty()) {
-            Text(
-                text = if (selectedSlotFilter != null) {
-                    "No saves in slot \"$selectedSlotFilter\" yet. Use the button above to start playing in this slot."
-                } else {
-                    "No saves found for this game yet."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = RommTvColors.TextSecondary,
-            )
+            Spacer(modifier = Modifier.height(16.dp))
+            if (model.streamStates.isEmpty()) {
+                Text(
+                    text = "No streaming save states found on the server yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RommTvColors.TextSecondary,
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(model.streamStates.size) { index ->
+                        val st = model.streamStates[index]
+                        StreamStateEntryRow(
+                            entry = st,
+                            onClick = { onSelectStreamChoice(StreamResumeChoice.State(st.stateId, st.fileName)) },
+                            modifier = if (index == 0) {
+                                Modifier
+                                    .focusRequester(firstEntryFocusRequester)
+                                    .onGloballyPositioned { firstEntryReady = true }
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
+                }
+            }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(visibleEntries.size) { index ->
-                    val entry = visibleEntries[index]
-                    SaveEntryRow(
-                        entry = entry,
-                        onClick = { onSelect(entry) },
-                        modifier = if (index == 0) {
-                            Modifier
-                                .focusRequester(firstEntryFocusRequester)
-                                .onGloballyPositioned { firstEntryReady = true }
-                        } else {
-                            Modifier
-                        },
-                    )
+            if (selectedSlotFilter != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TvButton(onClick = { onPlayInSlot(selectedSlotFilter!!) }) {
+                        Text(
+                            text = if (visibleEntries.isEmpty()) {
+                                "Start New Save in \"$selectedSlotFilter\""
+                            } else {
+                                "Play Latest in \"$selectedSlotFilter\""
+                            },
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (visibleEntries.isEmpty()) {
+                Text(
+                    text = if (selectedSlotFilter != null) {
+                        "No saves in slot \"$selectedSlotFilter\" yet. Use the button above to start playing in this slot."
+                    } else {
+                        "No saves found for this game yet."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = RommTvColors.TextSecondary,
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(visibleEntries.size) { index ->
+                        val entry = visibleEntries[index]
+                        SaveEntryRow(
+                            entry = entry,
+                            onClick = { onSelect(entry) },
+                            modifier = if (index == 0) {
+                                Modifier
+                                    .focusRequester(firstEntryFocusRequester)
+                                    .onGloballyPositioned { firstEntryReady = true }
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
                 }
             }
         }
     }
 
-    LaunchedEffect(firstEntryReady, firstChipReady, visibleEntries.isEmpty()) {
-        if (visibleEntries.isNotEmpty() && firstEntryReady) {
+    val hasEntries = if (showingStreamStates) model.streamStates.isNotEmpty() else visibleEntries.isNotEmpty()
+    var initialFocusApplied by remember(model) { mutableStateOf(false) }
+    LaunchedEffect(firstEntryReady, firstChipReady, hasEntries, initialFocusApplied) {
+        if (initialFocusApplied) return@LaunchedEffect
+        if (hasEntries && firstEntryReady) {
+            initialFocusApplied = true
             runCatching { firstEntryFocusRequester.requestFocus() }
-        } else if (visibleEntries.isEmpty() && firstChipReady) {
+        } else if (!hasEntries && firstChipReady) {
+            initialFocusApplied = true
             runCatching { firstChipFocusRequester.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun StreamStateEntryRow(
+    entry: StreamStatePickerEntryUiModel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) RommTvColors.Romm600.copy(alpha = 0.35f) else RommTvColors.NightLo)
+            .tvFocusRing(isFocused)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.width(28.dp)) {
+            if (entry.isDefaultSelection) {
+                Text(text = "✓", color = RommTvColors.Romm300, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val star = if (entry.isFavorite) "★ " else ""
+                Text(
+                    text = "$star${entry.fileName}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    text = "state",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RommTvColors.Romm300,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(RommTvColors.Romm600.copy(alpha = 0.25f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            val meta = buildList {
+                entry.emulator?.let(::add)
+                entry.sizeText?.let(::add)
+                entry.updatedAtText?.let(::add)
+                if (entry.labels.isNotEmpty()) add(entry.labels.joinToString(", "))
+            }
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta.joinToString("  •  "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RommTvColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

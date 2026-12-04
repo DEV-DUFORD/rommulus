@@ -114,9 +114,13 @@ fun main() {
                 coordinator = coordinator,
                 onCloseRequest = ::exitApplication,
                 onRequestForeground = {
+                    if (window.extendedState and java.awt.Frame.ICONIFIED != 0) {
+                        window.extendedState = java.awt.Frame.NORMAL
+                    }
                     window.toFront()
                     window.requestFocus()
                 },
+                isWindowFocused = { window.isFocused },
             )
         }
     }

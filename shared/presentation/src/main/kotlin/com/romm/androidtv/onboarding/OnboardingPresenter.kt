@@ -132,7 +132,30 @@ class OnboardingPresenter(
     private var qrLoginJob: Job? = null
 
     init {
-        initialNormalizedOrigin?.let(::startQrLogin)
+        initialNormalizedOrigin?.let { origin ->
+            startQrLogin(origin)
+            // When entering CREDENTIALS directly (e.g. from Settings → Sign in with QR / OIDC),
+            // refresh heartbeat capabilities in the background so OIDC-only servers hide the
+            // username/password form and show the configured OIDC provider label.
+            scope.launch {
+                val result = runCatching {
+                    withTimeout(VALIDATION_TIMEOUT_MILLIS) { validateRommServer(origin) }
+                }.getOrNull()
+                if (result is ServerValidationResult.Valid && !result.kioskMode) {
+                    _uiState.update { current ->
+                        if (current.step == OnboardingStep.CREDENTIALS && current.normalizedOrigin == origin) {
+                            current.copy(
+                                userpassEnabled = result.heartbeat.userpassEnabled,
+                                oidcEnabled = result.heartbeat.oidcEnabled,
+                                oidcProvider = result.heartbeat.oidcProvider,
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ Events

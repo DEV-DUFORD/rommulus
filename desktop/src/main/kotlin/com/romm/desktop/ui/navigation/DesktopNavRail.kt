@@ -108,8 +108,7 @@ fun DesktopLibraryScaffold(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 72.dp)
-                .offset(x = railWidth - 72.dp),
+                .padding(start = railWidth),
         ) {
             content()
         }

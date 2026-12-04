@@ -70,6 +70,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.romm.androidtv.auth.SessionStore
 import com.romm.androidtv.controller.config.ControllerConfigDatabase
 import com.romm.androidtv.controller.config.CoreControllerProfiles
@@ -88,7 +90,10 @@ import com.romm.androidtv.network.RommServerAddress
 import com.romm.androidtv.network.ServerAddressResult
 import com.romm.androidtv.platform.currentDeviceProfile
 import com.romm.androidtv.romm.ClientTokenStore
+import com.romm.androidtv.romm.JoinStreamResult
+import com.romm.androidtv.romm.JoinableStreamSession
 import com.romm.androidtv.romm.RommStreamingApi
+import com.romm.androidtv.romm.StreamResumeChoice
 import com.romm.androidtv.romm.StreamingClaimResult
 import com.romm.androidtv.romm.StreamingContainerConfig
 import com.romm.androidtv.romm.StreamingControlResult
@@ -103,6 +108,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "RommStreamingActivity"
@@ -151,6 +157,140 @@ private val HIDE_SELKIES_UI_JS = """
         hideInFrames();
     })();
 """.trimIndent()
+
+/**
+ * Injected at document start into Webstation's top-level multiplayer room page before
+ * Webstation's module initializes its `ws/room` collaboration socket.
+ *
+ * Captures the live room socket (Worker or direct WebSocket) to observe `state_update`
+ * participant lists (`window.RommMultiplayerBridge.onRoomState(...)`) and lets the host
+ * assign or unassign controller ports 1–4 (`window.__rommAssignSlot(publicId, slot)`)
+ * directly from the native TV/phone Pause Menu without needing drag-and-drop.
+ */
+internal val MULTIPLAYER_ROOM_HOOK_JS = """
+    (function() {
+        if (window !== window.top || window.__rommRoomHookInstalled) return;
+        window.__rommRoomHookInstalled = true;
+        window.__rommRoomSocket = null;
+        window.__rommRoomViewers = [];
+
+        function handleRoomJson(raw) {
+            if (typeof raw !== 'string') return;
+            try {
+                var d = JSON.parse(raw);
+                if (d && d.type === 'state_update' && Array.isArray(d.viewers)) {
+                    window.__rommRoomViewers = d.viewers;
+                    if (window.RommMultiplayerBridge && typeof window.RommMultiplayerBridge.onRoomState === 'function') {
+                        window.RommMultiplayerBridge.onRoomState(JSON.stringify(d.viewers));
+                    }
+                }
+            } catch (e) {}
+        }
+
+        if (typeof Worker !== 'undefined' && Worker.prototype && Worker.prototype.postMessage) {
+            var origWorkerPost = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function(msg) {
+                try {
+                    if (msg && msg.type === 'open' && typeof msg.url === 'string' && msg.url.indexOf('/ws/room') !== -1) {
+                        if (!this.__rommHooked) {
+                            this.__rommHooked = true;
+                            window.__rommRoomSocket = { kind: 'worker', target: this };
+                            this.addEventListener('message', function(ev) {
+                                var payload = ev && ev.data;
+                                if (payload && payload.type === 'message' && typeof payload.data === 'string') {
+                                    handleRoomJson(payload.data);
+                                }
+                            });
+                        }
+                    }
+                } catch (e) {}
+                return origWorkerPost.apply(this, arguments);
+            };
+        }
+
+        if (typeof WebSocket !== 'undefined') {
+            var OrigWS = window.WebSocket;
+            function WrappedWS(url, protocols) {
+                var ws = arguments.length > 1 ? new OrigWS(url, protocols) : new OrigWS(url);
+                try {
+                    if (String(url).indexOf('/ws/room') !== -1) {
+                        window.__rommRoomSocket = { kind: 'ws', target: ws };
+                        ws.addEventListener('message', function(ev) {
+                            if (ev && typeof ev.data === 'string') {
+                                handleRoomJson(ev.data);
+                            }
+                        });
+                    }
+                } catch (e) {}
+                return ws;
+            }
+            WrappedWS.prototype = OrigWS.prototype;
+            WrappedWS.CONNECTING = OrigWS.CONNECTING;
+            WrappedWS.OPEN = OrigWS.OPEN;
+            WrappedWS.CLOSING = OrigWS.CLOSING;
+            WrappedWS.CLOSED = OrigWS.CLOSED;
+            window.WebSocket = WrappedWS;
+        }
+
+        window.__rommAssignSlot = function(viewerPublicId, slot) {
+            var sock = window.__rommRoomSocket;
+            if (!sock || !sock.target || !viewerPublicId) return false;
+            var payload = JSON.stringify({
+                action: 'assign_slot',
+                viewer_public_id: String(viewerPublicId),
+                slot: (slot === null || slot === undefined) ? null : Number(slot)
+            });
+            try {
+                if (sock.kind === 'worker') {
+                    sock.target.postMessage({ type: 'send', data: payload });
+                    return true;
+                }
+                if (sock.kind === 'ws' && sock.target.readyState === 1) {
+                    sock.target.send(payload);
+                    return true;
+                }
+            } catch (e) {}
+            return false;
+        };
+    })();
+""".trimIndent()
+
+internal data class StreamRoomParticipant(
+    val publicId: String,
+    val username: String,
+    val permission: String,
+    val online: Boolean,
+    val slot: Int?,
+) {
+    val isHost: Boolean get() = permission == "controller"
+}
+
+internal fun parseStreamRoomParticipants(json: String): List<StreamRoomParticipant> {
+    return runCatching {
+        val array = JSONArray(json)
+        buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val publicId = obj.optString("publicId", "").trim()
+                if (publicId.isEmpty()) continue
+                val permission = obj.optString("permission", "participant")
+                val online = obj.optBoolean("online", false)
+                if (!online || permission == "readonly") continue
+                val username = obj.optString("username", "").ifBlank { "Player" }
+                val slot = if (obj.isNull("slot")) null else obj.optInt("slot", 0).takeIf { it in 1..4 }
+                add(
+                    StreamRoomParticipant(
+                        publicId = publicId,
+                        username = username,
+                        permission = permission,
+                        online = online,
+                        slot = slot,
+                    ),
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+}
 
 /**
  * Video bitrate presets offered in the streaming pause menu.
@@ -221,6 +361,8 @@ class StreamingActivity : ComponentActivity() {
 
     internal enum class StreamSubMenu {
         NONE,
+        CONTROLLER_PORTS,
+        ASSIGN_PORT_PLAYER,
         BITRATE,
         RESOLUTION,
         SAVE_STATES,
@@ -237,6 +379,8 @@ class StreamingActivity : ComponentActivity() {
             val subMenu: StreamSubMenu = StreamSubMenu.NONE,
             val selectedBitrateKbps: Int? = null,
             val selectedResolution: StreamResolutionOption? = null,
+            val roomParticipants: List<StreamRoomParticipant> = emptyList(),
+            val selectedPortForAssignment: Int? = null,
             val statusNotice: String? = null,
             val exiting: Boolean = false,
         ) : UiState
@@ -253,7 +397,14 @@ class StreamingActivity : ComponentActivity() {
     private var containerLabel: String = ""
     private var maxSlots: Int = 0
     private var supportsLiveStates: Boolean = false
+    private var supportsSavePicker: Boolean = false
+    private var emulatorName: String? = null
+    private var importKinds: List<String> = emptyList()
     private var multiplayer: Boolean = false
+    private var isJoiner: Boolean = false
+    private var joinContainer: String? = null
+    private var hostUsername: String? = null
+    private var startFresh: Boolean = false
     private var stateId: Long? = null
     private var saveId: Long? = null
 
@@ -261,6 +412,16 @@ class StreamingActivity : ComponentActivity() {
     private var heartbeatJob: Job? = null
     private var streamWebView: WebView? = null
     private val nativeAudioBridge = NativeStreamAudioBridge()
+    private val multiplayerBridge = object {
+        @JavascriptInterface
+        fun onRoomState(viewersJson: String) {
+            val participants = parseStreamRoomParticipants(viewersJson)
+            runOnUiThread {
+                val current = uiState.value as? UiState.Active ?: return@runOnUiThread
+                uiState.value = current.copy(roomParticipants = participants)
+            }
+        }
+    }
 
     // Controller "Open Menu" shortcut state (mirrors EmulationActivity / ControllerEventRouter)
     @Volatile
@@ -300,11 +461,18 @@ class StreamingActivity : ComponentActivity() {
         containerLabel = intent.getStringExtra(EXTRA_CONTAINER_LABEL).orEmpty()
         maxSlots = intent.getIntExtra(EXTRA_MAX_SLOTS, 0)
         supportsLiveStates = intent.getBooleanExtra(EXTRA_SUPPORTS_LIVE_STATES, false)
+        supportsSavePicker = intent.getBooleanExtra(EXTRA_SUPPORTS_SAVE_PICKER, false)
+        emulatorName = intent.getStringExtra(EXTRA_EMULATOR_NAME)
+        importKinds = intent.getStringArrayListExtra(EXTRA_IMPORT_KINDS).orEmpty()
         multiplayer = intent.getBooleanExtra(EXTRA_MULTIPLAYER, false)
+        isJoiner = intent.getBooleanExtra(EXTRA_JOIN_SESSION, false)
+        joinContainer = intent.getStringExtra(EXTRA_JOIN_CONTAINER)?.takeIf(String::isNotBlank)
+        hostUsername = intent.getStringExtra(EXTRA_HOST_USERNAME)?.takeIf(String::isNotBlank)
+        startFresh = intent.getBooleanExtra(EXTRA_START_FRESH, false)
         stateId = intent.getLongExtra(EXTRA_STATE_ID, -1L).takeIf { it > 0L }
         saveId = intent.getLongExtra(EXTRA_SAVE_ID, -1L).takeIf { it > 0L }
 
-        if (romId <= 0L || platformSlug.isBlank() || origin.isBlank()) {
+        if ((!isJoiner && romId <= 0L) || platformSlug.isBlank() || origin.isBlank()) {
             finish()
             return
         }
@@ -320,16 +488,23 @@ class StreamingActivity : ComponentActivity() {
                     romTitle = romTitle,
                     containerLabel = containerLabel.ifBlank { platformSlug.uppercase() },
                     multiplayer = multiplayer,
+                    isJoiner = isJoiner,
+                    hostUsername = hostUsername,
                     maxSlots = maxSlots,
                     supportsLiveStates = supportsLiveStates,
                     httpClient = apiClient,
                     nativeAudioBridge = nativeAudioBridge,
+                    multiplayerBridge = multiplayerBridge,
                     onWebViewCreated = { streamWebView = it },
                     onStreamPageReady = { applySavedBitrateIfConfigured() },
-                    onRetry = { startClaimFlow(cardImport = null) },
+                    onRetry = {
+                        if (isJoiner) startJoinFlow() else startClaimFlow(cardImport = null)
+                    },
                     onCardImportDecision = { decision -> startClaimFlow(cardImport = decision) },
                     onToggleOverlay = { open -> toggleOverlay(open) },
                     onOpenSubMenu = { sub -> openSubMenu(sub) },
+                    onOpenAssignPort = { port -> openAssignPortMenu(port) },
+                    onAssignPort = { publicId, username, port -> performAssignPort(publicId, username, port) },
                     onSelectBitrate = { kbps -> performSelectBitrate(kbps) },
                     onSelectResolution = { res -> performSelectResolution(res) },
                     onSaveState = { slot -> performSlotControl(isSave = true, slot = slot) },
@@ -341,7 +516,11 @@ class StreamingActivity : ComponentActivity() {
             }
         }
 
-        startClaimFlow(cardImport = null)
+        if (isJoiner) {
+            startJoinFlow()
+        } else {
+            startClaimFlow(cardImport = null)
+        }
     }
 
     private fun loadConfiguredPauseMenuShortcut() {
@@ -385,7 +564,12 @@ class StreamingActivity : ComponentActivity() {
                     current.overlayOpen &&
                     current.subMenu != StreamSubMenu.NONE
                 ) {
-                    openSubMenu(StreamSubMenu.NONE)
+                    val parent = if (current.subMenu == StreamSubMenu.ASSIGN_PORT_PLAYER) {
+                        StreamSubMenu.CONTROLLER_PORTS
+                    } else {
+                        StreamSubMenu.NONE
+                    }
+                    openSubMenu(parent)
                 } else {
                     toggleOverlay(!current.overlayOpen)
                 }
@@ -473,7 +657,7 @@ class StreamingActivity : ComponentActivity() {
         streamWebView = null
 
         val claim = activeClaim
-        if (claim != null && sessionReleased.compareAndSet(false, true)) {
+        if (!isJoiner && claim != null && sessionReleased.compareAndSet(false, true)) {
             val targetOrigin = origin
             val targetPlatform = claim.platform.ifBlank { platformSlug }
             val container = claim.container
@@ -496,6 +680,60 @@ class StreamingActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun startJoinFlow() {
+        heartbeatJob?.cancel()
+        sessionReleased.set(true) // Joiners do not own or release the host's container.
+        val hostLabel = hostUsername?.let { "$it's " }.orEmpty()
+        val targetName = romTitle.ifBlank { platformSlug.uppercase() }
+        uiState.value = UiState.Claiming("Joining ${hostLabel}multiplayer session for $targetName…")
+
+        lifecycleScope.launch {
+            val joinResult = withContext(Dispatchers.IO) {
+                RommStreamingApi.joinSession(
+                    client = apiClient,
+                    origin = origin,
+                    platform = platformSlug,
+                    container = joinContainer,
+                )
+            }
+            when (joinResult) {
+                is JoinStreamResult.Success -> {
+                    val joined = joinResult.session
+                    if (joined.label.isNotBlank()) containerLabel = joined.label
+                    if (!joined.romName.isNullOrBlank()) romTitle = joined.romName!!
+                    val resolvedUrl = RommStreamingApi.resolveRoomUrl(origin, joined.host)
+                    if (resolvedUrl == null) {
+                        uiState.value = UiState.Error(
+                            message = "Server returned an invalid room URL for this multiplayer session.",
+                            retryable = false,
+                        )
+                        return@launch
+                    }
+                    val savedBitrate = streamingPrefs.getInt(KEY_VIDEO_BITRATE_KBPS, -1)
+                        .takeIf { it > 0 }
+                    uiState.value = UiState.Active(
+                        roomUrl = resolvedUrl,
+                        claim = StreamingSessionClaim(
+                            platform = joined.platform,
+                            container = joinContainer,
+                            label = joined.label,
+                            romName = joined.romName,
+                            claimedAt = null,
+                        ),
+                        selectedBitrateKbps = savedBitrate,
+                    )
+                }
+                is JoinStreamResult.Failure -> {
+                    uiState.value = UiState.Error(
+                        message = joinResult.detail
+                            ?: "Could not join multiplayer session (${joinResult.error.name.lowercase().replace('_', ' ')}).",
+                        retryable = joinResult.httpCode != 404 && joinResult.httpCode != 403,
+                    )
+                }
+            }
+        }
+    }
+
     private fun startClaimFlow(cardImport: String?) {
         heartbeatJob?.cancel()
         sessionReleased.set(false)
@@ -503,13 +741,36 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = UiState.Claiming("Claiming $label container for $romTitle…")
 
         lifecycleScope.launch {
+            val resumeChoice = when {
+                startFresh -> StreamResumeChoice.Fresh
+                stateId != null -> StreamResumeChoice.State(stateId!!, "")
+                saveId != null -> StreamResumeChoice.Save(saveId!!, "")
+                else -> StreamResumeChoice.Latest
+            }
+            val (resolvedStateId, resolvedSaveId) = withContext(Dispatchers.IO) {
+                RommStreamingApi.resolveClaimTargets(
+                    client = apiClient,
+                    origin = origin,
+                    romId = romId,
+                    container = StreamingContainerConfig(
+                        platform = platformSlug,
+                        host = "",
+                        label = containerLabel,
+                        emulator = emulatorName,
+                        supportsSavePicker = supportsSavePicker,
+                        supportsLiveStates = supportsLiveStates,
+                        importKinds = importKinds,
+                    ),
+                    choice = resumeChoice,
+                )
+            }
             val claimResult = withContext(Dispatchers.IO) {
                 RommStreamingApi.claimSession(
                     client = apiClient,
                     origin = origin,
                     romId = romId,
-                    stateId = stateId,
-                    saveId = saveId,
+                    stateId = resolvedStateId,
+                    saveId = resolvedSaveId,
                     cardImport = cardImport,
                     multiplayer = multiplayer,
                 )
@@ -647,7 +908,42 @@ class StreamingActivity : ComponentActivity() {
 
     private fun openSubMenu(subMenu: StreamSubMenu) {
         val current = uiState.value as? UiState.Active ?: return
-        uiState.value = current.copy(subMenu = subMenu)
+        uiState.value = current.copy(
+            subMenu = subMenu,
+            selectedPortForAssignment = if (subMenu == StreamSubMenu.ASSIGN_PORT_PLAYER) {
+                current.selectedPortForAssignment
+            } else {
+                null
+            },
+        )
+    }
+
+    private fun openAssignPortMenu(port: Int) {
+        val current = uiState.value as? UiState.Active ?: return
+        uiState.value = current.copy(
+            subMenu = StreamSubMenu.ASSIGN_PORT_PLAYER,
+            selectedPortForAssignment = port,
+        )
+    }
+
+    private fun performAssignPort(publicId: String, username: String, port: Int?) {
+        val current = uiState.value as? UiState.Active ?: return
+        val quotedId = org.json.JSONObject.quote(publicId)
+        val slotExpr = port?.toString() ?: "null"
+        streamWebView?.evaluateJavascript(
+            "window.__rommAssignSlot && window.__rommAssignSlot($quotedId, $slotExpr);",
+            null,
+        )
+        val notice = if (port != null) {
+            "Assigned Port $port to $username"
+        } else {
+            "Unassigned controller from $username"
+        }
+        uiState.value = current.copy(
+            subMenu = StreamSubMenu.CONTROLLER_PORTS,
+            selectedPortForAssignment = null,
+            statusNotice = notice,
+        )
     }
 
     private fun performSelectBitrate(kbps: Int?) {
@@ -847,7 +1143,14 @@ class StreamingActivity : ComponentActivity() {
         const val EXTRA_CONTAINER_LABEL = "com.romm.androidtv.streaming.EXTRA_CONTAINER_LABEL"
         const val EXTRA_MAX_SLOTS = "com.romm.androidtv.streaming.EXTRA_MAX_SLOTS"
         const val EXTRA_SUPPORTS_LIVE_STATES = "com.romm.androidtv.streaming.EXTRA_SUPPORTS_LIVE_STATES"
+        const val EXTRA_SUPPORTS_SAVE_PICKER = "com.romm.androidtv.streaming.EXTRA_SUPPORTS_SAVE_PICKER"
+        const val EXTRA_EMULATOR_NAME = "com.romm.androidtv.streaming.EXTRA_EMULATOR_NAME"
+        const val EXTRA_IMPORT_KINDS = "com.romm.androidtv.streaming.EXTRA_IMPORT_KINDS"
         const val EXTRA_MULTIPLAYER = "com.romm.androidtv.streaming.EXTRA_MULTIPLAYER"
+        const val EXTRA_JOIN_SESSION = "com.romm.androidtv.streaming.EXTRA_JOIN_SESSION"
+        const val EXTRA_JOIN_CONTAINER = "com.romm.androidtv.streaming.EXTRA_JOIN_CONTAINER"
+        const val EXTRA_HOST_USERNAME = "com.romm.androidtv.streaming.EXTRA_HOST_USERNAME"
+        const val EXTRA_START_FRESH = "com.romm.androidtv.streaming.EXTRA_START_FRESH"
         const val EXTRA_STATE_ID = "com.romm.androidtv.streaming.EXTRA_STATE_ID"
         const val EXTRA_SAVE_ID = "com.romm.androidtv.streaming.EXTRA_SAVE_ID"
 
@@ -859,6 +1162,7 @@ class StreamingActivity : ComponentActivity() {
             container: StreamingContainerConfig,
             stateId: Long? = null,
             saveId: Long? = null,
+            startFresh: Boolean = false,
             multiplayer: Boolean = false,
         ): Intent = Intent(context, StreamingActivity::class.java).apply {
             putExtra(EXTRA_ORIGIN, origin)
@@ -868,9 +1172,31 @@ class StreamingActivity : ComponentActivity() {
             putExtra(EXTRA_CONTAINER_LABEL, container.label)
             putExtra(EXTRA_MAX_SLOTS, container.capabilities.maxSlots)
             putExtra(EXTRA_SUPPORTS_LIVE_STATES, container.supportsLiveStates)
+            putExtra(EXTRA_SUPPORTS_SAVE_PICKER, container.supportsSavePicker)
+            container.emulator?.let { putExtra(EXTRA_EMULATOR_NAME, it) }
+            if (container.importKinds.isNotEmpty()) {
+                putStringArrayListExtra(EXTRA_IMPORT_KINDS, ArrayList(container.importKinds))
+            }
             putExtra(EXTRA_MULTIPLAYER, multiplayer)
+            putExtra(EXTRA_START_FRESH, startFresh)
             stateId?.let { putExtra(EXTRA_STATE_ID, it) }
             saveId?.let { putExtra(EXTRA_SAVE_ID, it) }
+        }
+
+        fun createJoinIntent(
+            context: Context,
+            origin: String,
+            session: JoinableStreamSession,
+        ): Intent = Intent(context, StreamingActivity::class.java).apply {
+            putExtra(EXTRA_ORIGIN, origin)
+            putExtra(EXTRA_ROM_ID, session.romId ?: -1L)
+            putExtra(EXTRA_ROM_TITLE, session.romName ?: session.platformDisplayName ?: session.platform.uppercase())
+            putExtra(EXTRA_PLATFORM_SLUG, session.platform)
+            putExtra(EXTRA_CONTAINER_LABEL, session.label ?: session.platformDisplayName ?: session.platform.uppercase())
+            putExtra(EXTRA_MULTIPLAYER, true)
+            putExtra(EXTRA_JOIN_SESSION, true)
+            putExtra(EXTRA_JOIN_CONTAINER, session.container)
+            session.hostUsername?.let { putExtra(EXTRA_HOST_USERNAME, it) }
         }
     }
 }
@@ -881,16 +1207,21 @@ private fun StreamingRoot(
     romTitle: String,
     containerLabel: String,
     multiplayer: Boolean,
+    isJoiner: Boolean,
+    hostUsername: String?,
     maxSlots: Int,
     supportsLiveStates: Boolean,
     httpClient: okhttp3.OkHttpClient,
     nativeAudioBridge: NativeStreamAudioBridge,
+    multiplayerBridge: Any,
     onWebViewCreated: (WebView) -> Unit,
     onStreamPageReady: () -> Unit,
     onRetry: () -> Unit,
     onCardImportDecision: (String) -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onOpenSubMenu: (StreamingActivity.StreamSubMenu) -> Unit,
+    onOpenAssignPort: (Int) -> Unit,
+    onAssignPort: (publicId: String, username: String, port: Int?) -> Unit,
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
     onSaveState: (Int) -> Unit,
@@ -1021,6 +1352,7 @@ private fun StreamingRoot(
                     roomUrl = state.roomUrl,
                     httpClient = httpClient,
                     nativeAudioBridge = nativeAudioBridge,
+                    multiplayerBridge = multiplayerBridge,
                     onWebViewCreated = onWebViewCreated,
                     onStreamPageReady = onStreamPageReady,
                 )
@@ -1044,16 +1376,21 @@ private fun StreamingRoot(
                         romTitle = romTitle,
                         containerLabel = containerLabel,
                         multiplayer = multiplayer,
+                        isJoiner = isJoiner,
+                        hostUsername = hostUsername,
                         maxSlots = maxSlots,
                         supportsLiveStates = supportsLiveStates,
                         onResume = { onToggleOverlay(false) },
                         onOpenSubMenu = onOpenSubMenu,
+                        onOpenAssignPort = onOpenAssignPort,
+                        onAssignPort = onAssignPort,
                         onSelectBitrate = onSelectBitrate,
                         onSelectResolution = onSelectResolution,
                         onSaveState = onSaveState,
                         onLoadState = onLoadState,
                         onSaveAndExit = onSaveAndExit,
                         onDisconnectWithoutSaving = onDisconnectWithoutSaving,
+                        onLeaveJoinedStream = onClose,
                     )
                 }
             }
@@ -1067,24 +1404,28 @@ private fun StreamPauseMenuOverlay(
     romTitle: String,
     containerLabel: String,
     multiplayer: Boolean,
+    isJoiner: Boolean,
+    hostUsername: String?,
     maxSlots: Int,
     supportsLiveStates: Boolean,
     onResume: () -> Unit,
     onOpenSubMenu: (StreamingActivity.StreamSubMenu) -> Unit,
+    onOpenAssignPort: (Int) -> Unit,
+    onAssignPort: (publicId: String, username: String, port: Int?) -> Unit,
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
     onSaveState: (Int) -> Unit,
     onLoadState: (Int) -> Unit,
     onSaveAndExit: () -> Unit,
     onDisconnectWithoutSaving: () -> Unit,
+    onLeaveJoinedStream: () -> Unit,
 ) {
-    val profile = currentDeviceProfile()
     val scrollState = rememberScrollState()
-    val shouldScroll = profile.hasTouchscreen && profile.isCompactHeight
     val mainMenuEnabled = !state.exiting && state.subMenu == StreamingActivity.StreamSubMenu.NONE
 
     var lastFocusedSubMenu by remember { mutableStateOf(StreamingActivity.StreamSubMenu.NONE) }
     val resumeFocus = remember { FocusRequester() }
+    val controllerPortsFocus = remember { FocusRequester() }
     val bitrateFocus = remember { FocusRequester() }
     val resolutionFocus = remember { FocusRequester() }
     val saveStatesFocus = remember { FocusRequester() }
@@ -1093,6 +1434,8 @@ private fun StreamPauseMenuOverlay(
     LaunchedEffect(state.subMenu, state.exiting) {
         if (!mainMenuEnabled) return@LaunchedEffect
         val target = when (lastFocusedSubMenu) {
+            StreamingActivity.StreamSubMenu.CONTROLLER_PORTS,
+            StreamingActivity.StreamSubMenu.ASSIGN_PORT_PLAYER -> controllerPortsFocus
             StreamingActivity.StreamSubMenu.BITRATE -> bitrateFocus
             StreamingActivity.StreamSubMenu.RESOLUTION -> resolutionFocus
             StreamingActivity.StreamSubMenu.SAVE_STATES -> saveStatesFocus
@@ -1118,12 +1461,12 @@ private fun StreamPauseMenuOverlay(
     ) {
         Column(
             modifier = Modifier
-                .padding(32.dp)
+                .padding(horizontal = 32.dp, vertical = 16.dp)
                 .width(420.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(RommTvColors.NightHi)
-                .padding(24.dp)
-                .then(if (shouldScroll) Modifier.verticalScroll(scrollState) else Modifier),
+                .padding(20.dp)
+                .verticalScroll(scrollState),
         ) {
             Text(
                 text = romTitle.ifBlank { "Paused" },
@@ -1131,10 +1474,11 @@ private fun StreamPauseMenuOverlay(
                 color = RommTvColors.TextPrimary,
             )
             Text(
-                text = if (multiplayer) {
-                    "Streaming via $containerLabel • Multiplayer"
-                } else {
-                    "Streaming via $containerLabel"
+                text = when {
+                    isJoiner && !hostUsername.isNullOrBlank() -> "Joined $hostUsername's stream ($containerLabel)"
+                    isJoiner -> "Multiplayer stream ($containerLabel)"
+                    multiplayer -> "Streaming via $containerLabel • Multiplayer"
+                    else -> "Streaming via $containerLabel"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = RommTvColors.Romm300,
@@ -1142,7 +1486,7 @@ private fun StreamPauseMenuOverlay(
             )
 
             state.statusNotice?.let { notice ->
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = notice,
                     style = MaterialTheme.typography.bodySmall,
@@ -1150,7 +1494,7 @@ private fun StreamPauseMenuOverlay(
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (state.exiting) {
                 Box(
@@ -1172,6 +1516,28 @@ private fun StreamPauseMenuOverlay(
                     Text("Resume")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+
+                if (!isJoiner && (multiplayer || state.roomParticipants.size > 1)) {
+                    val waitingCount = state.roomParticipants.count { it.slot == null }
+                    val portsLabel = when {
+                        waitingCount > 0 -> "Controller Ports ($waitingCount waiting)"
+                        state.roomParticipants.isNotEmpty() -> "Controller Ports (${state.roomParticipants.size} online)"
+                        else -> "Controller Ports"
+                    }
+                    TvOutlinedButton(
+                        onClick = {
+                            lastFocusedSubMenu = StreamingActivity.StreamSubMenu.CONTROLLER_PORTS
+                            onOpenSubMenu(StreamingActivity.StreamSubMenu.CONTROLLER_PORTS)
+                        },
+                        enabled = mainMenuEnabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(controllerPortsFocus),
+                    ) {
+                        Text(portsLabel)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
 
                 TvOutlinedButton(
                     onClick = {
@@ -1201,47 +1567,81 @@ private fun StreamPauseMenuOverlay(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (supportsLiveStates) {
+                if (isJoiner) {
+                    TvOutlinedButton(
+                        onClick = onLeaveJoinedStream,
+                        enabled = mainMenuEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Leave Stream")
+                    }
+                } else {
+                    if (supportsLiveStates && maxSlots > 0) {
+                        TvOutlinedButton(
+                            onClick = {
+                                lastFocusedSubMenu = StreamingActivity.StreamSubMenu.SAVE_STATES
+                                onOpenSubMenu(StreamingActivity.StreamSubMenu.SAVE_STATES)
+                            },
+                            enabled = mainMenuEnabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(saveStatesFocus),
+                        ) {
+                            Text("Save States")
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    TvOutlinedButton(
+                        onClick = onSaveAndExit,
+                        enabled = mainMenuEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save & Exit")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     TvOutlinedButton(
                         onClick = {
-                            lastFocusedSubMenu = StreamingActivity.StreamSubMenu.SAVE_STATES
-                            onOpenSubMenu(StreamingActivity.StreamSubMenu.SAVE_STATES)
+                            lastFocusedSubMenu = StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM
+                            onOpenSubMenu(StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM)
                         },
                         enabled = mainMenuEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(saveStatesFocus),
+                            .focusRequester(disconnectFocus),
                     ) {
-                        Text("Save States")
+                        Text("Exit Without Save State")
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                TvOutlinedButton(
-                    onClick = onSaveAndExit,
-                    enabled = mainMenuEnabled,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Save & Exit")
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-
-                TvOutlinedButton(
-                    onClick = {
-                        lastFocusedSubMenu = StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM
-                        onOpenSubMenu(StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM)
-                    },
-                    enabled = mainMenuEnabled,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(disconnectFocus),
-                ) {
-                    Text("Disconnect (No Save)")
                 }
             }
         }
 
         when (state.subMenu) {
+            StreamingActivity.StreamSubMenu.CONTROLLER_PORTS -> {
+                StreamControllerPortsOverlay(
+                    participants = state.roomParticipants,
+                    statusNotice = state.statusNotice,
+                    onSelectPort = onOpenAssignPort,
+                    onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                )
+            }
+            StreamingActivity.StreamSubMenu.ASSIGN_PORT_PLAYER -> {
+                val port = state.selectedPortForAssignment
+                if (port != null) {
+                    StreamAssignPortOverlay(
+                        port = port,
+                        participants = state.roomParticipants,
+                        onAssign = { participant ->
+                            onAssignPort(participant.publicId, participant.username, port)
+                        },
+                        onUnassign = { holder ->
+                            onAssignPort(holder.publicId, holder.username, null)
+                        },
+                        onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.CONTROLLER_PORTS) },
+                    )
+                }
+            }
             StreamingActivity.StreamSubMenu.BITRATE -> {
                 StreamBitratePickerOverlay(
                     selectedBitrateKbps = state.selectedBitrateKbps,
@@ -1268,8 +1668,12 @@ private fun StreamPauseMenuOverlay(
             StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM -> {
                 AlertDialog(
                     onDismissRequest = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
-                    title = { Text("Disconnect without saving?") },
-                    text = { Text("Unsaved progress in this streaming session may be lost.") },
+                    title = { Text("Exit without saving state?") },
+                    text = {
+                        Text(
+                            "No exit save state will be created. Any in-game saves written during this session will still sync to RomM.",
+                        )
+                    },
                     confirmButton = {
                         TextButton(
                             onClick = {
@@ -1277,7 +1681,7 @@ private fun StreamPauseMenuOverlay(
                                 onDisconnectWithoutSaving()
                             },
                             modifier = Modifier.tvButtonFocus(),
-                        ) { Text("Disconnect") }
+                        ) { Text("Exit Stream") }
                     },
                     dismissButton = {
                         TextButton(
@@ -1288,6 +1692,179 @@ private fun StreamPauseMenuOverlay(
                 )
             }
             StreamingActivity.StreamSubMenu.NONE -> Unit
+        }
+    }
+}
+
+@Composable
+private fun StreamControllerPortsOverlay(
+    participants: List<StreamRoomParticipant>,
+    statusNotice: String?,
+    onSelectPort: (Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val firstPortFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstPortFocus.requestFocus() } }
+    val waitingPlayers = remember(participants) { participants.filter { it.slot == null } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(440.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "Controller Ports",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = "Select a port to assign it to a connected player.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            if (waitingPlayers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Unassigned: ${waitingPlayers.joinToString(", ") { it.username }}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFFFCA5A5),
+                )
+            }
+            statusNotice?.let { notice ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.Romm300,
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+
+            (1..4).forEach { port ->
+                val holder = participants.firstOrNull { it.slot == port }
+                val label = if (holder != null) {
+                    val hostTag = if (holder.isHost) " (Host)" else ""
+                    "Port $port: ${holder.username}$hostTag"
+                } else {
+                    "Port $port: Unassigned"
+                }
+                val modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (port == 1) Modifier.focusRequester(firstPortFocus) else Modifier)
+                if (holder != null) {
+                    TvButton(onClick = { onSelectPort(port) }, modifier = modifier) {
+                        Text(label)
+                    }
+                } else {
+                    TvOutlinedButton(onClick = { onSelectPort(port) }, modifier = modifier) {
+                        Text(label)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                Text("Back")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamAssignPortOverlay(
+    port: Int,
+    participants: List<StreamRoomParticipant>,
+    onAssign: (StreamRoomParticipant) -> Unit,
+    onUnassign: (StreamRoomParticipant) -> Unit,
+    onBack: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    val currentHolder = remember(participants, port) { participants.firstOrNull { it.slot == port } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(440.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "Assign Port $port",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = if (participants.isEmpty()) {
+                    "Waiting for players to connect to the room…"
+                } else {
+                    "Choose who controls Player $port."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            participants.forEachIndexed { idx, participant ->
+                val isCurrent = participant.slot == port
+                val hostTag = if (participant.isHost) " (Host)" else ""
+                val otherSlotTag = if (!isCurrent && participant.slot != null) " • Port ${participant.slot}" else ""
+                val label = "${participant.username}$hostTag$otherSlotTag" + if (isCurrent) "  ✓" else ""
+                val modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                if (isCurrent) {
+                    TvButton(onClick = { onAssign(participant) }, modifier = modifier) {
+                        Text(label)
+                    }
+                } else {
+                    TvOutlinedButton(onClick = { onAssign(participant) }, modifier = modifier) {
+                        Text(label)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (currentHolder != null) {
+                TvOutlinedButton(
+                    onClick = { onUnassign(currentHolder) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Unassign Port $port")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            TvOutlinedButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (participants.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier),
+            ) {
+                Text("Back")
+            }
         }
     }
 }
@@ -1689,6 +2266,7 @@ private fun StreamWebViewContainer(
     roomUrl: String,
     httpClient: okhttp3.OkHttpClient,
     nativeAudioBridge: NativeStreamAudioBridge,
+    multiplayerBridge: Any,
     onWebViewCreated: (WebView) -> Unit,
     onStreamPageReady: () -> Unit,
 ) {
@@ -1706,6 +2284,14 @@ private fun StreamWebViewContainer(
                 isFocusable = true
                 isFocusableInTouchMode = true
                 addJavascriptInterface(nativeAudioBridge, "RommNativeAudio")
+                addJavascriptInterface(multiplayerBridge, "RommMultiplayerBridge")
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        MULTIPLAYER_ROOM_HOOK_JS,
+                        setOf("*"),
+                    )
+                }
                 // Do NOT force LAYER_TYPE_HARDWARE on WebView: the activity window is already
                 // hardware-accelerated, and forcing an offscreen hardware layer breaks WebCodecs /
                 // WebRTC / canvas video surfaces inside Selkies on Android TV (black screen).

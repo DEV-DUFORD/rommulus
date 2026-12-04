@@ -74,6 +74,9 @@ import com.romm.androidtv.library.RomDetail
 import com.romm.androidtv.library.SiblingRomInfo
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.romm.SaveListResult
+import com.romm.androidtv.romm.StreamResumeChoice
+import com.romm.androidtv.romm.StreamStateListResult
+import com.romm.androidtv.romm.StreamingContainerConfig
 import com.romm.androidtv.storage.records.SaveSyncStatus
 import com.romm.desktop.DesktopAppCoordinator
 import com.romm.desktop.PlayerLaunchResult
@@ -312,8 +315,14 @@ private fun GameDetailContent(
     // coordinator; picking an entry records the choice for the upcoming launch
     // (coordinator.chooseSaveForLaunch) — the user then presses Play, no auto-launch.
     var savePickerState by remember { mutableStateOf<SavePickerState?>(null) }
+    var pendingStreamLaunch by remember {
+        mutableStateOf<Triple<Long, String, StreamingContainerConfig>?>(null)
+    }
     var loadedSaveFileName by remember(romId) {
         mutableStateOf(coordinator.chosenSaveForLaunch(romId)?.fileName)
+    }
+    var chosenStreamChoice by remember(romId) {
+        mutableStateOf(coordinator.chosenStreamResumeForLaunch(romId))
     }
     var serverSaveAvailability by remember(romId) {
         mutableStateOf(ServerSaveAvailability.Checking)
@@ -331,20 +340,53 @@ private fun GameDetailContent(
 
     fun loadSavesForPicker() {
         savePickerState = SavePickerState.Loading
+        val detail = loadedDetail
+        val playEnabled = detail != null && coordinator.isPlatformPlayable(detail.platformSlug)
+        val container = detail?.let { coordinator.streamingConfigForUi()?.containerForPlatform(it.platformSlug) }
+        val canStream = container != null && coordinator.serverReachable && !isAuthExpired
         launchScope.launch {
-            // listSaves does network I/O — keep it off the compose thread.
-            val result = withContext(Dispatchers.Default) { coordinator.listSavesForRom(romId) }
-            savePickerState = when (result) {
-                is SaveListResult.Success -> SavePickerState.Loaded(
+            val (savesResult, summarySlots, statesResult) = withContext(Dispatchers.Default) {
+                Triple(
+                    coordinator.listSavesForRom(romId),
+                    coordinator.listSaveSlotsForRom(romId),
+                    if (canStream) coordinator.listStreamStatesForRom(romId) else StreamStateListResult.Success(emptyList()),
+                )
+            }
+            val streamStates = when (statesResult) {
+                is StreamStateListResult.Success -> buildStreamStateEntries(statesResult.states, chosenStreamChoice)
+                is StreamStateListResult.Failure -> emptyList()
+            }
+            savePickerState = when {
+                savesResult is SaveListResult.Success -> SavePickerState.Loaded(
                     SavePickerUiModel(
-                        romTitle = loadedDetail?.title ?: "Game #$romId",
+                        romTitle = detail?.title ?: "Game #$romId",
                         entries = buildSavePickerEntries(
-                            result.saves,
+                            savesResult.saves,
                             selectedSaveId = coordinator.chosenSaveForLaunch(romId)?.saveId,
                         ),
+                        availableSlots = summarySlots,
+                        streamStates = streamStates,
+                        canStream = canStream,
+                        isStreamOnly = canStream && !playEnabled,
+                        streamSupportsSavePicker = container?.supportsSavePicker == true,
+                        currentStreamChoice = chosenStreamChoice,
                     ),
                 )
-                is SaveListResult.Failure -> SavePickerState.Error("Couldn't load saves (${result.error})")
+                canStream && !playEnabled && statesResult is StreamStateListResult.Success -> SavePickerState.Loaded(
+                    SavePickerUiModel(
+                        romTitle = detail?.title ?: "Game #$romId",
+                        entries = emptyList(),
+                        availableSlots = emptyList(),
+                        streamStates = streamStates,
+                        canStream = true,
+                        isStreamOnly = true,
+                        streamSupportsSavePicker = container?.supportsSavePicker == true,
+                        currentStreamChoice = chosenStreamChoice,
+                    ),
+                )
+                savesResult is SaveListResult.Failure ->
+                    SavePickerState.Error("Couldn't load saves (${savesResult.error})")
+                else -> SavePickerState.Error("Couldn't load saves or stream states.")
             }
         }
     }
@@ -374,72 +416,97 @@ private fun GameDetailContent(
                 RetryButton(onRetry = presenter::refresh)
             }
 
-            is SectionState.Loaded -> GameDetailBody(
-                rom = section.data,
-                playEnabled = coordinator.isPlatformPlayable(section.data.platformSlug),
-                isOffline = !coordinator.serverReachable,
-                isAvailableOffline = isDownloaded,
-                onPlayClick = {
-                    launchScope.launch {
-                        // Android `nativeLibraryOnPlay` parity: publish the staging state (with
-                        // its duplicate-entry guard) BEFORE the blocking launch work; finish maps
-                        // the outcome back to UI state (staging cleared / auth-expired surfaced).
-                        if (!coordinator.beginGameLaunch(romId)) return@launch
-                        val result = withContext(Dispatchers.Default) { coordinator.launchPlayer(romId) }
-                        playStatus = result
-                        launchedSessionId = (result as? PlayerLaunchResult.Started)?.sessionId
-                        isDownloaded = coordinator.isRomDownloaded(romId)
-                        coordinator.finishGameLaunch(romId, result)
-                    }
-                },
-                isStaging = isStaging,
-                isAuthExpired = isAuthExpired,
-                biosState = biosState,
-                onLogin = { coordinator.openLogin() },
-                onDismissLaunchState = { coordinator.dismissGameLaunchState() },
-                playStatus = playStatus,
-                saveUiState = saveUiState,
-                serverSaveAvailability = serverSaveAvailability,
-                loadedSaveFileName = loadedSaveFileName,
-                saveActionMessage = saveActionMessage,
-                onSaveSyncNow = {
-                    launchScope.launch {
-                        withContext(Dispatchers.Default) { coordinator.requestSaveSync() }
-                        // The drain runs async on the scheduler's worker thread — re-read once so a
-                        // fast settle is visible immediately; later refreshes keep correcting.
-                        launch(Dispatchers.Default) { saveStatusPresenter.refresh(romId) }
-                    }
-                },
-                onSaveKeepLocal = { resolveSaveConflict(keepLocal = true) },
-                onSaveKeepServer = { resolveSaveConflict(keepLocal = false) },
-                onViewQuarantine = { showQuarantineDialog = true },
-                onOpenScreenshot = { urls, index ->
-                    initialScreenshotIndex = index
-                    screenshotsToView = urls
-                },
-                // Sibling versions open their own detail; Back then returns to the same
-                // parent screen that opened this detail (coordinator.gameDetailParent).
-                onOpenSibling = { siblingId ->
-                    coordinator.openGameDetail(siblingId, coordinator.gameDetailParent)
-                },
-                onChooseSaveClick = { loadSavesForPicker() },
-                onChooseFileClick = { showVersionPicker = true },
-                playFocusRequester = playFocusRequester,
-                playUpFocusRequester = headerFocusRequester,
-                firstScreenshotFocusRequester = firstScreenshotFocusRequester,
-                screenshotUpFocusRequester = playFocusRequester,
-                actionRailHeight = actionRailHeight,
-            )
+            is SectionState.Loaded -> {
+                val activeStreamingConfig = coordinator.streamingConfigForUi()
+                val streamContainer = activeStreamingConfig?.containerForPlatform(section.data.platformSlug)
+                GameDetailBody(
+                    rom = section.data,
+                    playEnabled = coordinator.isPlatformPlayable(section.data.platformSlug),
+                    isOffline = !coordinator.serverReachable,
+                    isAvailableOffline = isDownloaded,
+                    streamingContainer = streamContainer,
+                    streamResumeChoice = chosenStreamChoice,
+                    onStreamClick = { container ->
+                        pendingStreamLaunch = Triple(section.data.id, section.data.title, container)
+                    },
+                    onWatchVideoClick = {
+                        launchScope.launch(Dispatchers.IO) {
+                            val result = coordinator.openVideoPreview(
+                                videoUrl = section.data.videoUrl,
+                                youtubeVideoId = section.data.youtubeVideoId,
+                            )
+                            result.onFailure { err ->
+                                saveActionMessage = err.message ?: "Could not open gameplay video."
+                            }
+                        }
+                    },
+                    onPlayClick = {
+                        launchScope.launch {
+                            // Android `nativeLibraryOnPlay` parity: publish the staging state (with
+                            // its duplicate-entry guard) BEFORE the blocking launch work; finish maps
+                            // the outcome back to UI state (staging cleared / auth-expired surfaced).
+                            if (!coordinator.beginGameLaunch(romId)) return@launch
+                            val result = withContext(Dispatchers.Default) { coordinator.launchPlayer(romId) }
+                            playStatus = result
+                            launchedSessionId = (result as? PlayerLaunchResult.Started)?.sessionId
+                            isDownloaded = coordinator.isRomDownloaded(romId)
+                            coordinator.finishGameLaunch(romId, result)
+                        }
+                    },
+                    isStaging = isStaging,
+                    isAuthExpired = isAuthExpired,
+                    biosState = biosState,
+                    onLogin = { coordinator.openLogin() },
+                    onDismissLaunchState = { coordinator.dismissGameLaunchState() },
+                    playStatus = playStatus,
+                    saveUiState = saveUiState,
+                    serverSaveAvailability = serverSaveAvailability,
+                    loadedSaveFileName = loadedSaveFileName,
+                    saveActionMessage = saveActionMessage,
+                    onSaveSyncNow = {
+                        launchScope.launch {
+                            withContext(Dispatchers.Default) { coordinator.requestSaveSync() }
+                            // The drain runs async on the scheduler's worker thread — re-read once so a
+                            // fast settle is visible immediately; later refreshes keep correcting.
+                            launch(Dispatchers.Default) { saveStatusPresenter.refresh(romId) }
+                        }
+                    },
+                    onSaveKeepLocal = { resolveSaveConflict(keepLocal = true) },
+                    onSaveKeepServer = { resolveSaveConflict(keepLocal = false) },
+                    onViewQuarantine = { showQuarantineDialog = true },
+                    onOpenScreenshot = { urls, index ->
+                        initialScreenshotIndex = index
+                        screenshotsToView = urls
+                    },
+                    // Sibling versions open their own detail; Back then returns to the same
+                    // parent screen that opened this detail (coordinator.gameDetailParent).
+                    onOpenSibling = { siblingId ->
+                        coordinator.openGameDetail(siblingId, coordinator.gameDetailParent)
+                    },
+                    onChooseSaveClick = { loadSavesForPicker() },
+                    onChooseFileClick = { showVersionPicker = true },
+                    playFocusRequester = playFocusRequester,
+                    playUpFocusRequester = headerFocusRequester,
+                    firstScreenshotFocusRequester = firstScreenshotFocusRequester,
+                    screenshotUpFocusRequester = playFocusRequester,
+                    actionRailHeight = actionRailHeight,
+                )
+            }
         }
 
         // ── Fixed action rail overlay ────────────────────────────────────
         if (loadedDetail != null) {
+            val canStreamDetail = coordinator.streamingConfigForUi()
+                ?.containerForPlatform(loadedDetail.platformSlug) != null &&
+                coordinator.serverReachable &&
+                !isAuthExpired
             val linkRailToPlay = shouldLinkRailToPlay(
                 isAuthExpired = isAuthExpired,
                 playEnabled = coordinator.isPlatformPlayable(loadedDetail.platformSlug),
                 biosReady = biosState is RequiredBiosState.Ready,
                 isOffline = !coordinator.serverReachable,
                 isAvailableOffline = isDownloaded,
+                canStream = canStreamDetail,
             )
             GameDetailActionRail(
                 favoriteState = uiState.favorite,
@@ -495,7 +562,7 @@ private fun GameDetailContent(
             )
         }
 
-        // ── Save picker overlay ("Choose Save" — records the launch's save) ──
+        // ── Save picker overlay ("Choose Save / Slot" — records the launch's save/slot/stream state) ──
         savePickerState?.let { state ->
             if (loadedDetail != null) {
                 SavePickerOverlay(
@@ -504,11 +571,47 @@ private fun GameDetailContent(
                         savePickerState = null
                         coordinator.chooseSaveForLaunch(romId, entry)
                         loadedSaveFileName = entry.fileName
+                        val container = coordinator.streamingConfigForUi()
+                            ?.containerForPlatform(loadedDetail.platformSlug)
+                        if (container?.supportsSavePicker == true) {
+                            val choice = StreamResumeChoice.Save(entry.saveId, entry.fileName)
+                            coordinator.chooseStreamResumeForLaunch(romId, choice)
+                            chosenStreamChoice = choice
+                        }
+                    },
+                    onSelectSlot = { slot ->
+                        savePickerState = null
+                        coordinator.chooseSlotForLaunch(romId, slot)
+                        loadedSaveFileName = "Slot: $slot"
+                    },
+                    onSelectStreamChoice = { choice ->
+                        savePickerState = null
+                        coordinator.chooseStreamResumeForLaunch(romId, choice)
+                        chosenStreamChoice = choice
                     },
                     onRetry = { loadSavesForPicker() },
                     onDismiss = { savePickerState = null },
                 )
             }
+        }
+
+        // ── Stream launch mode prompt (Single Player vs Multiplayer) ─────
+        pendingStreamLaunch?.let { (streamRomId, streamRomTitle, container) ->
+            StreamLaunchModeOverlay(
+                romTitle = streamRomTitle,
+                resumeSummary = chosenStreamChoice.summaryLabel(),
+                onSelectSinglePlayer = {
+                    pendingStreamLaunch = null
+                    coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = false)
+                    chosenStreamChoice = coordinator.chosenStreamResumeForLaunch(streamRomId)
+                },
+                onSelectMultiplayer = {
+                    pendingStreamLaunch = null
+                    coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = true)
+                    chosenStreamChoice = coordinator.chosenStreamResumeForLaunch(streamRomId)
+                },
+                onDismiss = { pendingStreamLaunch = null },
+            )
         }
 
         // ── Favorite failure alert (rendered outside the dialog) ─────────
@@ -599,6 +702,10 @@ private fun GameDetailBody(
     playEnabled: Boolean,
     isOffline: Boolean,
     isAvailableOffline: Boolean,
+    streamingContainer: StreamingContainerConfig?,
+    streamResumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
+    onStreamClick: (StreamingContainerConfig) -> Unit,
+    onWatchVideoClick: () -> Unit,
     onPlayClick: () -> Unit,
     isStaging: Boolean,
     isAuthExpired: Boolean,
@@ -687,6 +794,8 @@ private fun GameDetailBody(
                         )
                     }
                     Spacer(modifier = Modifier.height(20.dp))
+                    val hasVideoPreview = !rom.videoUrl.isNullOrBlank() || !rom.youtubeVideoId.isNullOrBlank()
+                    val canStream = streamingContainer != null && !isOffline && !isAuthExpired
                     when {
                         // Auth-expired takes precedence over everything (Android parity): the Play
                         // row is replaced by the "Session expired" state with a Log in action.
@@ -695,13 +804,84 @@ private fun GameDetailBody(
                             onDismiss = onDismissLaunchState,
                         )
 
-                        // Proactive "not supported yet" state (Android parity): checked up front
-                        // from CoreManifest, so the user never presses Play to discover a failure.
-                        !playEnabled -> UnsupportedSystemState(platformDisplayName = rom.platformDisplayName)
+                        // Proactive "not supported yet" state (Android parity): when the platform
+                        // has no local core, offer Stream + Choose Save if a remote container is available.
+                        !playEnabled -> if (canStream && streamingContainer != null) {
+                            Column {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    DesktopStreamButton(
+                                        onClick = { onStreamClick(streamingContainer) },
+                                        focusRequester = playFocusRequester,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    ChooseSaveButton(
+                                        onClick = onChooseSaveClick,
+                                        enabled = true,
+                                        focusRequester = chooseSaveFocusRequester,
+                                        leftFocusRequester = playFocusRequester,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (shouldShowChooseFileButton(rom)) {
+                                        ChooseFileButton(
+                                            onClick = onChooseFileClick,
+                                            enabled = true,
+                                            focusRequester = chooseFileFocusRequester,
+                                            leftFocusRequester = chooseSaveFocusRequester,
+                                            upFocusRequester = playUpFocusRequester,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (hasVideoPreview) {
+                                        DesktopVideoPreviewButton(
+                                            onClick = onWatchVideoClick,
+                                            enabled = true,
+                                            upFocusRequester = playUpFocusRequester,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Streams remotely from your RomM server (${streamingContainer.label})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                                Text(
+                                    text = "Stream resume: ${compactLoadedSaveName(streamResumeChoice.summaryLabel())}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.romm300,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        } else {
+                            Column {
+                                UnsupportedSystemState(platformDisplayName = rom.platformDisplayName)
+                                if (hasVideoPreview) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    DesktopVideoPreviewButton(
+                                        onClick = onWatchVideoClick,
+                                        enabled = true,
+                                        upFocusRequester = playUpFocusRequester,
+                                    )
+                                }
+                            }
+                        }
 
                         // Required-BIOS-unavailable state for SEGA CD / PlayStation (Android
                         // `RequiredBiosUnavailableState` parity): disabled Play + per-state message.
-                        biosState !is RequiredBiosState.Ready -> RequiredBiosUnavailableState(biosState)
+                        biosState !is RequiredBiosState.Ready -> Column {
+                            RequiredBiosUnavailableState(biosState)
+                            if (hasVideoPreview) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                DesktopVideoPreviewButton(
+                                    onClick = onWatchVideoClick,
+                                    enabled = true,
+                                    upFocusRequester = playUpFocusRequester,
+                                )
+                            }
+                        }
 
                         isOffline && !isAvailableOffline -> Column {
                             DisabledPlayButton()
@@ -713,52 +893,88 @@ private fun GameDetailBody(
                             )
                         }
 
-                        else -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            PlayButton(
-                                enabled = playEnabled,
-                                isStaging = isStaging,
-                                status = playStatus,
-                                onPlayClick = onPlayClick,
-                                focusRequester = playFocusRequester,
-                                upFocusRequester = playUpFocusRequester,
-                                modifier = Modifier.weight(1f),
-                            )
-                            // "Choose Save" (Android parity): opens the save picker overlay listing
-                            // this ROM's server saves; picking one re-scopes the next launch.
-                            // Disabled while staging (Android parity).
-                            ChooseSaveButton(
-                                onClick = onChooseSaveClick,
-                                enabled = !isStaging,
-                                focusRequester = chooseSaveFocusRequester,
-                                leftFocusRequester = playFocusRequester,
-                                upFocusRequester = playUpFocusRequester,
-                                modifier = Modifier.weight(1f),
-                            )
-                            // "Choose File" (Android parity): only when the ROM has sibling versions.
-                            if (shouldShowChooseFileButton(rom)) {
-                                ChooseFileButton(
-                                    onClick = onChooseFileClick,
-                                    enabled = !isStaging,
-                                    focusRequester = chooseFileFocusRequester,
-                                    leftFocusRequester = chooseSaveFocusRequester,
+                        else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                PlayButton(
+                                    enabled = playEnabled,
+                                    isStaging = isStaging,
+                                    status = playStatus,
+                                    onPlayClick = onPlayClick,
+                                    focusRequester = playFocusRequester,
                                     upFocusRequester = playUpFocusRequester,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (canStream && streamingContainer != null) {
+                                    DesktopStreamButton(
+                                        onClick = { onStreamClick(streamingContainer) },
+                                        enabled = !isStaging,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                // "Choose Save" (Android parity): opens the save picker overlay listing
+                                // this ROM's server saves; picking one re-scopes the next launch.
+                                // Disabled while staging (Android parity).
+                                ChooseSaveButton(
+                                    onClick = onChooseSaveClick,
+                                    enabled = !isStaging,
+                                    focusRequester = chooseSaveFocusRequester,
+                                    leftFocusRequester = playFocusRequester,
+                                    upFocusRequester = playUpFocusRequester,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                // "Choose File" (Android parity): only when the ROM has sibling versions.
+                                if (shouldShowChooseFileButton(rom)) {
+                                    ChooseFileButton(
+                                        onClick = onChooseFileClick,
+                                        enabled = !isStaging,
+                                        focusRequester = chooseFileFocusRequester,
+                                        leftFocusRequester = chooseSaveFocusRequester,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            if (hasVideoPreview) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    DesktopVideoPreviewButton(
+                                        onClick = onWatchVideoClick,
+                                        enabled = !isStaging,
+                                        upFocusRequester = playFocusRequester,
+                                    )
+                                }
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    SaveStatusLine(
-                        state = saveUiState,
-                        isOffline = isOffline,
-                        serverAvailability = serverSaveAvailability,
-                        loadedSaveFileName = loadedSaveFileName,
-                        actionMessage = saveActionMessage,
-                        onSyncNow = onSaveSyncNow,
-                        onKeepLocal = onSaveKeepLocal,
-                        onKeepServer = onSaveKeepServer,
-                        onViewQuarantine = onViewQuarantine,
-                    )
+                    if (playEnabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SaveStatusLine(
+                            state = saveUiState,
+                            isOffline = isOffline,
+                            serverAvailability = serverSaveAvailability,
+                            loadedSaveFileName = loadedSaveFileName,
+                            actionMessage = saveActionMessage,
+                            onSyncNow = onSaveSyncNow,
+                            onKeepLocal = onSaveKeepLocal,
+                            onKeepServer = onSaveKeepServer,
+                            onViewQuarantine = onViewQuarantine,
+                        )
+                        if (canStream && streamResumeChoice !is StreamResumeChoice.Latest) {
+                            Text(
+                                text = "Stream resume: ${compactLoadedSaveName(streamResumeChoice.summaryLabel())}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.romm300,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    } else if (saveActionMessage != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = saveActionMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PlayButtonErrorColor,
+                        )
+                    }
                 }
             }
         }
@@ -1104,11 +1320,15 @@ private fun ChooseSaveButton(
  * autosave checked as the default. Escape dismisses; picking a row records the choice for the
  * upcoming launch via [onSelect] (no auto-launch — Android parity: the user presses Play).
  */
+private const val STREAM_STATES_FILTER_KEY = "__stream_states__"
+
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun SavePickerOverlay(
     state: SavePickerState,
     onSelect: (SavePickerEntryUiModel) -> Unit,
+    onSelectSlot: (String) -> Unit,
+    onSelectStreamChoice: (StreamResumeChoice) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1122,7 +1342,20 @@ private fun SavePickerOverlay(
     DisposableEffect(navigator, focusManager, focusOverrideOwner, onDismiss) {
         navigator.installSpatialFocusOverride(
             owner = focusOverrideOwner,
-            moveFocus = focusManager::moveFocus,
+            moveFocus = { direction ->
+                val moved = focusManager.moveFocus(direction)
+                if (!moved) {
+                    val focusedKey = navigator.currentFocusKey() as? String
+                    if (focusedKey == null || !focusedKey.startsWith("save-picker:")) {
+                        initialFocusRequester.requestFocusSafely()
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            },
             onBack = onDismiss,
         )
         onDispose { navigator.removeSpatialFocusOverride(focusOverrideOwner) }
@@ -1152,7 +1385,7 @@ private fun SavePickerOverlay(
     ) {
         Column(
             modifier = Modifier
-                .width(420.dp)
+                .width(520.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.nightLo)
                 .padding(20.dp),
@@ -1187,42 +1420,183 @@ private fun SavePickerOverlay(
                 }
 
                 is SavePickerState.Loaded -> {
+                    val model = pickerState.model
+                    var selectedSlotFilter by remember(model) {
+                        mutableStateOf<String?>(if (model.isStreamOnly) STREAM_STATES_FILTER_KEY else null)
+                    }
+                    val slotTabs = remember(model) {
+                        val discovered = model.entries.mapNotNull { it.slot?.takeIf(String::isNotBlank) }
+                        (listOf("autosave") + model.availableSlots + discovered + listOf("slot-1", "slot-2", "slot-3"))
+                            .distinct()
+                    }
+                    val showingStreamStates = selectedSlotFilter == STREAM_STATES_FILTER_KEY
+                    val visibleEntries = remember(model.entries, selectedSlotFilter) {
+                        if (selectedSlotFilter == null || selectedSlotFilter == STREAM_STATES_FILTER_KEY) {
+                            model.entries
+                        } else {
+                            model.entries.filter { it.slot == selectedSlotFilter }
+                        }
+                    }
+
                     Text(
-                        text = "Choose Save",
+                        text = if (model.isStreamOnly) "Choose Stream State / Save" else "Choose Save / Slot",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = pickerState.model.romTitle,
+                        text = model.romTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.romm300,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    if (pickerState.model.entries.isEmpty()) {
-                        Text(
-                            text = "No saves found for this game yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            itemsIndexed(pickerState.model.entries, key = { _, entry -> entry.saveId }) { index, entry ->
-                                SavePickerRow(
-                                    entry = entry,
-                                    onClick = { onSelect(entry) },
-                                    modifier = Modifier.then(
-                                        if (index == 0) {
-                                            Modifier.focusRequester(initialFocusRequester)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    ) {
+                        if (model.canStream) {
+                            item(key = "slot-stream-states") {
+                                val chipAction = { selectedSlotFilter = STREAM_STATES_FILTER_KEY }
+                                SavePickerFilterChip(
+                                    label = "Stream States (${model.streamStates.size})",
+                                    selected = showingStreamStates,
+                                    focusKey = "save-picker:stream-states",
+                                    onClick = chipAction,
+                                    modifier = if (model.isStreamOnly && model.streamStates.isEmpty()) {
+                                        Modifier.focusRequester(initialFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
                                 )
+                            }
+                        }
+                        if (!model.isStreamOnly || (model.streamSupportsSavePicker && model.entries.isNotEmpty())) {
+                            item(key = "slot-all") {
+                                val chipAction = { selectedSlotFilter = null }
+                                SavePickerFilterChip(
+                                    label = if (model.isStreamOnly) "Saves (${model.entries.size})" else "All (${model.entries.size})",
+                                    selected = selectedSlotFilter == null,
+                                    focusKey = "save-picker:slot-all",
+                                    onClick = chipAction,
+                                )
+                            }
+                        }
+                        if (!model.isStreamOnly) {
+                            items(slotTabs, key = { "slot-$it" }) { slotName ->
+                                val count = model.entries.count { it.slot == slotName }
+                                val label = if (count > 0) "$slotName ($count)" else slotName
+                                val chipAction = { selectedSlotFilter = slotName }
+                                SavePickerFilterChip(
+                                    label = label,
+                                    selected = selectedSlotFilter == slotName,
+                                    focusKey = "save-picker:slot-$slotName",
+                                    onClick = chipAction,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showingStreamStates) {
+                        val latestAction = { onSelectStreamChoice(StreamResumeChoice.Latest) }
+                        val freshAction = { onSelectStreamChoice(StreamResumeChoice.Fresh) }
+                        val latestFocus = remember { FocusRequester() }
+                        val freshFocus = remember { FocusRequester() }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SavePickerFilterChip(
+                                label = "Latest Save",
+                                selected = model.currentStreamChoice is StreamResumeChoice.Latest,
+                                focusKey = "save-picker:stream-latest",
+                                onClick = latestAction,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(latestFocus)
+                                    .then(if (model.streamStates.isEmpty() && !model.isStreamOnly) Modifier.focusRequester(initialFocusRequester) else Modifier)
+                                    .focusProperties { right = freshFocus },
+                            )
+                            SavePickerFilterChip(
+                                label = "Start Fresh",
+                                selected = model.currentStreamChoice is StreamResumeChoice.Fresh,
+                                focusKey = "save-picker:stream-fresh",
+                                onClick = freshAction,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(freshFocus)
+                                    .focusProperties { left = latestFocus },
+                            )
+                        }
+                        if (model.streamStates.isEmpty()) {
+                            Text(
+                                text = "No streaming save states found on the server yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                itemsIndexed(model.streamStates, key = { _, st -> "state-${st.stateId}" }) { index, st ->
+                                    StreamStatePickerRow(
+                                        entry = st,
+                                        onClick = { onSelectStreamChoice(StreamResumeChoice.State(st.stateId, st.fileName)) },
+                                        modifier = Modifier.then(
+                                            if (index == 0) Modifier.focusRequester(initialFocusRequester) else Modifier,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val activeSlot = selectedSlotFilter
+                        if (activeSlot != null) {
+                            val slotAction = { onSelectSlot(activeSlot) }
+                            TvOutlinedButton(
+                                onClick = slotAction,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                                    .then(
+                                        if (visibleEntries.isEmpty()) Modifier.focusRequester(initialFocusRequester)
+                                        else Modifier,
+                                    )
+                                    .focusableItem("save-picker:start-slot-$activeSlot", navigator, slotAction),
+                            ) {
+                                Text("Start New Save in \"$activeSlot\"")
+                            }
+                        }
+
+                        if (visibleEntries.isEmpty()) {
+                            Text(
+                                text = if (activeSlot != null) {
+                                    "No saves in slot \"$activeSlot\" yet. Use the button above to play in this slot."
+                                } else {
+                                    "No saves found for this game yet."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                itemsIndexed(visibleEntries, key = { _, entry -> entry.saveId }) { index, entry ->
+                                    SavePickerRow(
+                                        entry = entry,
+                                        onClick = { onSelect(entry) },
+                                        modifier = Modifier.then(
+                                            if (index == 0) {
+                                                Modifier.focusRequester(initialFocusRequester)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1260,14 +1634,34 @@ private fun SavePickerRow(
             }
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = entry.fileName,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isFocused) colors.romm300 else colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val meta = listOfNotNull(entry.coreId, entry.sizeText, entry.updatedAtText)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val favoritePrefix = if (entry.isFavorite) "★ " else ""
+                Text(
+                    text = "$favoritePrefix${entry.fileName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isFocused) colors.romm300 else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                entry.slot?.takeIf(String::isNotBlank)?.let { slotName ->
+                    Text(
+                        text = slotName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.romm300,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.romm600.copy(alpha = 0.25f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            val meta = buildList {
+                entry.coreId?.let(::add)
+                entry.sizeText?.let(::add)
+                entry.updatedAtText?.let(::add)
+                if (entry.labels.isNotEmpty()) add(entry.labels.joinToString(", "))
+            }
             if (meta.isNotEmpty()) {
                 Text(
                     text = meta.joinToString("  •  "),
@@ -1279,6 +1673,327 @@ private fun SavePickerRow(
                 )
             }
         }
+    }
+}
+
+/**
+ * Stable single-node chip/button for [SavePickerOverlay] tabs and Resume Latest / Start Fresh.
+ * Using one composable whose styling reacts to [selected] instead of swapping between
+ * `TvButton` and `TvOutlinedButton` keeps Compose focus anchored when activated via controller.
+ */
+@Composable
+private fun SavePickerFilterChip(
+    label: String,
+    selected: Boolean,
+    focusKey: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isFocused -> colors.romm500
+                    selected -> colors.romm600.copy(alpha = 0.55f)
+                    else -> colors.nightHi
+                },
+            )
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = when {
+                    isFocused -> colors.romm300
+                    selected -> colors.romm300.copy(alpha = 0.7f)
+                    else -> colors.textSecondary.copy(alpha = 0.35f)
+                },
+                shape = RoundedCornerShape(8.dp),
+            )
+            .focusableItem(focusKey, navigator, onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (isFocused || selected) Color.White else colors.textPrimary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun StreamStatePickerRow(
+    entry: StreamStateEntryUiModel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) colors.romm600.copy(alpha = 0.3f) else Color.Transparent)
+            .focusableItem("save-picker:state-${entry.stateId}", navigator, onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.width(28.dp)) {
+            if (entry.isDefaultSelection) {
+                Text(text = "✓", color = colors.romm300, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val favoritePrefix = if (entry.isFavorite) "★ " else ""
+                Text(
+                    text = "$favoritePrefix${entry.fileName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isFocused) colors.romm300 else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    text = "state",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.romm300,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.romm600.copy(alpha = 0.25f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            val meta = buildList {
+                entry.emulator?.let(::add)
+                entry.sizeText?.let(::add)
+                entry.updatedAtText?.let(::add)
+                if (entry.labels.isNotEmpty()) add(entry.labels.joinToString(", "))
+            }
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta.joinToString("  •  "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+private fun StreamLaunchModeOverlay(
+    romTitle: String,
+    resumeSummary: String,
+    onSelectSinglePlayer: () -> Unit,
+    onSelectMultiplayer: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val focusManager = LocalFocusManager.current
+    val focusOverrideOwner = remember { Any() }
+    val overlayFocusRequester = remember { FocusRequester() }
+    val singlePlayerFocus = remember { FocusRequester() }
+    val multiplayerFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+
+    DisposableEffect(navigator, focusManager, focusOverrideOwner, onDismiss) {
+        navigator.installSpatialFocusOverride(
+            owner = focusOverrideOwner,
+            moveFocus = focusManager::moveFocus,
+            onBack = onDismiss,
+        )
+        onDispose { navigator.removeSpatialFocusOverride(focusOverrideOwner) }
+    }
+    LaunchedEffect(Unit) {
+        overlayFocusRequester.requestFocusSafely()
+        singlePlayerFocus.requestFocusSafely()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.65f))
+            .focusProperties { exit = { FocusRequester.Cancel } }
+            .focusGroup()
+            .focusRequester(overlayFocusRequester)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.nightHi)
+                .padding(24.dp),
+        ) {
+            Text(
+                text = "Start stream",
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.textPrimary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Start $romTitle in multiplayer mode so other players on your RomM server can join?",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Resume: ${compactLoadedSaveName(resumeSummary)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.romm300,
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            TvButton(
+                onClick = onSelectSinglePlayer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(singlePlayerFocus)
+                    .focusProperties { down = multiplayerFocus }
+                    .focusableItem("detail:stream-single", navigator, onSelectSinglePlayer),
+            ) {
+                Text("Single Player")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            TvOutlinedButton(
+                onClick = onSelectMultiplayer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(multiplayerFocus)
+                    .focusProperties {
+                        up = singlePlayerFocus
+                        down = cancelFocus
+                    }
+                    .focusableItem("detail:stream-multi", navigator, onSelectMultiplayer),
+            ) {
+                Text("Multiplayer")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            TvOutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(cancelFocus)
+                    .focusProperties { up = multiplayerFocus }
+                    .focusableItem("detail:stream-cancel", navigator, onDismiss),
+            ) {
+                Text("Cancel")
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+private fun DesktopStreamButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    focusRequester: FocusRequester? = null,
+    upFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (enabled) colors.romm500 else colors.textSecondary.copy(alpha = 0.25f),
+            )
+            .border(
+                width = if (enabled && isFocused) 2.dp else 0.dp,
+                color = if (enabled && isFocused) colors.romm300 else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .then(upFocusRequester?.let { Modifier.focusProperties { up = it } } ?: Modifier)
+            .then(
+                if (enabled) {
+                    Modifier
+                        .focusableItem("detail:stream", navigator, onClick)
+                        .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "▶  Stream",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) Color.White else colors.textSecondary,
+        )
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+private fun DesktopVideoPreviewButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    upFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused && enabled) colors.romm600.copy(alpha = 0.35f) else colors.nightLo)
+            .border(
+                width = if (isFocused && enabled) 2.dp else 1.dp,
+                color = if (isFocused && enabled) colors.romm300 else colors.textSecondary.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(8.dp),
+            )
+            .then(upFocusRequester?.let { Modifier.focusProperties { up = it } } ?: Modifier)
+            .then(
+                if (enabled) {
+                    Modifier
+                        .focusableItem("detail:video-preview", navigator, onClick)
+                        .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "Video Preview",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) colors.textPrimary else colors.textSecondary,
+        )
     }
 }
 
@@ -1466,10 +2181,11 @@ internal fun shouldLinkRailToPlay(
     biosReady: Boolean,
     isOffline: Boolean,
     isAvailableOffline: Boolean,
-): Boolean = !isAuthExpired &&
-    playEnabled &&
-    biosReady &&
-    (!isOffline || isAvailableOffline)
+    canStream: Boolean = false,
+): Boolean = !isAuthExpired && (
+    (playEnabled && biosReady && (!isOffline || isAvailableOffline)) ||
+        (!playEnabled && canStream)
+    )
 
 /** The favorite rail button's display: icon + label (desktop port of Android's `FavoriteButtonConfig`). */
 data class FavoriteRailUi(

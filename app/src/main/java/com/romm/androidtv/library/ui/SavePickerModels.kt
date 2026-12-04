@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.romm.StreamResumeChoice
+
 /**
  * Pure-UI row model for one entry in the native save picker (game-detail "Choose Save" flow).
  * Carries only what the screen needs to render; never reaches Room or the network directly —
@@ -37,10 +39,28 @@ data class SavePickerEntryUiModel(
     val labels: List<String> = emptyList(),
 )
 
+/** Pure-UI row model for one pickable RomM streaming save state. */
+data class StreamStatePickerEntryUiModel(
+    val stateId: Long,
+    val fileName: String,
+    val emulator: String?,
+    val sizeText: String?,
+    val updatedAtText: String?,
+    val isDefaultSelection: Boolean,
+    val isFavorite: Boolean = false,
+    val labels: List<String> = emptyList(),
+)
+
 /** Pure-UI model for the save-picker screen's full state. */
 data class SavePickerUiModel(
     val romTitle: String,
     val entries: List<SavePickerEntryUiModel>,
     /** Available RomM save slots (autosave, server slots, and quick named slots). */
     val availableSlots: List<String> = emptyList(),
+    /** Pickable RomM streaming save states for this ROM. */
+    val streamStates: List<StreamStatePickerEntryUiModel> = emptyList(),
+    val canStream: Boolean = false,
+    val isStreamOnly: Boolean = false,
+    val streamSupportsSavePicker: Boolean = false,
+    val currentStreamChoice: StreamResumeChoice = StreamResumeChoice.Latest,
 )

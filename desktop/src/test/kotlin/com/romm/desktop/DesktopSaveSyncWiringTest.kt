@@ -1,6 +1,7 @@
 package com.romm.desktop
 
 import com.romm.androidtv.emulation.model.SavePathPolicy
+import com.romm.androidtv.emulation.model.md5Hex
 import com.romm.androidtv.emulation.model.sha256Hex
 import com.romm.androidtv.library.RomDetail
 import com.romm.androidtv.romm.DeviceIdentity
@@ -268,7 +269,7 @@ class DesktopSaveSyncWiringTest {
             assertThat(op.romHash).isEqualTo(ROM_HASH)
             assertThat(op.slot).isEqualTo(SavePathPolicy.AUTOSAVE_SLOT)
             assertThat(op.negotiateCoreId).isEqualTo("gambatte")
-            assertThat(op.negotiateFileName).isEqualTo(FILE_NAME)
+            assertThat(op.negotiateFileName).isEqualTo(SavePathPolicy.toSaveFileName(FILE_NAME))
             assertThat(op.negotiateCoreBuildRevision).isNotBlank()
             assertThat(op.origin).isNull() // resolved at drain time from the session store
             assertThat(op.localGenerationEpochMs).isPositive()
@@ -355,7 +356,7 @@ class DesktopSaveSyncWiringTest {
             val clientSave = negotiateRequest.saves.single()
             assertThat(clientSave.romId).isEqualTo(ROM_ID)
             assertThat(clientSave.emulator).isEqualTo("gambatte")
-            assertThat(clientSave.contentHash).isEqualTo(sha256Hex(SAVE_BYTES))
+            assertThat(clientSave.contentHash).isEqualTo(md5Hex(SAVE_BYTES))
 
             // Session completed with exact counters; the queue is empty so the scheduler drained to Idle.
             val (completeOrigin, completeSessionId, completeRequest) = syncGateway.completeSessionCalls.single()

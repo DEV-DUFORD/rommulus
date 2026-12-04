@@ -1,6 +1,8 @@
 package com.romm.desktop.ui.screens.detail
 
+import com.romm.androidtv.romm.RommStreamStateInfo
 import com.romm.androidtv.romm.ServerSaveInfo
+import com.romm.androidtv.romm.StreamResumeChoice
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -26,13 +28,64 @@ data class SavePickerEntryUiModel(
     val isDefaultSelection: Boolean,
     /** Opaque RomM `content_hash`, carried through (not displayed) for adoption verification. */
     val contentHash: String? = null,
+    /** RomM 5.4+ save slot name (e.g. "autosave", "slot-1"). */
+    val slot: String? = null,
+    /** True when marked as favorite in RomM 5.4+. */
+    val isFavorite: Boolean = false,
+    /** Optional RomM 5.4+ labels attached to this save. */
+    val labels: List<String> = emptyList(),
+)
+
+/** Pure-UI row model for one pickable RomM streaming save state. */
+data class StreamStateEntryUiModel(
+    val stateId: Long,
+    val fileName: String,
+    val emulator: String?,
+    val sizeText: String?,
+    val updatedAtText: String?,
+    val isDefaultSelection: Boolean,
+    val isFavorite: Boolean = false,
+    val labels: List<String> = emptyList(),
 )
 
 /** Pure-UI model for the desktop save picker's full state. */
 data class SavePickerUiModel(
     val romTitle: String,
     val entries: List<SavePickerEntryUiModel>,
+    /** RomM 5.4+ slot names discovered from `/api/saves/summary` and the save list. */
+    val availableSlots: List<String> = emptyList(),
+    /** Pickable RomM streaming save states for this ROM (empty when non-streamable or none). */
+    val streamStates: List<StreamStateEntryUiModel> = emptyList(),
+    /** True when the game can be streamed remotely from RomM. */
+    val canStream: Boolean = false,
+    /** True when the game is stream-only (no local core available). */
+    val isStreamOnly: Boolean = false,
+    /** True when the streaming container supports picking an SRAM save (`supports_save_picker`). */
+    val streamSupportsSavePicker: Boolean = false,
+    /** Currently chosen stream resume target for this ROM. */
+    val currentStreamChoice: StreamResumeChoice = StreamResumeChoice.Latest,
 )
+
+fun buildStreamStateEntries(
+    states: List<RommStreamStateInfo>,
+    currentChoice: StreamResumeChoice = StreamResumeChoice.Latest,
+    nowEpochMs: Long = System.currentTimeMillis(),
+): List<StreamStateEntryUiModel> {
+    val selectedStateId = (currentChoice as? StreamResumeChoice.State)?.stateId
+    val defaultId = selectedStateId?.takeIf { id -> states.any { it.stateId == id } }
+    return states.map { st ->
+        StreamStateEntryUiModel(
+            stateId = st.stateId,
+            fileName = st.fileName,
+            emulator = st.emulator,
+            sizeText = st.fileSizeBytes?.let(::formatSaveSize),
+            updatedAtText = formatSaveTimestamp(st.updatedAt, nowEpochMs),
+            isDefaultSelection = st.stateId == defaultId,
+            isFavorite = st.isFavorite,
+            labels = st.labels,
+        )
+    }
+}
 
 /** The save picker overlay's render state (null in the screen = closed). */
 sealed interface SavePickerState {
@@ -65,6 +118,9 @@ fun buildSavePickerEntries(
             updatedAtText = formatSaveTimestamp(save.updatedAt, nowEpochMs),
             isDefaultSelection = save.saveId == defaultId,
             contentHash = save.contentHash,
+            slot = save.slot,
+            isFavorite = save.isFavorite,
+            labels = save.labels,
         )
     }
 }

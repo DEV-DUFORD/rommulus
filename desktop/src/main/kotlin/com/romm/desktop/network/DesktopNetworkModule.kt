@@ -62,7 +62,7 @@ class DesktopNetworkModule(
             .callTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
-            .cookieJar(EphemeralCookieJar())
+            .cookieJar(EphemeralCookieJar(hasBearerToken = { !tokenProvider().isNullOrBlank() }))
             .build()
     }
 

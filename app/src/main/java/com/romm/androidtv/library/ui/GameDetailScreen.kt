@@ -79,6 +79,7 @@ import com.romm.androidtv.library.RomDetailUiState
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.library.isPlatformNativelySupported
 import com.romm.androidtv.platform.currentDeviceProfile
+import com.romm.androidtv.romm.StreamResumeChoice
 import com.romm.androidtv.romm.StreamingConfig
 import com.romm.androidtv.romm.StreamingContainerConfig
 import kotlinx.coroutines.launch
@@ -156,6 +157,7 @@ fun GameDetailScreen(
     onCheckBios: (String) -> Unit = {},
     onOpenScreenshot: (List<String>, Int) -> Unit = { _, _ -> },
     streamingConfig: StreamingConfig? = null,
+    streamResumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
     onStream: (Long, String, StreamingContainerConfig, Boolean) -> Unit = { _, _, _, _ -> },
     bearerTokenForVideo: String? = null,
     serverOriginForVideo: String? = null,
@@ -258,6 +260,7 @@ fun GameDetailScreen(
                 onCheckBios = onCheckBios,
                 onOpenScreenshot = onOpenScreenshot,
                 streamingContainer = streamingConfig?.containerForPlatform(section.data.platformSlug),
+                streamResumeChoice = streamResumeChoice,
                 onStream = { container ->
                     pendingStreamLaunch = Triple(section.data.id, section.data.title, container)
                 },
@@ -351,6 +354,7 @@ fun GameDetailScreen(
         pendingStreamLaunch?.let { (streamRomId, streamRomTitle, container) ->
             StreamModePromptDialog(
                 gameTitle = streamRomTitle,
+                resumeSummary = streamResumeChoice.summaryLabel(),
                 onStartSinglePlayer = {
                     pendingStreamLaunch = null
                     onStream(streamRomId, streamRomTitle, container, false)
@@ -368,6 +372,7 @@ fun GameDetailScreen(
 @Composable
 private fun StreamModePromptDialog(
     gameTitle: String,
+    resumeSummary: String,
     onStartSinglePlayer: () -> Unit,
     onStartMultiplayer: () -> Unit,
     onDismiss: () -> Unit,
@@ -384,6 +389,12 @@ private fun StreamModePromptDialog(
                     text = "Start $gameTitle in multiplayer mode so other players on your RomM server can join?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = RommTvColors.TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Resume: $resumeSummary",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.Romm300,
                 )
                 Spacer(modifier = Modifier.height(16.dp))
                 TvButton(
@@ -438,6 +449,7 @@ private fun GameDetailContent(
     onCheckBios: (String) -> Unit,
     onOpenScreenshot: (List<String>, Int) -> Unit,
     streamingContainer: StreamingContainerConfig?,
+    streamResumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
     onStream: (StreamingContainerConfig) -> Unit,
     onWatchVideo: () -> Unit,
     playButtonFocusRequester: FocusRequester,
@@ -530,6 +542,7 @@ private fun GameDetailContent(
                                     onAttachedChanged = onPlayButtonAttachedChanged,
                                     upFocusTarget = upFocusTarget,
                                 )
+                                ChooseSaveButton(onClick = { onChooseSave(rom.id) }, enabled = true)
                                 if (rom.siblingRoms.isNotEmpty()) {
                                     ChooseVersionButton(onClick = { onChooseVersion(rom.id) }, enabled = true)
                                 }
@@ -542,6 +555,12 @@ private fun GameDetailContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.TextSecondary,
                                 modifier = Modifier.padding(top = 8.dp),
+                            )
+                            Text(
+                                text = "Stream resume: ${streamResumeChoice.summaryLabel()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RommTvColors.Romm300,
+                                modifier = Modifier.padding(top = 4.dp),
                             )
                         } else {
                             // Proactive native "not supported yet" state (LIBRETRO_REFACTOR.md
@@ -594,6 +613,15 @@ private fun GameDetailContent(
                             if (hasVideoPreview) {
                                 WatchVideoButton(onClick = onWatchVideo, enabled = !isStaging)
                             }
+                        }
+
+                        if (canStream && streamResumeChoice !is StreamResumeChoice.Latest) {
+                            Text(
+                                text = "Stream resume: ${streamResumeChoice.summaryLabel()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RommTvColors.Romm300,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
                         }
 
                         if (isOffline) {

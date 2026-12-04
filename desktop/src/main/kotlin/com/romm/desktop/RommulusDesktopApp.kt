@@ -31,6 +31,7 @@ import com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode
 import com.romm.desktop.controller.DesktopControllerRouter
 import com.romm.desktop.controller.FocusAction
 import com.romm.desktop.log.DesktopLogger
+import com.romm.desktop.streaming.DesktopStreamOverlay
 import com.romm.desktop.ui.components.DesktopScaledContent
 import com.romm.desktop.ui.components.RommulusTheme
 import com.romm.desktop.ui.image.LocalDesktopImageLoader
@@ -91,15 +92,24 @@ fun RommulusDesktopApp(
     coordinator: DesktopAppCoordinator,
     onCloseRequest: () -> Unit,
     onRequestForeground: () -> Unit = {},
+    isWindowFocused: () -> Boolean = { true },
 ) {
     // Exit-on-request: when the coordinator flags a root exit, close the window.
     LaunchedEffect(coordinator.exitRequested) {
         if (coordinator.exitRequested) onCloseRequest()
     }
     LaunchedEffect(coordinator.appMode) {
+        if (coordinator.appMode == AppMode.MAIN) {
+            coordinator.refreshStreamingConfigIfNeeded()
+        }
         while (coordinator.appMode == AppMode.MAIN) {
             coordinator.refreshServerReachability()
             kotlinx.coroutines.delay(15_000)
+        }
+    }
+    DisposableEffect(coordinator) {
+        onDispose {
+            coordinator.streamSessionManager.closeBlocking()
         }
     }
 
@@ -126,6 +136,24 @@ fun RommulusDesktopApp(
     // ── Shared focus navigator: the single navigation authority for controller input ──
     val focusNavigator = remember { FocusNavigator() }
     val activePlayerSessionId by coordinator.activePlayerSessionId.collectAsState()
+    val streamUiState by coordinator.streamSessionManager.uiState.collectAsState()
+    val streamWindowClosedSeq by coordinator.streamSessionManager.streamWindowClosedSeq.collectAsState()
+    var wasStreamActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(streamUiState) {
+        val isActive = streamUiState is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
+        if (wasStreamActive && !isActive) {
+            onRequestForeground()
+        }
+        wasStreamActive = isActive
+    }
+    LaunchedEffect(streamWindowClosedSeq) {
+        if (streamWindowClosedSeq > 0 &&
+            streamUiState is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
+        ) {
+            onRequestForeground()
+        }
+    }
 
     // Shell-owned theme: reading the settings adapter's observable state here makes the shell
     // re-compose (and re-theme the whole app) when the user picks a new theme in Settings.
@@ -167,24 +195,24 @@ fun RommulusDesktopApp(
             val focusManager = LocalFocusManager.current
             val handleBack = {
                 if (!focusNavigator.handleBack()) {
-                    val destination = if (coordinator.appMode == AppMode.MAIN) {
-                        topLevelNavDestination(coordinator.currentScreen)
+                    if (coordinator.appMode == AppMode.ONBOARDING) {
+                        coordinator.handleOnboardingBack(coordinator.onboardingPresenter())
                     } else {
-                        null
-                    }
-                    if (destination != null && !focusNavigator.isFocused(destination.focusKey)) {
-                        focusNavigator.focusItem(destination.focusKey)
-                    } else if (destination != DesktopNavDestination.HOME) {
-                        coordinator.onBack()
-                        if (destination != null) {
-                            focusNavigator.focusItem(DesktopNavDestination.HOME.focusKey)
+                        val destination = topLevelNavDestination(coordinator.currentScreen)
+                        if (destination != null && !focusNavigator.isFocused(destination.focusKey)) {
+                            focusNavigator.focusItem(destination.focusKey)
+                        } else if (destination != DesktopNavDestination.HOME) {
+                            coordinator.onBack()
+                            if (destination != null) {
+                                focusNavigator.focusItem(DesktopNavDestination.HOME.focusKey)
+                            }
                         }
                     }
                 }
             }
             LaunchedEffect(router, focusManager, focusNavigator, activePlayerSessionId) {
                 router.focusActions.collect { action ->
-                    if (activePlayerSessionId != null) return@collect
+                    if (activePlayerSessionId != null || !isWindowFocused()) return@collect
                     when (action) {
                         is FocusAction.Move -> {
                             val moved = try {
@@ -313,6 +341,7 @@ fun RommulusDesktopApp(
                     }
                     }
                     }
+                    DesktopStreamOverlay(manager = coordinator.streamSessionManager)
                 }
             }
         }

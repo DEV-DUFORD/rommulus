@@ -219,15 +219,9 @@ class FileSaveContentStore(private val filesDir: File) : SaveContentStore {
         return backupFile.absolutePath
     }
 
-    /**
-     * [SavePathPolicy] only defines a path for [SavePathPolicy.AUTOSAVE_SLOT] — the only slot this
-     * app's first release supports (see that object's doc). Fail loudly rather than silently
-     * deriving an ad-hoc path for any other slot name.
-     */
     private fun autosavePath(serverKey: String, userKey: String, romId: Long, romHash: String, slot: String): String {
-        require(slot == SavePathPolicy.AUTOSAVE_SLOT) {
-            "Unsupported slot '$slot' — only '${SavePathPolicy.AUTOSAVE_SLOT}' is supported today"
-        }
-        return SavePathPolicy.autosaveSramPath(filesDir, serverKey, userKey, romId, romHash)
+        val normalizedSlot = slot.trim()
+        require(normalizedSlot.isNotEmpty()) { "Save slot must not be blank" }
+        return SavePathPolicy.slotSramPath(filesDir, serverKey, userKey, romId, romHash, slot = normalizedSlot)
     }
 }

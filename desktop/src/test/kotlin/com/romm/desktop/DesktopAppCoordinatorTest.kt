@@ -1501,6 +1501,131 @@ class DesktopAppCoordinatorTest {
     }
 
     @Test
+    fun `settings adapter showStreamableGames round-trips and defaults true`(@TempDir dir: Path) {
+        val a = adapter(dir)
+        assertThat(a.showStreamableGames()).isTrue()
+        assertThat(a.showStreamableGamesFlow.value).isTrue()
+        a.setShowStreamableGames(false)
+        assertThat(a.showStreamableGames()).isFalse()
+        assertThat(a.showStreamableGamesFlow.value).isFalse()
+        a.setShowStreamableGames(true)
+        assertThat(a.showStreamableGames()).isTrue()
+        assertThat(a.showStreamableGamesFlow.value).isTrue()
+    }
+
+    @Test
+    fun `clearDownloadedGamesCache removes cached ROMs while preserving saves and firmware`(@TempDir dir: Path) {
+        val paths = dir.testRoot()
+        val c = DesktopAppCoordinator(
+            paths = paths,
+            secretBackend = FakeSecretBackend(),
+            appVersion = "test",
+            buildDefaultOrigin = "https://demo.romm.app",
+        )
+        val romDir = paths.romCacheDir().resolve("rom-42")
+        Files.createDirectories(romDir)
+        val romFile = romDir.resolve("game.gb")
+        Files.write(romFile, ByteArray(256))
+
+        val fwDir = paths.firmwareDir()
+        Files.createDirectories(fwDir)
+        val fwFile = fwDir.resolve("scph5501.bin")
+        Files.write(fwFile, ByteArray(64))
+
+        val saveFile = paths.dataDir.resolve("saves/demo/user/42/hash/autosave/srm.srm")
+        Files.createDirectories(saveFile.parent)
+        Files.write(saveFile, ByteArray(32))
+
+        c.contentIndexStore.upsert(
+            com.romm.androidtv.storage.records.ContentIndexRecord(
+                key = "ROM:demo:user:42:",
+                kind = com.romm.androidtv.storage.records.ContentIndexKind.ROM,
+                serverKey = "demo",
+                userKey = "user",
+                remoteId = 42L,
+                fileIdsKey = "",
+                contentHash = "hash",
+                absolutePath = romFile.toAbsolutePath().toString(),
+                sizeBytes = 256L,
+                lastAccessedEpochMs = 1L,
+                title = "Game",
+                platformDisplayName = "GB",
+                platformSlug = "gb",
+                fileName = "game.gb",
+            ),
+        ).getOrThrow()
+
+        assertThat(c.downloadedGamesCacheSizeBytes()).isEqualTo(256L)
+
+        val cleared = c.clearDownloadedGamesCache().getOrThrow()
+
+        assertThat(cleared).isEqualTo(1)
+        assertThat(Files.exists(romFile)).isFalse()
+        assertThat(c.downloadedGamesCacheSizeBytes()).isEqualTo(0L)
+        assertThat(c.downloadedGames()).isEmpty()
+        assertThat(Files.exists(fwFile)).isTrue()
+        assertThat(Files.exists(saveFile)).isTrue()
+    }
+
+    @Test
+    fun `FileSaveContentGateway reads writes quarantines and backs up non-autosave slots`(@TempDir dir: Path) {
+        val gateway = com.romm.desktop.sync.FileSaveContentGateway(dir.toFile())
+        val payload = byteArrayOf(1, 2, 3, 4)
+
+        gateway.writeLocalAtomically("srv", "usr", 42L, "romhash", "slot-1", payload)
+
+        assertThat(gateway.readLocal("srv", "usr", 42L, "romhash", "slot-1")).isEqualTo(payload)
+        assertThat(gateway.readLocal("srv", "usr", 42L, "romhash", "autosave")).isNull()
+
+        val quarantined = Path.of(
+            gateway.quarantine("srv", "usr", 42L, "romhash", "slot-1", payload, "size-mismatch", 1234L),
+        )
+        assertThat(Files.isRegularFile(quarantined)).isTrue()
+
+        val backup = Path.of(
+            gateway.conflictBackup("srv", "usr", 42L, "romhash", "slot-1", payload, "keep-local", "0123456789abcdef"),
+        )
+        assertThat(Files.isRegularFile(backup)).isTrue()
+    }
+
+    @Test
+    fun `openQrOrOidcLoginFromSettings returns to Settings on Back while preserving session`(@TempDir dir: Path) {
+        val paths = dir.testRoot()
+        val c = DesktopAppCoordinator(
+            paths = paths,
+            secretBackend = FakeSecretBackend(),
+            appVersion = "test",
+            buildDefaultOrigin = "https://romm.example.com",
+        )
+        try {
+            kotlinx.coroutines.runBlocking {
+                c.settingsAdapter.persistValidatedOrigin("https://romm.example.com")
+            }
+            c.sessionStorage.save(origin = "https://romm.example.com", username = "alice", kioskMode = false)
+            c.appMode = com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.MAIN
+            c.navigate(Screen.SETTINGS)
+
+            c.openQrOrOidcLoginFromSettings()
+
+            assertThat(c.appMode).isEqualTo(com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.ONBOARDING)
+            assertThat(c.onboardingReturnToSettings).isTrue()
+
+            val presenter = c.onboardingPresenter()
+            assertThat(presenter.uiState.value.step).isEqualTo(com.romm.androidtv.onboarding.OnboardingStep.CREDENTIALS)
+
+            c.handleOnboardingBack(presenter)
+
+            assertThat(c.appMode).isEqualTo(com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode.MAIN)
+            assertThat(c.currentScreen).isEqualTo(Screen.SETTINGS)
+            assertThat(c.onboardingReturnToSettings).isFalse()
+            assertThat(c.sessionStorage.coherentRecord("https://romm.example.com")?.username).isEqualTo("alice")
+        } finally {
+            c.network.okHttpClient.dispatcher.cancelAll()
+            c.network.okHttpClient.dispatcher.executorService.shutdownNow()
+        }
+    }
+
+    @Test
     fun `settings adapter video options persist globally`(@TempDir dir: Path) {
         val first = adapter(dir)
         first.setVideoOptions(scanlines = true, integerScaling = true, sharpFilter = false)

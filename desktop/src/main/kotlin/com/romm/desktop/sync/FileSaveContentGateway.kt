@@ -21,7 +21,7 @@ import java.nio.file.StandardOpenOption.WRITE
 class FileSaveContentGateway(private val filesDir: File) : SaveContentGateway {
 
     override fun readLocal(serverKey: String, userKey: String, romId: Long, romHash: String, slot: String): ByteArray? {
-        val file = Path.of(autosavePath(serverKey, userKey, romId, romHash, slot))
+        val file = Path.of(slotPath(serverKey, userKey, romId, romHash, slot))
         return if (Files.isRegularFile(file)) Files.readAllBytes(file) else null
     }
 
@@ -35,7 +35,7 @@ class FileSaveContentGateway(private val filesDir: File) : SaveContentGateway {
     ) {
         // Same pattern as LaunchJournalSupervisor.adoptFile: temp in the TARGET directory (so the
         // rename is on one filesystem), fsync, then atomic replace.
-        writeAtomically(Path.of(autosavePath(serverKey, userKey, romId, romHash, slot)), bytes)
+        writeAtomically(Path.of(slotPath(serverKey, userKey, romId, romHash, slot)), bytes)
     }
 
     override fun quarantine(
@@ -51,7 +51,7 @@ class FileSaveContentGateway(private val filesDir: File) : SaveContentGateway {
         val sanitizedReason = reason.map { c -> if (c.isLetterOrDigit()) c else '_' }.joinToString("")
         // Same layout as Android's FileSaveContentStore.quarantine: a sibling "quarantine" dir
         // next to the slot directory, never inside the canonical save path.
-        val quarantineDir = Path.of(autosavePath(serverKey, userKey, romId, romHash, slot))
+        val quarantineDir = Path.of(slotPath(serverKey, userKey, romId, romHash, slot))
             .parent?.parent
             ?.resolve("quarantine")
             ?: error("cannot derive quarantine directory for $serverKey/$userKey/$romId/$romHash")
@@ -79,7 +79,7 @@ class FileSaveContentGateway(private val filesDir: File) : SaveContentGateway {
         // Same layout as Android's FileSaveContentStore.conflictBackup: a sibling "conflict-backups"
         // dir next to the slot directory, never inside the canonical save path. Deterministic
         // (choice + content-hash) so a retried resolution converges on one file; written atomically.
-        val backupDir = Path.of(autosavePath(serverKey, userKey, romId, romHash, slot))
+        val backupDir = Path.of(slotPath(serverKey, userKey, romId, romHash, slot))
             .parent?.parent
             ?.resolve("conflict-backups")
             ?: error("cannot derive conflict-backup directory for $serverKey/$userKey/$romId/$romHash")
@@ -106,15 +106,9 @@ class FileSaveContentGateway(private val filesDir: File) : SaveContentGateway {
         }
     }
 
-    /**
-     * [SavePathPolicy] only defines a path for [SavePathPolicy.AUTOSAVE_SLOT] — the only slot this
-     * app's first release supports. Fail loudly rather than silently deriving an ad-hoc path for
-     * any other slot name (same rule as Android's FileSaveContentStore).
-     */
-    private fun autosavePath(serverKey: String, userKey: String, romId: Long, romHash: String, slot: String): String {
-        require(slot == SavePathPolicy.AUTOSAVE_SLOT) {
-            "Unsupported slot '$slot' — only '${SavePathPolicy.AUTOSAVE_SLOT}' is supported today"
-        }
-        return SavePathPolicy.autosaveSramPath(filesDir, serverKey, userKey, romId, romHash)
+    private fun slotPath(serverKey: String, userKey: String, romId: Long, romHash: String, slot: String): String {
+        val normalizedSlot = slot.trim()
+        require(normalizedSlot.isNotEmpty()) { "Save slot must not be blank" }
+        return SavePathPolicy.slotSramPath(filesDir, serverKey, userKey, romId, romHash, slot = normalizedSlot)
     }
 }

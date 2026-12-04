@@ -172,6 +172,33 @@ class DesktopNetworkModuleTest {
     }
 
     @Test
+    @DisplayName("EphemeralCookieJar omits cookies when a Bearer token is present to avoid RomM 5.x CSRF 403")
+    fun `cookie jar omits cookies when bearer token is present`() {
+        val origin = "https://romm.example.com"
+        val tokenStorage = makeFakeClientTokenStorage()
+        tokenStorage.setToken(origin, "user", ClientToken("rmm_bearer_token"))
+        val module = DesktopNetworkModule(
+            sessionStorage = makeFakeSessionStorage(),
+            clientTokenStorage = tokenStorage,
+            deviceIdentityStorage = makeFakeDeviceIdentityStorage(),
+            sessionCookieSync = makeFakeSessionCookieSync(),
+            originProvider = { origin },
+            usernameProvider = { "user" },
+        )
+        val url = "$origin/api/sync/negotiate".toHttpUrl()
+        val cookie = Cookie.Builder()
+            .name("romm_session")
+            .value("session-value")
+            .hostOnlyDomain(url.host)
+            .path("/")
+            .build()
+
+        module.okHttpClient.cookieJar.saveFromResponse(url, listOf(cookie))
+
+        assertThat(module.okHttpClient.cookieJar.loadForRequest(url)).isEmpty()
+    }
+
+    @Test
     @DisplayName("Token provider returns token for matching origin/username")
     fun `token provider returns token for matching origin`() {
         val origin = "http://localhost:8080/base"

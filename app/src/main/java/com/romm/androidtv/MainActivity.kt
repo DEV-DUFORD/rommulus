@@ -228,11 +228,13 @@ class MainActivity : ComponentActivity() {
     // Native save-picker ("Choose Save") state. `savePickerStagedOutcome` holds the ROM already
     // staged while the list loads, so selecting an entry can adopt+launch without re-staging.
     private var savePickerState by mutableStateOf<com.romm.androidtv.library.ui.SavePickerState?>(null)
+    private var chosenStreamChoices by mutableStateOf<Map<Long, com.romm.androidtv.romm.StreamResumeChoice>>(emptyMap())
     private var savePickerStagedOutcome by mutableStateOf<com.romm.androidtv.romm.StagingOutcome.Success?>(null)
 
     // RomM 5.1+ / 5.4+ remote container streaming config cached per origin.
     private var streamingConfig by mutableStateOf<com.romm.androidtv.romm.StreamingConfig?>(null)
     private var streamingConfigOrigin: String? = null
+    private var joinableSessions by mutableStateOf<List<com.romm.androidtv.romm.JoinableStreamSession>>(emptyList())
     private val streamingConfigFlow = kotlinx.coroutines.flow.MutableStateFlow<com.romm.androidtv.romm.StreamingConfig?>(null)
     private val streamablePlatformSlugsFlow: kotlinx.coroutines.flow.Flow<Set<String>> by lazy {
         kotlinx.coroutines.flow.combine(
@@ -806,6 +808,7 @@ class MainActivity : ComponentActivity() {
                         // a manual Back-out-of-WebView step to reach.
                         Log.d(TAG, "Startup: session valid, syncing cookies")
                         authRepository.syncCookiesToWebView(origin)
+                        refreshStreamingConfigIfNeeded()
                         if (savedInstanceState == null) {
                             currentScreen = Screen.NATIVE_HOME
                         }
@@ -1005,6 +1008,7 @@ class MainActivity : ComponentActivity() {
                                                          biosState = requiredBiosState,
                                                          onCheckBios = ::checkRequiredBiosAvailability,
                                                          streamingConfig = if (settingsRepository.showStreamableGamesFlow.collectAsState().value) streamingConfig else null,
+                                                         streamResumeChoice = chosenStreamChoices[romId] ?: com.romm.androidtv.romm.StreamResumeChoice.Latest,
                                                          onStream = { streamRomId, streamRomTitle, container, multiplayer ->
                                                              launchStreamingActivity(streamRomId, streamRomTitle, container, multiplayer)
                                                          },
@@ -1057,6 +1061,18 @@ class MainActivity : ComponentActivity() {
                                                 state = pickerState,
                                                 onSelect = { entry -> nativeLibraryOnChooseSaveSelected(entry) },
                                                 onPlayInSlot = { slot -> nativeLibraryOnPlayInSlot(slot) },
+                                                onSelectStreamChoice = { choice ->
+                                                    selectedRomId?.let { id ->
+                                                        chosenStreamChoices = if (choice is com.romm.androidtv.romm.StreamResumeChoice.Latest) {
+                                                            chosenStreamChoices - id
+                                                        } else {
+                                                            chosenStreamChoices + (id to choice)
+                                                        }
+                                                    }
+                                                    savePickerState = null
+                                                    savePickerStagedOutcome = null
+                                                    currentScreen = Screen.NATIVE_GAME_DETAIL
+                                                },
                                                 onBack = {
                                                     savePickerState = null
                                                     savePickerStagedOutcome = null
@@ -1395,8 +1411,25 @@ class MainActivity : ComponentActivity() {
                                         current = com.romm.androidtv.library.ui.NavDestination.HOME,
                                         onNavigate = { destination -> currentScreen = destination.toScreen() },
                                     ) {
+                                        val showStreamableOnHome by settingsRepository.showStreamableGamesFlow.collectAsState()
+                                        LaunchedEffect(showStreamableOnHome, streamingConfig) {
+                                            if (streamingConfig == null) {
+                                                refreshStreamingConfigIfNeeded()
+                                                return@LaunchedEffect
+                                            }
+                                            if (!showStreamableOnHome || streamingConfig?.enabled != true) {
+                                                joinableSessions = emptyList()
+                                                return@LaunchedEffect
+                                            }
+                                            while (true) {
+                                                refreshJoinableSessionsOnce()
+                                                kotlinx.coroutines.delay(10_000L)
+                                            }
+                                        }
                                         com.romm.androidtv.library.ui.NativeHomeScreen(
                                             viewModel = homeViewModel,
+                                            joinableSessions = if (showStreamableOnHome) joinableSessions else emptyList(),
+                                            onJoinStream = ::launchJoinStreamingActivity,
                                             onOpenGameDetail = { romId, shelf, viewport ->
                                                 pendingGameCardFocusId = null
                                                 selectedRomId = romId
@@ -1693,13 +1726,50 @@ class MainActivity : ComponentActivity() {
         multiplayer: Boolean = false,
     ) {
         val origin = sessionStore.current()?.origin ?: return
+        val choice = chosenStreamChoices[romId] ?: com.romm.androidtv.romm.StreamResumeChoice.Latest
+        chosenStreamChoices = chosenStreamChoices - romId
         val intent = com.romm.androidtv.streaming.StreamingActivity.createIntent(
             context = this,
             origin = origin,
             romId = romId,
             romTitle = romTitle,
             container = container,
+            stateId = (choice as? com.romm.androidtv.romm.StreamResumeChoice.State)?.stateId,
+            saveId = (choice as? com.romm.androidtv.romm.StreamResumeChoice.Save)?.saveId,
+            startFresh = choice is com.romm.androidtv.romm.StreamResumeChoice.Fresh,
             multiplayer = multiplayer,
+        )
+        startActivity(intent)
+    }
+
+    private suspend fun refreshJoinableSessionsOnce() {
+        val session = sessionStore.current() ?: run {
+            joinableSessions = emptyList()
+            return
+        }
+        if (session.kioskMode || !settingsRepository.showStreamableGames()) {
+            joinableSessions = emptyList()
+            return
+        }
+        val res = withContext(Dispatchers.IO) {
+            com.romm.androidtv.romm.RommStreamingApi.fetchJoinableSessions(
+                nativeOkHttpClient,
+                session.origin,
+            )
+        }
+        if (res is com.romm.androidtv.romm.JoinableSessionsResult.Success) {
+            joinableSessions = res.sessions
+        } else if (res is com.romm.androidtv.romm.JoinableSessionsResult.Failure) {
+            Log.w(TAG, "refreshJoinableSessionsOnce: failed error=${res.error} code=${res.httpCode}")
+        }
+    }
+
+    private fun launchJoinStreamingActivity(session: com.romm.androidtv.romm.JoinableStreamSession) {
+        val origin = sessionStore.current()?.origin ?: return
+        val intent = com.romm.androidtv.streaming.StreamingActivity.createJoinIntent(
+            context = this,
+            origin = origin,
+            session = session,
         )
         startActivity(intent)
     }
@@ -1869,20 +1939,69 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             try {
-                val stagingOutcome = romRepository.stageForLaunch(romId)
-                if (stagingOutcome !is com.romm.androidtv.romm.StagingOutcome.Success) {
-                    withContext(Dispatchers.Main) {
-                        savePickerState = com.romm.androidtv.library.ui.SavePickerState.Error(
-                            StagingOutcomeMessage.toUserMessage(stagingOutcome)
-                        )
-                    }
-                    return@launch
-                }
-                savePickerStagedOutcome = stagingOutcome
-
                 val detail = libraryRepository.fetchRomDetail(romId)
                 val romDetail = (detail as? com.romm.androidtv.library.LibraryResult.Success)?.data
                 val romTitle = romDetail?.title ?: "Game #$romId"
+                val platformSlug = romDetail?.platformSlug.orEmpty()
+                val isLocallyPlayable = platformSlug.isNotBlank() &&
+                    com.romm.androidtv.library.isPlatformNativelySupported(platformSlug)
+                val activeStreamingCfg = if (settingsRepository.showStreamableGamesFlow.value) streamingConfig else null
+                val streamContainer = activeStreamingCfg?.containerForPlatform(platformSlug)
+                val canStream = streamContainer != null
+                val isStreamOnly = canStream && !isLocallyPlayable
+                val currentChoice = chosenStreamChoices[romId] ?: com.romm.androidtv.romm.StreamResumeChoice.Latest
+
+                if (isLocallyPlayable) {
+                    val stagingOutcome = romRepository.stageForLaunch(romId)
+                    if (stagingOutcome !is com.romm.androidtv.romm.StagingOutcome.Success) {
+                        withContext(Dispatchers.Main) {
+                            savePickerState = com.romm.androidtv.library.ui.SavePickerState.Error(
+                                StagingOutcomeMessage.toUserMessage(stagingOutcome)
+                            )
+                        }
+                        return@launch
+                    }
+                    savePickerStagedOutcome = stagingOutcome
+                }
+
+                val streamStates = if (canStream) {
+                    val origin = sessionStore.current()?.origin
+                    if (origin != null) {
+                        when (
+                            val stRes = withContext(Dispatchers.IO) {
+                                com.romm.androidtv.romm.RommStreamingApi.listPickableStates(nativeOkHttpClient, origin, romId)
+                            }
+                        ) {
+                            is com.romm.androidtv.romm.StreamStateListResult.Success -> {
+                                val selectedStateId = (currentChoice as? com.romm.androidtv.romm.StreamResumeChoice.State)?.stateId
+                                val defaultStateId = selectedStateId?.takeIf { id ->
+                                    stRes.states.any { it.stateId == id }
+                                }
+                                stRes.states.map { st ->
+                                    com.romm.androidtv.library.ui.StreamStatePickerEntryUiModel(
+                                        stateId = st.stateId,
+                                        fileName = st.fileName,
+                                        emulator = st.emulator,
+                                        sizeText = st.fileSizeBytes?.let {
+                                            com.romm.androidtv.library.ui.ConflictResolutionMapper.formatSize(it)
+                                        },
+                                        updatedAtText = com.romm.androidtv.library.ui.ConflictResolutionMapper.formatInstant(
+                                            st.updatedAt?.toEpochMilli()
+                                        ),
+                                        isDefaultSelection = st.stateId == defaultStateId,
+                                        isFavorite = st.isFavorite,
+                                        labels = st.labels,
+                                    )
+                                }
+                            }
+                            is com.romm.androidtv.romm.StreamStateListResult.Failure -> emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
 
                 // Multi-disc game files: every sibling ROM is another disc of the same game
                 // (e.g. PS1 .bin/.cue per disc). Their server saves are offered too so a save
@@ -1953,15 +2072,35 @@ class MainActivity : ComponentActivity() {
                                     romTitle = romTitle,
                                     entries = entries,
                                     availableSlots = availableSlots,
+                                    streamStates = streamStates,
+                                    canStream = canStream,
+                                    isStreamOnly = isStreamOnly,
+                                    streamSupportsSavePicker = streamContainer?.supportsSavePicker == true,
+                                    currentStreamChoice = currentChoice,
                                 )
                             )
                         }
                     }
                     is com.romm.androidtv.romm.SaveListResult.Failure -> {
                         withContext(Dispatchers.Main) {
-                            savePickerState = com.romm.androidtv.library.ui.SavePickerState.Error(
-                                listResult.error.name.lowercase().replace('_', ' '),
-                            )
+                            if (isStreamOnly) {
+                                savePickerState = com.romm.androidtv.library.ui.SavePickerState.Loaded(
+                                    com.romm.androidtv.library.ui.SavePickerUiModel(
+                                        romTitle = romTitle,
+                                        entries = emptyList(),
+                                        availableSlots = emptyList(),
+                                        streamStates = streamStates,
+                                        canStream = true,
+                                        isStreamOnly = true,
+                                        streamSupportsSavePicker = streamContainer?.supportsSavePicker == true,
+                                        currentStreamChoice = currentChoice,
+                                    )
+                                )
+                            } else {
+                                savePickerState = com.romm.androidtv.library.ui.SavePickerState.Error(
+                                    listResult.error.name.lowercase().replace('_', ' '),
+                                )
+                            }
                         }
                     }
                 }
@@ -1983,7 +2122,18 @@ class MainActivity : ComponentActivity() {
      * show their existing overlays, Failed/AuthExpired surface as an error/auth-expired state.
      */
     private fun nativeLibraryOnChooseSaveSelected(entry: com.romm.androidtv.library.ui.SavePickerEntryUiModel) {
-        val outcome = savePickerStagedOutcome ?: return
+        val outcome = savePickerStagedOutcome
+        if (outcome == null) {
+            // Stream-only ROM with supports_save_picker: record the chosen save for the next stream launch.
+            selectedRomId?.let { id ->
+                chosenStreamChoices = chosenStreamChoices + (
+                    id to com.romm.androidtv.romm.StreamResumeChoice.Save(entry.saveId, entry.fileName)
+                )
+            }
+            savePickerState = null
+            currentScreen = Screen.NATIVE_GAME_DETAIL
+            return
+        }
         val targetSlot = entry.slot?.takeIf { it.isNotBlank() } ?: SavePathPolicy.AUTOSAVE_SLOT
         val spec = outcome.launchSpec.copy(saveSlot = targetSlot)
         Log.d(DIAG_TAG, "MainActivity.nativeLibraryOnChooseSaveSelected: romId=${spec.romId} chosenSaveId=${entry.saveId} slot=$targetSlot")
