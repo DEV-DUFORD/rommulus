@@ -431,7 +431,7 @@ fun DesktopStreamOverlay(
                                     .fillMaxWidth()
                                     .focusableItem("stream:disconnect", navigator, openDisconnectAction),
                             ) {
-                                Text("Disconnect (No Save)")
+                                Text("Exit Without Save State")
                             }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
@@ -471,13 +471,13 @@ fun DesktopStreamOverlay(
                                 .padding(24.dp),
                         ) {
                             Text(
-                                text = "Disconnect without saving?",
+                                text = "Exit without saving state?",
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = colors.textPrimary,
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Unsaved progress in this streaming session may be lost.",
+                                text = "No exit save state will be created. Any in-game saves written during this session will still sync to RomM.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary,
                             )
@@ -504,7 +504,7 @@ fun DesktopStreamOverlay(
                                         .focusProperties { left = cancelFocus }
                                         .focusableItem("stream:disconnect-confirm", navigator, confirmAction),
                                 ) {
-                                    Text("Disconnect")
+                                    Text("Exit Stream")
                                 }
                             }
                         }

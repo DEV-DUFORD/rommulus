@@ -1611,7 +1611,7 @@ private fun StreamPauseMenuOverlay(
                             .fillMaxWidth()
                             .focusRequester(disconnectFocus),
                     ) {
-                        Text("Disconnect (No Save)")
+                        Text("Exit Without Save State")
                     }
                 }
             }
@@ -1668,8 +1668,12 @@ private fun StreamPauseMenuOverlay(
             StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM -> {
                 AlertDialog(
                     onDismissRequest = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
-                    title = { Text("Disconnect without saving?") },
-                    text = { Text("Unsaved progress in this streaming session may be lost.") },
+                    title = { Text("Exit without saving state?") },
+                    text = {
+                        Text(
+                            "No exit save state will be created. Any in-game saves written during this session will still sync to RomM.",
+                        )
+                    },
                     confirmButton = {
                         TextButton(
                             onClick = {
@@ -1677,7 +1681,7 @@ private fun StreamPauseMenuOverlay(
                                 onDisconnectWithoutSaving()
                             },
                             modifier = Modifier.tvButtonFocus(),
-                        ) { Text("Disconnect") }
+                        ) { Text("Exit Stream") }
                     },
                     dismissButton = {
                         TextButton(

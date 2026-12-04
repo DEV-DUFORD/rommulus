@@ -361,7 +361,7 @@ internal object DesktopStreamOverlayScript {
           list.push({ label: 'Live Save States', action: function() { switchView('states'); } });
         }
         list.push({ label: 'Save & Exit', action: function() { triggerExit(true); } });
-        list.push({ label: 'Disconnect (No Save)', danger: true, action: function() { switchView('disconnect'); } });
+        list.push({ label: 'Exit Without Save State', danger: true, action: function() { switchView('disconnect'); } });
       }
       return list;
     }
@@ -479,7 +479,7 @@ internal object DesktopStreamOverlayScript {
     if (state.view === 'disconnect') {
       return [
         { label: 'Cancel', primary: true, action: function() { switchView('main'); } },
-        { label: 'Disconnect Without Saving', danger: true, action: function() { triggerExit(false); } }
+        { label: 'Exit Without Save State', danger: true, action: function() { triggerExit(false); } }
       ];
     }
     return [];
@@ -591,7 +591,7 @@ internal object DesktopStreamOverlayScript {
     else if (state.view === 'bitrate') viewTitle = 'Video Bitrate';
     else if (state.view === 'resolution') viewTitle = 'Stream Resolution';
     else if (state.view === 'states') viewTitle = 'Live Save States';
-    else if (state.view === 'disconnect') viewTitle = 'Disconnect Without Saving?';
+    else if (state.view === 'disconnect') viewTitle = 'Exit Without Saving State?';
 
     titleEl.textContent = viewTitle;
     var streamSub = CFG.isJoiner
@@ -608,7 +608,7 @@ internal object DesktopStreamOverlayScript {
         : 'Waiting for players to connect to the room…';
     } else {
       subEl.textContent = state.view === 'disconnect'
-        ? 'Unsaved progress in this streaming session may be lost.'
+        ? 'No exit save state will be created. In-game saves written during this session will still sync to RomM.'
         : streamSub;
     }
 
