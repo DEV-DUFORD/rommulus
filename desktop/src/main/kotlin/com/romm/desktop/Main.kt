@@ -126,5 +126,5 @@ fun main() {
     }
 }
 
-private const val APP_VERSION = "0.4.0"
+private const val APP_VERSION = "0.4.1"
 private const val BUILD_DEFAULT_ORIGIN = "https://demo.romm.app"
