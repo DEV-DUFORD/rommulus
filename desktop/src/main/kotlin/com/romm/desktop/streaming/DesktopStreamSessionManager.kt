@@ -1,6 +1,7 @@
 package com.romm.desktop.streaming
 
 import com.romm.androidtv.romm.RommStreamingApi
+import com.romm.androidtv.romm.StreamResumeChoice
 import com.romm.androidtv.romm.StreamingClaimResult
 import com.romm.androidtv.romm.StreamingContainerConfig
 import com.romm.androidtv.romm.StreamingControlResult
@@ -56,8 +57,7 @@ class DesktopStreamSessionManager(
             val multiplayer: Boolean,
             val summary: String?,
             val reason: String?,
-            val explicitSaveId: Long? = null,
-            val explicitStateId: Long? = null,
+            val resumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
         ) : UiState
         data class Active(
             val romTitle: String,
@@ -75,8 +75,7 @@ class DesktopStreamSessionManager(
             val multiplayer: Boolean,
             val message: String,
             val retryable: Boolean = true,
-            val explicitSaveId: Long? = null,
-            val explicitStateId: Long? = null,
+            val resumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
         ) : UiState
     }
 
@@ -114,8 +113,7 @@ class DesktopStreamSessionManager(
         container: StreamingContainerConfig,
         multiplayer: Boolean = false,
         cardImport: String? = null,
-        explicitSaveId: Long? = null,
-        explicitStateId: Long? = null,
+        resumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
     ) {
         val origin = originProvider().trim()
         if (origin.isBlank()) {
@@ -126,8 +124,7 @@ class DesktopStreamSessionManager(
                 multiplayer = multiplayer,
                 message = "RomM server address is not configured.",
                 retryable = false,
-                explicitSaveId = explicitSaveId,
-                explicitStateId = explicitStateId,
+                resumeChoice = resumeChoice,
             )
             return
         }
@@ -145,15 +142,13 @@ class DesktopStreamSessionManager(
         )
 
         sessionJob = scope.launch {
-            // Mirror RomM's web streaming client: resolve the latest native resume state via
-            // GET /api/streaming/states/{romId} unless the user explicitly selected an SRAM save.
             val (resolvedStateId, resolvedSaveId) = withContext(Dispatchers.IO) {
-                resolveResumeTargets(
+                RommStreamingApi.resolveClaimTargets(
+                    client = client,
                     origin = origin,
                     romId = romId,
                     container = container,
-                    explicitSaveId = explicitSaveId,
-                    explicitStateId = explicitStateId,
+                    choice = resumeChoice,
                 )
             }
             val claimResult = withContext(Dispatchers.IO) {
@@ -181,8 +176,7 @@ class DesktopStreamSessionManager(
                         multiplayer = multiplayer,
                         summary = claimResult.summary,
                         reason = claimResult.reason,
-                        explicitSaveId = explicitSaveId,
-                        explicitStateId = explicitStateId,
+                        resumeChoice = resumeChoice,
                     )
                 }
                 is StreamingClaimResult.ContainerBusy -> {
@@ -195,8 +189,7 @@ class DesktopStreamSessionManager(
                         multiplayer = multiplayer,
                         message = "${claimResult.message}$busyTitle",
                         retryable = true,
-                        explicitSaveId = explicitSaveId,
-                        explicitStateId = explicitStateId,
+                        resumeChoice = resumeChoice,
                     )
                 }
                 is StreamingClaimResult.Forbidden -> {
@@ -209,8 +202,7 @@ class DesktopStreamSessionManager(
                         message = claimResult.detail
                             ?: "Your RomM account does not have permission to start streaming sessions.",
                         retryable = false,
-                        explicitSaveId = explicitSaveId,
-                        explicitStateId = explicitStateId,
+                        resumeChoice = resumeChoice,
                     )
                 }
                 is StreamingClaimResult.Failure -> {
@@ -223,67 +215,11 @@ class DesktopStreamSessionManager(
                         message = claimResult.detail
                             ?: "Failed to start streaming session (${claimResult.error.name.lowercase().replace('_', ' ')})",
                         retryable = true,
-                        explicitSaveId = explicitSaveId,
-                        explicitStateId = explicitStateId,
+                        resumeChoice = resumeChoice,
                     )
                 }
             }
         }
-    }
-
-    /**
-     * Resolves `(stateId, saveId)` to pass to `POST /api/streaming/sessions`, matching RomM's
-     * browser client:
-     *  - If the user explicitly picked a save (and the container supports save picking), pass
-     *    that `saveId` and omit `stateId` so the chosen SRAM save boots cleanly.
-     *  - Otherwise query `GET /api/streaming/states/{romId}` and pick the newest native state
-     *    (`native.firstOrNull()`).
-     *  - If no native state exists yet and the container supports save picking, fall back to
-     *    the newest server save (preferring `.srm` / matching emulator `.zip`).
-     */
-    internal fun resolveResumeTargets(
-        origin: String,
-        romId: Long,
-        container: StreamingContainerConfig,
-        explicitSaveId: Long? = null,
-        explicitStateId: Long? = null,
-    ): Pair<Long?, Long?> {
-        if (explicitSaveId != null && container.supportsSavePicker) {
-            return explicitStateId to explicitSaveId
-        }
-        val stateId = explicitStateId ?: when (val res = RommStreamingApi.fetchStates(client, origin, romId)) {
-            is com.romm.androidtv.romm.StreamingStatesResult.Success -> res.picks.nativeStateIds.firstOrNull()
-            is com.romm.androidtv.romm.StreamingStatesResult.Failure -> null
-        }
-        if (stateId != null) {
-            return stateId to null
-        }
-        if (!container.supportsSavePicker) {
-            return null to null
-        }
-        val saves = when (val res = com.romm.androidtv.romm.RommSyncApi.listSaves(client, origin, romId)) {
-            is com.romm.androidtv.romm.SaveListResult.Success -> res.saves
-            is com.romm.androidtv.romm.SaveListResult.Failure -> emptyList()
-        }
-        if (saves.isEmpty()) return null to null
-        val sorted = saves.sortedWith(
-            compareByDescending<com.romm.androidtv.romm.ServerSaveInfo> { it.updatedAt?.toEpochMilli() ?: 0L }
-                .thenByDescending { it.saveId },
-        )
-        val containerEmu = container.emulator?.lowercase()
-        val picked = when {
-            containerEmu == "retroarch" && "save" in container.importKinds ->
-                sorted.firstOrNull {
-                    it.fileName.endsWith(".srm", ignoreCase = true) ||
-                        (it.emulator?.lowercase() == containerEmu && it.fileName.endsWith(".zip", ignoreCase = true))
-                } ?: sorted.firstOrNull()
-            containerEmu != null ->
-                sorted.firstOrNull {
-                    it.emulator?.lowercase() == containerEmu && it.fileName.endsWith(".zip", ignoreCase = true)
-                } ?: sorted.firstOrNull()
-            else -> sorted.firstOrNull()
-        }
-        return null to picked?.saveId
     }
 
     private suspend fun pollUntilReady(

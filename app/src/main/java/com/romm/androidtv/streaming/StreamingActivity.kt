@@ -89,6 +89,7 @@ import com.romm.androidtv.network.ServerAddressResult
 import com.romm.androidtv.platform.currentDeviceProfile
 import com.romm.androidtv.romm.ClientTokenStore
 import com.romm.androidtv.romm.RommStreamingApi
+import com.romm.androidtv.romm.StreamResumeChoice
 import com.romm.androidtv.romm.StreamingClaimResult
 import com.romm.androidtv.romm.StreamingContainerConfig
 import com.romm.androidtv.romm.StreamingControlResult
@@ -253,7 +254,11 @@ class StreamingActivity : ComponentActivity() {
     private var containerLabel: String = ""
     private var maxSlots: Int = 0
     private var supportsLiveStates: Boolean = false
+    private var supportsSavePicker: Boolean = false
+    private var emulatorName: String? = null
+    private var importKinds: List<String> = emptyList()
     private var multiplayer: Boolean = false
+    private var startFresh: Boolean = false
     private var stateId: Long? = null
     private var saveId: Long? = null
 
@@ -300,7 +305,11 @@ class StreamingActivity : ComponentActivity() {
         containerLabel = intent.getStringExtra(EXTRA_CONTAINER_LABEL).orEmpty()
         maxSlots = intent.getIntExtra(EXTRA_MAX_SLOTS, 0)
         supportsLiveStates = intent.getBooleanExtra(EXTRA_SUPPORTS_LIVE_STATES, false)
+        supportsSavePicker = intent.getBooleanExtra(EXTRA_SUPPORTS_SAVE_PICKER, false)
+        emulatorName = intent.getStringExtra(EXTRA_EMULATOR_NAME)
+        importKinds = intent.getStringArrayListExtra(EXTRA_IMPORT_KINDS).orEmpty()
         multiplayer = intent.getBooleanExtra(EXTRA_MULTIPLAYER, false)
+        startFresh = intent.getBooleanExtra(EXTRA_START_FRESH, false)
         stateId = intent.getLongExtra(EXTRA_STATE_ID, -1L).takeIf { it > 0L }
         saveId = intent.getLongExtra(EXTRA_SAVE_ID, -1L).takeIf { it > 0L }
 
@@ -503,13 +512,36 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = UiState.Claiming("Claiming $label container for $romTitle…")
 
         lifecycleScope.launch {
+            val resumeChoice = when {
+                startFresh -> StreamResumeChoice.Fresh
+                stateId != null -> StreamResumeChoice.State(stateId!!, "")
+                saveId != null -> StreamResumeChoice.Save(saveId!!, "")
+                else -> StreamResumeChoice.Latest
+            }
+            val (resolvedStateId, resolvedSaveId) = withContext(Dispatchers.IO) {
+                RommStreamingApi.resolveClaimTargets(
+                    client = apiClient,
+                    origin = origin,
+                    romId = romId,
+                    container = StreamingContainerConfig(
+                        platform = platformSlug,
+                        host = "",
+                        label = containerLabel,
+                        emulator = emulatorName,
+                        supportsSavePicker = supportsSavePicker,
+                        supportsLiveStates = supportsLiveStates,
+                        importKinds = importKinds,
+                    ),
+                    choice = resumeChoice,
+                )
+            }
             val claimResult = withContext(Dispatchers.IO) {
                 RommStreamingApi.claimSession(
                     client = apiClient,
                     origin = origin,
                     romId = romId,
-                    stateId = stateId,
-                    saveId = saveId,
+                    stateId = resolvedStateId,
+                    saveId = resolvedSaveId,
                     cardImport = cardImport,
                     multiplayer = multiplayer,
                 )
@@ -847,7 +879,11 @@ class StreamingActivity : ComponentActivity() {
         const val EXTRA_CONTAINER_LABEL = "com.romm.androidtv.streaming.EXTRA_CONTAINER_LABEL"
         const val EXTRA_MAX_SLOTS = "com.romm.androidtv.streaming.EXTRA_MAX_SLOTS"
         const val EXTRA_SUPPORTS_LIVE_STATES = "com.romm.androidtv.streaming.EXTRA_SUPPORTS_LIVE_STATES"
+        const val EXTRA_SUPPORTS_SAVE_PICKER = "com.romm.androidtv.streaming.EXTRA_SUPPORTS_SAVE_PICKER"
+        const val EXTRA_EMULATOR_NAME = "com.romm.androidtv.streaming.EXTRA_EMULATOR_NAME"
+        const val EXTRA_IMPORT_KINDS = "com.romm.androidtv.streaming.EXTRA_IMPORT_KINDS"
         const val EXTRA_MULTIPLAYER = "com.romm.androidtv.streaming.EXTRA_MULTIPLAYER"
+        const val EXTRA_START_FRESH = "com.romm.androidtv.streaming.EXTRA_START_FRESH"
         const val EXTRA_STATE_ID = "com.romm.androidtv.streaming.EXTRA_STATE_ID"
         const val EXTRA_SAVE_ID = "com.romm.androidtv.streaming.EXTRA_SAVE_ID"
 
@@ -859,6 +895,7 @@ class StreamingActivity : ComponentActivity() {
             container: StreamingContainerConfig,
             stateId: Long? = null,
             saveId: Long? = null,
+            startFresh: Boolean = false,
             multiplayer: Boolean = false,
         ): Intent = Intent(context, StreamingActivity::class.java).apply {
             putExtra(EXTRA_ORIGIN, origin)
@@ -868,7 +905,13 @@ class StreamingActivity : ComponentActivity() {
             putExtra(EXTRA_CONTAINER_LABEL, container.label)
             putExtra(EXTRA_MAX_SLOTS, container.capabilities.maxSlots)
             putExtra(EXTRA_SUPPORTS_LIVE_STATES, container.supportsLiveStates)
+            putExtra(EXTRA_SUPPORTS_SAVE_PICKER, container.supportsSavePicker)
+            container.emulator?.let { putExtra(EXTRA_EMULATOR_NAME, it) }
+            if (container.importKinds.isNotEmpty()) {
+                putStringArrayListExtra(EXTRA_IMPORT_KINDS, ArrayList(container.importKinds))
+            }
             putExtra(EXTRA_MULTIPLAYER, multiplayer)
+            putExtra(EXTRA_START_FRESH, startFresh)
             stateId?.let { putExtra(EXTRA_STATE_ID, it) }
             saveId?.let { putExtra(EXTRA_SAVE_ID, it) }
         }

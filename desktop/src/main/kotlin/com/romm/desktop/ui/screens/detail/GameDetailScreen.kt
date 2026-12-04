@@ -74,6 +74,8 @@ import com.romm.androidtv.library.RomDetail
 import com.romm.androidtv.library.SiblingRomInfo
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.romm.SaveListResult
+import com.romm.androidtv.romm.StreamResumeChoice
+import com.romm.androidtv.romm.StreamStateListResult
 import com.romm.androidtv.romm.StreamingContainerConfig
 import com.romm.androidtv.storage.records.SaveSyncStatus
 import com.romm.desktop.DesktopAppCoordinator
@@ -319,6 +321,9 @@ private fun GameDetailContent(
     var loadedSaveFileName by remember(romId) {
         mutableStateOf(coordinator.chosenSaveForLaunch(romId)?.fileName)
     }
+    var chosenStreamChoice by remember(romId) {
+        mutableStateOf(coordinator.chosenStreamResumeForLaunch(romId))
+    }
     var serverSaveAvailability by remember(romId) {
         mutableStateOf(ServerSaveAvailability.Checking)
     }
@@ -335,23 +340,53 @@ private fun GameDetailContent(
 
     fun loadSavesForPicker() {
         savePickerState = SavePickerState.Loading
+        val detail = loadedDetail
+        val playEnabled = detail != null && coordinator.isPlatformPlayable(detail.platformSlug)
+        val container = detail?.let { coordinator.streamingConfigForUi()?.containerForPlatform(it.platformSlug) }
+        val canStream = container != null && coordinator.serverReachable && !isAuthExpired
         launchScope.launch {
-            // listSaves + RomM 5.4+ save summary do network I/O — keep off the compose thread.
-            val (result, summarySlots) = withContext(Dispatchers.Default) {
-                coordinator.listSavesForRom(romId) to coordinator.listSaveSlotsForRom(romId)
+            val (savesResult, summarySlots, statesResult) = withContext(Dispatchers.Default) {
+                Triple(
+                    coordinator.listSavesForRom(romId),
+                    coordinator.listSaveSlotsForRom(romId),
+                    if (canStream) coordinator.listStreamStatesForRom(romId) else StreamStateListResult.Success(emptyList()),
+                )
             }
-            savePickerState = when (result) {
-                is SaveListResult.Success -> SavePickerState.Loaded(
+            val streamStates = when (statesResult) {
+                is StreamStateListResult.Success -> buildStreamStateEntries(statesResult.states, chosenStreamChoice)
+                is StreamStateListResult.Failure -> emptyList()
+            }
+            savePickerState = when {
+                savesResult is SaveListResult.Success -> SavePickerState.Loaded(
                     SavePickerUiModel(
-                        romTitle = loadedDetail?.title ?: "Game #$romId",
+                        romTitle = detail?.title ?: "Game #$romId",
                         entries = buildSavePickerEntries(
-                            result.saves,
+                            savesResult.saves,
                             selectedSaveId = coordinator.chosenSaveForLaunch(romId)?.saveId,
                         ),
                         availableSlots = summarySlots,
+                        streamStates = streamStates,
+                        canStream = canStream,
+                        isStreamOnly = canStream && !playEnabled,
+                        streamSupportsSavePicker = container?.supportsSavePicker == true,
+                        currentStreamChoice = chosenStreamChoice,
                     ),
                 )
-                is SaveListResult.Failure -> SavePickerState.Error("Couldn't load saves (${result.error})")
+                canStream && !playEnabled && statesResult is StreamStateListResult.Success -> SavePickerState.Loaded(
+                    SavePickerUiModel(
+                        romTitle = detail?.title ?: "Game #$romId",
+                        entries = emptyList(),
+                        availableSlots = emptyList(),
+                        streamStates = streamStates,
+                        canStream = true,
+                        isStreamOnly = true,
+                        streamSupportsSavePicker = container?.supportsSavePicker == true,
+                        currentStreamChoice = chosenStreamChoice,
+                    ),
+                )
+                savesResult is SaveListResult.Failure ->
+                    SavePickerState.Error("Couldn't load saves (${savesResult.error})")
+                else -> SavePickerState.Error("Couldn't load saves or stream states.")
             }
         }
     }
@@ -390,6 +425,7 @@ private fun GameDetailContent(
                     isOffline = !coordinator.serverReachable,
                     isAvailableOffline = isDownloaded,
                     streamingContainer = streamContainer,
+                    streamResumeChoice = chosenStreamChoice,
                     onStreamClick = { container ->
                         pendingStreamLaunch = Triple(section.data.id, section.data.title, container)
                     },
@@ -526,7 +562,7 @@ private fun GameDetailContent(
             )
         }
 
-        // ── Save picker overlay ("Choose Save / Slot" — records the launch's save/slot) ──
+        // ── Save picker overlay ("Choose Save / Slot" — records the launch's save/slot/stream state) ──
         savePickerState?.let { state ->
             if (loadedDetail != null) {
                 SavePickerOverlay(
@@ -535,11 +571,23 @@ private fun GameDetailContent(
                         savePickerState = null
                         coordinator.chooseSaveForLaunch(romId, entry)
                         loadedSaveFileName = entry.fileName
+                        val container = coordinator.streamingConfigForUi()
+                            ?.containerForPlatform(loadedDetail.platformSlug)
+                        if (container?.supportsSavePicker == true) {
+                            val choice = StreamResumeChoice.Save(entry.saveId, entry.fileName)
+                            coordinator.chooseStreamResumeForLaunch(romId, choice)
+                            chosenStreamChoice = choice
+                        }
                     },
                     onSelectSlot = { slot ->
                         savePickerState = null
                         coordinator.chooseSlotForLaunch(romId, slot)
                         loadedSaveFileName = "Slot: $slot"
+                    },
+                    onSelectStreamChoice = { choice ->
+                        savePickerState = null
+                        coordinator.chooseStreamResumeForLaunch(romId, choice)
+                        chosenStreamChoice = choice
                     },
                     onRetry = { loadSavesForPicker() },
                     onDismiss = { savePickerState = null },
@@ -551,13 +599,16 @@ private fun GameDetailContent(
         pendingStreamLaunch?.let { (streamRomId, streamRomTitle, container) ->
             StreamLaunchModeOverlay(
                 romTitle = streamRomTitle,
+                resumeSummary = chosenStreamChoice.summaryLabel(),
                 onSelectSinglePlayer = {
                     pendingStreamLaunch = null
                     coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = false)
+                    chosenStreamChoice = coordinator.chosenStreamResumeForLaunch(streamRomId)
                 },
                 onSelectMultiplayer = {
                     pendingStreamLaunch = null
                     coordinator.startStream(streamRomId, streamRomTitle, container, multiplayer = true)
+                    chosenStreamChoice = coordinator.chosenStreamResumeForLaunch(streamRomId)
                 },
                 onDismiss = { pendingStreamLaunch = null },
             )
@@ -652,6 +703,7 @@ private fun GameDetailBody(
     isOffline: Boolean,
     isAvailableOffline: Boolean,
     streamingContainer: StreamingContainerConfig?,
+    streamResumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
     onStreamClick: (StreamingContainerConfig) -> Unit,
     onWatchVideoClick: () -> Unit,
     onPlayClick: () -> Unit,
@@ -753,7 +805,7 @@ private fun GameDetailBody(
                         )
 
                         // Proactive "not supported yet" state (Android parity): when the platform
-                        // has no local core, offer Stream if a remote container is available.
+                        // has no local core, offer Stream + Choose Save if a remote container is available.
                         !playEnabled -> if (canStream && streamingContainer != null) {
                             Column {
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -763,12 +815,20 @@ private fun GameDetailBody(
                                         upFocusRequester = playUpFocusRequester,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    ChooseSaveButton(
+                                        onClick = onChooseSaveClick,
+                                        enabled = true,
+                                        focusRequester = chooseSaveFocusRequester,
+                                        leftFocusRequester = playFocusRequester,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                     if (shouldShowChooseFileButton(rom)) {
                                         ChooseFileButton(
                                             onClick = onChooseFileClick,
                                             enabled = true,
                                             focusRequester = chooseFileFocusRequester,
-                                            leftFocusRequester = playFocusRequester,
+                                            leftFocusRequester = chooseSaveFocusRequester,
                                             upFocusRequester = playUpFocusRequester,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -787,6 +847,12 @@ private fun GameDetailBody(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary,
                                     modifier = Modifier.padding(top = 8.dp),
+                                )
+                                Text(
+                                    text = "Stream resume: ${compactLoadedSaveName(streamResumeChoice.summaryLabel())}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.romm300,
+                                    modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
                         } else {
@@ -893,6 +959,14 @@ private fun GameDetailBody(
                             onKeepServer = onSaveKeepServer,
                             onViewQuarantine = onViewQuarantine,
                         )
+                        if (canStream && streamResumeChoice !is StreamResumeChoice.Latest) {
+                            Text(
+                                text = "Stream resume: ${compactLoadedSaveName(streamResumeChoice.summaryLabel())}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.romm300,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
                     } else if (saveActionMessage != null) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
@@ -1246,12 +1320,15 @@ private fun ChooseSaveButton(
  * autosave checked as the default. Escape dismisses; picking a row records the choice for the
  * upcoming launch via [onSelect] (no auto-launch — Android parity: the user presses Play).
  */
+private const val STREAM_STATES_FILTER_KEY = "__stream_states__"
+
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun SavePickerOverlay(
     state: SavePickerState,
     onSelect: (SavePickerEntryUiModel) -> Unit,
     onSelectSlot: (String) -> Unit,
+    onSelectStreamChoice: (StreamResumeChoice) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1330,24 +1407,31 @@ private fun SavePickerOverlay(
                 }
 
                 is SavePickerState.Loaded -> {
-                    var selectedSlotFilter by remember(pickerState.model) { mutableStateOf<String?>(null) }
-                    val slotTabs = remember(pickerState.model) {
-                        val discovered = pickerState.model.entries.mapNotNull { it.slot?.takeIf(String::isNotBlank) }
-                        (listOf("autosave") + pickerState.model.availableSlots + discovered + listOf("slot-1", "slot-2", "slot-3"))
+                    val model = pickerState.model
+                    var selectedSlotFilter by remember(model) {
+                        mutableStateOf<String?>(if (model.isStreamOnly) STREAM_STATES_FILTER_KEY else null)
+                    }
+                    val slotTabs = remember(model) {
+                        val discovered = model.entries.mapNotNull { it.slot?.takeIf(String::isNotBlank) }
+                        (listOf("autosave") + model.availableSlots + discovered + listOf("slot-1", "slot-2", "slot-3"))
                             .distinct()
                     }
-                    val visibleEntries = remember(pickerState.model.entries, selectedSlotFilter) {
-                        if (selectedSlotFilter == null) pickerState.model.entries
-                        else pickerState.model.entries.filter { it.slot == selectedSlotFilter }
+                    val showingStreamStates = selectedSlotFilter == STREAM_STATES_FILTER_KEY
+                    val visibleEntries = remember(model.entries, selectedSlotFilter) {
+                        if (selectedSlotFilter == null || selectedSlotFilter == STREAM_STATES_FILTER_KEY) {
+                            model.entries
+                        } else {
+                            model.entries.filter { it.slot == selectedSlotFilter }
+                        }
                     }
 
                     Text(
-                        text = "Choose Save / Slot",
+                        text = if (model.isStreamOnly) "Choose Stream State / Save" else "Choose Save / Slot",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = pickerState.model.romTitle,
+                        text = model.romTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.romm300,
                         modifier = Modifier.padding(top = 4.dp),
@@ -1358,79 +1442,141 @@ private fun SavePickerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     ) {
-                        item(key = "slot-all") {
-                            val selected = selectedSlotFilter == null
-                            val chipAction = { selectedSlotFilter = null }
-                            val mod = Modifier.focusableItem("save-picker:slot-all", navigator, chipAction)
-                            if (selected) {
-                                TvButton(onClick = chipAction, modifier = mod) {
-                                    Text("All (${pickerState.model.entries.size})")
-                                }
-                            } else {
-                                TvOutlinedButton(onClick = chipAction, modifier = mod) {
-                                    Text("All (${pickerState.model.entries.size})")
+                        if (model.canStream) {
+                            item(key = "slot-stream-states") {
+                                val chipAction = { selectedSlotFilter = STREAM_STATES_FILTER_KEY }
+                                val mod = Modifier.focusableItem("save-picker:stream-states", navigator, chipAction)
+                                val label = "Stream States (${model.streamStates.size})"
+                                if (showingStreamStates) {
+                                    TvButton(onClick = chipAction, modifier = mod) { Text(label) }
+                                } else {
+                                    TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
                                 }
                             }
                         }
-                        items(slotTabs, key = { "slot-$it" }) { slotName ->
-                            val count = pickerState.model.entries.count { it.slot == slotName }
-                            val label = if (count > 0) "$slotName ($count)" else slotName
-                            val selected = selectedSlotFilter == slotName
-                            val chipAction = { selectedSlotFilter = slotName }
-                            val mod = Modifier.focusableItem("save-picker:slot-$slotName", navigator, chipAction)
-                            if (selected) {
-                                TvButton(onClick = chipAction, modifier = mod) { Text(label) }
-                            } else {
-                                TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
+                        if (!model.isStreamOnly || (model.streamSupportsSavePicker && model.entries.isNotEmpty())) {
+                            item(key = "slot-all") {
+                                val selected = selectedSlotFilter == null
+                                val chipAction = { selectedSlotFilter = null }
+                                val mod = Modifier.focusableItem("save-picker:slot-all", navigator, chipAction)
+                                val label = if (model.isStreamOnly) "Saves (${model.entries.size})" else "All (${model.entries.size})"
+                                if (selected) {
+                                    TvButton(onClick = chipAction, modifier = mod) { Text(label) }
+                                } else {
+                                    TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
+                                }
+                            }
+                        }
+                        if (!model.isStreamOnly) {
+                            items(slotTabs, key = { "slot-$it" }) { slotName ->
+                                val count = model.entries.count { it.slot == slotName }
+                                val label = if (count > 0) "$slotName ($count)" else slotName
+                                val selected = selectedSlotFilter == slotName
+                                val chipAction = { selectedSlotFilter = slotName }
+                                val mod = Modifier.focusableItem("save-picker:slot-$slotName", navigator, chipAction)
+                                if (selected) {
+                                    TvButton(onClick = chipAction, modifier = mod) { Text(label) }
+                                } else {
+                                    TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
+                                }
                             }
                         }
                     }
 
-                    val activeSlot = selectedSlotFilter
-                    if (activeSlot != null) {
-                        val slotAction = { onSelectSlot(activeSlot) }
-                        TvOutlinedButton(
-                            onClick = slotAction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 10.dp)
-                                .then(
-                                    if (visibleEntries.isEmpty()) Modifier.focusRequester(initialFocusRequester)
-                                    else Modifier,
-                                )
-                                .focusableItem("save-picker:start-slot-$activeSlot", navigator, slotAction),
+                    if (showingStreamStates) {
+                        val latestAction = { onSelectStreamChoice(StreamResumeChoice.Latest) }
+                        val freshAction = { onSelectStreamChoice(StreamResumeChoice.Fresh) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Start New Save in \"$activeSlot\"")
-                        }
-                    }
-
-                    if (visibleEntries.isEmpty()) {
-                        Text(
-                            text = if (activeSlot != null) {
-                                "No saves in slot \"$activeSlot\" yet. Use the button above to play in this slot."
+                            val latestMod = Modifier
+                                .weight(1f)
+                                .then(if (model.streamStates.isEmpty()) Modifier.focusRequester(initialFocusRequester) else Modifier)
+                                .focusableItem("save-picker:stream-latest", navigator, latestAction)
+                            if (model.currentStreamChoice is StreamResumeChoice.Latest) {
+                                TvButton(onClick = latestAction, modifier = latestMod) { Text("Resume Latest") }
                             } else {
-                                "No saves found for this game yet."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
+                                TvOutlinedButton(onClick = latestAction, modifier = latestMod) { Text("Resume Latest") }
+                            }
+                            val freshMod = Modifier
+                                .weight(1f)
+                                .focusableItem("save-picker:stream-fresh", navigator, freshAction)
+                            if (model.currentStreamChoice is StreamResumeChoice.Fresh) {
+                                TvButton(onClick = freshAction, modifier = freshMod) { Text("Start Fresh") }
+                            } else {
+                                TvOutlinedButton(onClick = freshAction, modifier = freshMod) { Text("Start Fresh") }
+                            }
+                        }
+                        if (model.streamStates.isEmpty()) {
+                            Text(
+                                text = "No streaming save states found on the server yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                itemsIndexed(model.streamStates, key = { _, st -> "state-${st.stateId}" }) { index, st ->
+                                    StreamStatePickerRow(
+                                        entry = st,
+                                        onClick = { onSelectStreamChoice(StreamResumeChoice.State(st.stateId, st.fileName)) },
+                                        modifier = Modifier.then(
+                                            if (index == 0) Modifier.focusRequester(initialFocusRequester) else Modifier,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            itemsIndexed(visibleEntries, key = { _, entry -> entry.saveId }) { index, entry ->
-                                SavePickerRow(
-                                    entry = entry,
-                                    onClick = { onSelect(entry) },
-                                    modifier = Modifier.then(
-                                        if (index == 0) {
-                                            Modifier.focusRequester(initialFocusRequester)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                                )
+                        val activeSlot = selectedSlotFilter
+                        if (activeSlot != null) {
+                            val slotAction = { onSelectSlot(activeSlot) }
+                            TvOutlinedButton(
+                                onClick = slotAction,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                                    .then(
+                                        if (visibleEntries.isEmpty()) Modifier.focusRequester(initialFocusRequester)
+                                        else Modifier,
+                                    )
+                                    .focusableItem("save-picker:start-slot-$activeSlot", navigator, slotAction),
+                            ) {
+                                Text("Start New Save in \"$activeSlot\"")
+                            }
+                        }
+
+                        if (visibleEntries.isEmpty()) {
+                            Text(
+                                text = if (activeSlot != null) {
+                                    "No saves in slot \"$activeSlot\" yet. Use the button above to play in this slot."
+                                } else {
+                                    "No saves found for this game yet."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                itemsIndexed(visibleEntries, key = { _, entry -> entry.saveId }) { index, entry ->
+                                    SavePickerRow(
+                                        entry = entry,
+                                        onClick = { onSelect(entry) },
+                                        modifier = Modifier.then(
+                                            if (index == 0) {
+                                                Modifier.focusRequester(initialFocusRequester)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1511,9 +1657,76 @@ private fun SavePickerRow(
 }
 
 @Composable
+private fun StreamStatePickerRow(
+    entry: StreamStateEntryUiModel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) colors.romm600.copy(alpha = 0.3f) else Color.Transparent)
+            .focusableItem("save-picker:state-${entry.stateId}", navigator, onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.width(28.dp)) {
+            if (entry.isDefaultSelection) {
+                Text(text = "✓", color = colors.romm300, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val favoritePrefix = if (entry.isFavorite) "★ " else ""
+                Text(
+                    text = "$favoritePrefix${entry.fileName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isFocused) colors.romm300 else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    text = "state",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.romm300,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.romm600.copy(alpha = 0.25f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            val meta = buildList {
+                entry.emulator?.let(::add)
+                entry.sizeText?.let(::add)
+                entry.updatedAtText?.let(::add)
+                if (entry.labels.isNotEmpty()) add(entry.labels.joinToString(", "))
+            }
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta.joinToString("  •  "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalComposeUiApi::class)
 private fun StreamLaunchModeOverlay(
     romTitle: String,
+    resumeSummary: String,
     onSelectSinglePlayer: () -> Unit,
     onSelectMultiplayer: () -> Unit,
     onDismiss: () -> Unit,
@@ -1575,6 +1788,12 @@ private fun StreamLaunchModeOverlay(
                 text = "Start $romTitle in multiplayer mode so other players on your RomM server can join?",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Resume: ${compactLoadedSaveName(resumeSummary)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.romm300,
             )
             Spacer(modifier = Modifier.height(18.dp))
             TvButton(

@@ -152,8 +152,7 @@ fun DesktopStreamOverlay(
                         container = current.container,
                         multiplayer = current.multiplayer,
                         cardImport = "adopt",
-                        explicitSaveId = current.explicitSaveId,
-                        explicitStateId = current.explicitStateId,
+                        resumeChoice = current.resumeChoice,
                     )
                 }
                 val discardAction = {
@@ -163,8 +162,7 @@ fun DesktopStreamOverlay(
                         container = current.container,
                         multiplayer = current.multiplayer,
                         cardImport = "discard",
-                        explicitSaveId = current.explicitSaveId,
-                        explicitStateId = current.explicitStateId,
+                        resumeChoice = current.resumeChoice,
                     )
                 }
                 Column(
@@ -224,8 +222,7 @@ fun DesktopStreamOverlay(
                         romTitle = current.romTitle,
                         container = current.container,
                         multiplayer = current.multiplayer,
-                        explicitSaveId = current.explicitSaveId,
-                        explicitStateId = current.explicitStateId,
+                        resumeChoice = current.resumeChoice,
                     )
                 }
                 Column(

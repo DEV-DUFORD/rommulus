@@ -45,6 +45,8 @@ import com.romm.androidtv.romm.SaveConfirmResult
 import com.romm.androidtv.romm.SaveDownloadResult
 import com.romm.androidtv.romm.SaveListResult
 import com.romm.androidtv.romm.SaveSummaryResult
+import com.romm.androidtv.romm.StreamResumeChoice
+import com.romm.androidtv.romm.StreamStateListResult
 import com.romm.androidtv.romm.StreamingConfig
 import com.romm.androidtv.romm.StreamingConfigResult
 import com.romm.androidtv.romm.StreamingContainerConfig
@@ -557,13 +559,21 @@ class DesktopAppCoordinator(
         container: StreamingContainerConfig,
         multiplayer: Boolean = false,
     ) {
-        val chosenSave = chosenSaves.remove(romId)
+        val explicitStreamChoice = chosenStreamChoices.remove(romId)
+        val chosenSave = if (explicitStreamChoice == null && container.supportsSavePicker) {
+            chosenSaves.remove(romId)
+        } else {
+            null
+        }
+        val effectiveChoice = explicitStreamChoice
+            ?: chosenSave?.let { StreamResumeChoice.Save(it.saveId, it.fileName) }
+            ?: StreamResumeChoice.Latest
         streamSessionManager.startStream(
             romId = romId,
             romTitle = romTitle,
             container = container,
             multiplayer = multiplayer,
-            explicitSaveId = chosenSave?.saveId,
+            resumeChoice = effectiveChoice,
         )
     }
 
@@ -1771,6 +1781,7 @@ class DesktopAppCoordinator(
         detailPresenters.clear()
         chosenSaves.clear()
         chosenSlots.clear()
+        chosenStreamChoices.clear()
         libraryScrollPositions.clear()
         selectedRomId = null
         streamingConfig = null
@@ -1790,6 +1801,7 @@ class DesktopAppCoordinator(
             detailPresenters.clear()
             chosenSaves.clear()
             chosenSlots.clear()
+            chosenStreamChoices.clear()
         }
         currentScreen = when (currentScreen) {
             Screen.HOME -> Screen.HOME
@@ -2238,6 +2250,9 @@ class DesktopAppCoordinator(
     private val chosenSlots: MutableMap<Long, String> =
         Collections.synchronizedMap(mutableMapOf())
 
+    private val chosenStreamChoices: MutableMap<Long, StreamResumeChoice> =
+        Collections.synchronizedMap(mutableMapOf())
+
     /** Records the user's save-picker choice for [romId]'s upcoming launch (one-shot). */
     fun chooseSaveForLaunch(romId: Long, entry: SavePickerEntryUiModel) {
         chosenSlots.remove(romId)
@@ -2248,6 +2263,29 @@ class DesktopAppCoordinator(
     fun chooseSlotForLaunch(romId: Long, slot: String) {
         chosenSaves.remove(romId)
         chosenSlots[romId] = slot
+    }
+
+    /** Records the user's chosen resume target for [romId]'s upcoming remote stream launch. */
+    fun chooseStreamResumeForLaunch(romId: Long, choice: StreamResumeChoice) {
+        if (choice is StreamResumeChoice.Latest) {
+            chosenStreamChoices.remove(romId)
+        } else {
+            chosenStreamChoices[romId] = choice
+        }
+    }
+
+    /** The pending stream resume choice for [romId] (defaults to [StreamResumeChoice.Latest]). */
+    fun chosenStreamResumeForLaunch(romId: Long): StreamResumeChoice =
+        chosenStreamChoices[romId] ?: StreamResumeChoice.Latest
+
+    /** Fetches pickable RomM streaming save states for [romId]. */
+    fun listStreamStatesForRom(romId: Long): StreamStateListResult {
+        val origin = settingsAdapter.currentProfile().origin
+        if (origin.isBlank()) return StreamStateListResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val record = sessionStorage.coherentRecord(origin)
+            ?: return StreamStateListResult.Failure(RommApiError.AUTH_EXPIRED)
+        if (record.kioskMode) return StreamStateListResult.Success(emptyList())
+        return RommStreamingApi.listPickableStates(network.okHttpClient, origin, romId)
     }
 
     /** The pending save-picker choice for [romId], or null when none is recorded. */
