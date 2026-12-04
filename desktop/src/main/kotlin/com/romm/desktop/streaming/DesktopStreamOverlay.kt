@@ -55,6 +55,8 @@ import com.romm.desktop.ui.navigation.focusableItem
 @OptIn(ExperimentalComposeUiApi::class)
 fun DesktopStreamOverlay(
     manager: DesktopStreamSessionManager,
+    streamWindowAlive: Boolean = false,
+    onResumeStream: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val state by manager.uiState.collectAsState()
@@ -76,7 +78,9 @@ fun DesktopStreamOverlay(
         when {
             showDisconnectConfirm -> showDisconnectConfirm = false
             showSaveStates -> showSaveStates = false
-            manager.uiState.value is DesktopStreamSessionManager.UiState.Active -> Unit
+            manager.uiState.value is DesktopStreamSessionManager.UiState.Active -> {
+                if (manager.streamWindowAlive.value) onResumeStream()
+            }
             else -> manager.dismiss()
         }
     }
@@ -366,16 +370,29 @@ fun DesktopStreamOverlay(
                             Text("Back")
                         }
                     } else {
-                        TvButton(
-                            onClick = manager::reopenStreamWindow,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(primaryFocus)
-                                .focusableItem("stream:reopen", navigator, manager::reopenStreamWindow),
-                        ) {
-                            Text("Re-open Stream Window")
+                        if (streamWindowAlive) {
+                            TvButton(
+                                onClick = onResumeStream,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(primaryFocus)
+                                    .focusableItem("stream:resume", navigator, onResumeStream),
+                            ) {
+                                Text("Resume Stream")
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        } else {
+                            TvButton(
+                                onClick = manager::reopenStreamWindow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(primaryFocus)
+                                    .focusableItem("stream:reopen", navigator, manager::reopenStreamWindow),
+                            ) {
+                                Text("Re-open Stream Window")
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
 
                         if (hasManualStateSlots) {
                             val openStatesAction = { showSaveStates = true }
@@ -410,6 +427,14 @@ fun DesktopStreamOverlay(
                         ) {
                             Text("Disconnect (No Save)")
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Press L3 + R3 during streaming to open or hide this menu",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 

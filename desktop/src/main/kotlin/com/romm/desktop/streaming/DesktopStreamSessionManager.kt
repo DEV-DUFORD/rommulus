@@ -79,6 +79,13 @@ class DesktopStreamSessionManager(
     private val _uiState = MutableStateFlow<UiState>(UiState.Idle)
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
+    private val _streamWindowAlive = MutableStateFlow(false)
+    val streamWindowAlive: StateFlow<Boolean> = _streamWindowAlive.asStateFlow()
+
+    /** Increments whenever a long-lived stream browser window exits on its own. */
+    private val _streamWindowClosedSeq = MutableStateFlow(0)
+    val streamWindowClosedSeq: StateFlow<Int> = _streamWindowClosedSeq.asStateFlow()
+
     private val sessionReleased = AtomicBoolean(true)
     @Volatile
     private var activeClaim: StreamingSessionClaim? = null
@@ -234,7 +241,7 @@ class DesktopStreamSessionManager(
                     if (resolvedUrl != null) {
                         lastWindowLaunchMs = System.currentTimeMillis()
                         val launchRes = withContext(Dispatchers.IO) { launchWindow(resolvedUrl) }
-                        browserProcess = launchRes.getOrNull()
+                        trackBrowserProcess(launchRes.getOrNull())
                         val notice = launchRes.exceptionOrNull()?.let {
                             "Could not launch browser automatically (${it.message}). Use Re-open Stream Window."
                         }
@@ -339,7 +346,7 @@ class DesktopStreamSessionManager(
         lastWindowLaunchMs = now
         scope.launch {
             val res = withContext(Dispatchers.IO) { launchWindow(current.roomUrl) }
-            res.getOrNull()?.let { browserProcess = it }
+            res.getOrNull()?.let(::trackBrowserProcess)
             val latest = _uiState.value as? UiState.Active ?: return@launch
             _uiState.value = latest.copy(
                 statusNotice = res.exceptionOrNull()?.let { "Failed to open browser: ${it.message}" }
@@ -479,9 +486,35 @@ class DesktopStreamSessionManager(
         _uiState.value = UiState.Idle
     }
 
+    private fun trackBrowserProcess(proc: Process?) {
+        browserProcess = proc
+        if (proc == null) {
+            _streamWindowAlive.value = false
+            return
+        }
+        val startedAtMs = System.currentTimeMillis()
+        _streamWindowAlive.value = proc.isAlive
+        runCatching {
+            proc.onExit().thenRun {
+                if (browserProcess === proc) {
+                    browserProcess = null
+                    _streamWindowAlive.value = false
+                    // Only treat exit as "user closed the stream window" when the process ran
+                    // long enough not to be a Chromium IPC handoff to an existing browser instance.
+                    if (System.currentTimeMillis() - startedAtMs >= 3_000L &&
+                        _uiState.value is UiState.Active
+                    ) {
+                        _streamWindowClosedSeq.value = _streamWindowClosedSeq.value + 1
+                    }
+                }
+            }
+        }
+    }
+
     private fun destroyBrowserProcess() {
         val proc = browserProcess ?: return
         browserProcess = null
+        _streamWindowAlive.value = false
         runCatching {
             if (proc.isAlive) proc.destroy()
         }

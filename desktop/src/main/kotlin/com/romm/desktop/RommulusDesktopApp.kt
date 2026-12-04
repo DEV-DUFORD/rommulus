@@ -92,6 +92,9 @@ fun RommulusDesktopApp(
     coordinator: DesktopAppCoordinator,
     onCloseRequest: () -> Unit,
     onRequestForeground: () -> Unit = {},
+    onBringOverlayToFront: () -> Unit = onRequestForeground,
+    onSendOverlayToBack: () -> Unit = {},
+    onClearAlwaysOnTop: () -> Unit = {},
     isWindowFocused: () -> Boolean = { true },
 ) {
     // Exit-on-request: when the coordinator flags a root exit, close the window.
@@ -136,6 +139,48 @@ fun RommulusDesktopApp(
     // ── Shared focus navigator: the single navigation authority for controller input ──
     val focusNavigator = remember { FocusNavigator() }
     val activePlayerSessionId by coordinator.activePlayerSessionId.collectAsState()
+    val streamUiState by coordinator.streamSessionManager.uiState.collectAsState()
+    val streamWindowAlive by coordinator.streamSessionManager.streamWindowAlive.collectAsState()
+    val streamWindowClosedSeq by coordinator.streamSessionManager.streamWindowClosedSeq.collectAsState()
+    var streamPauseMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(streamUiState) {
+        if (streamUiState !is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active) {
+            if (streamPauseMenuOpen) {
+                streamPauseMenuOpen = false
+                onClearAlwaysOnTop()
+                onRequestForeground()
+            } else {
+                onClearAlwaysOnTop()
+            }
+        }
+    }
+    LaunchedEffect(streamWindowClosedSeq) {
+        if (streamWindowClosedSeq > 0 &&
+            streamUiState is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
+        ) {
+            streamPauseMenuOpen = true
+            onClearAlwaysOnTop()
+            onRequestForeground()
+        }
+    }
+    LaunchedEffect(router, activePlayerSessionId) {
+        router.pauseShortcutTriggered.collect {
+            if (activePlayerSessionId != null) return@collect
+            if (coordinator.streamSessionManager.uiState.value !is
+                com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
+            ) {
+                return@collect
+            }
+            if (streamPauseMenuOpen && coordinator.streamSessionManager.streamWindowAlive.value) {
+                streamPauseMenuOpen = false
+                onSendOverlayToBack()
+            } else {
+                streamPauseMenuOpen = true
+                onBringOverlayToFront()
+            }
+        }
+    }
 
     // Shell-owned theme: reading the settings adapter's observable state here makes the shell
     // re-compose (and re-theme the whole app) when the user picks a new theme in Settings.
@@ -194,7 +239,12 @@ fun RommulusDesktopApp(
             }
             LaunchedEffect(router, focusManager, focusNavigator, activePlayerSessionId) {
                 router.focusActions.collect { action ->
-                    if (activePlayerSessionId != null || !isWindowFocused()) return@collect
+                    if (activePlayerSessionId != null) return@collect
+                    val streamActive = coordinator.streamSessionManager.uiState.value is
+                        com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
+                    // While a remote stream is active, ignore game-controller actions unless
+                    // the user explicitly opened the stream pause menu (L3+R3) or focused RomMulus.
+                    if (!isWindowFocused() && !(streamActive && streamPauseMenuOpen)) return@collect
                     when (action) {
                         is FocusAction.Move -> {
                             val moved = try {
@@ -323,7 +373,14 @@ fun RommulusDesktopApp(
                     }
                     }
                     }
-                    DesktopStreamOverlay(manager = coordinator.streamSessionManager)
+                    DesktopStreamOverlay(
+                        manager = coordinator.streamSessionManager,
+                        streamWindowAlive = streamWindowAlive,
+                        onResumeStream = {
+                            streamPauseMenuOpen = false
+                            onSendOverlayToBack()
+                        },
+                    )
                 }
             }
         }

@@ -132,6 +132,10 @@ class DesktopControllerRouter(
     private val _focusActions = MutableSharedFlow<FocusAction>(extraBufferCapacity = 8)
     val focusActions: SharedFlow<FocusAction> = _focusActions.asSharedFlow()
 
+    /** Emitted on the rising edge of the pause-menu shortcut (L3 + R3) on any controller. */
+    private val _pauseShortcutTriggered = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val pauseShortcutTriggered: SharedFlow<Unit> = _pauseShortcutTriggered.asSharedFlow()
+
     private val _connectedControllers = MutableStateFlow<List<ConnectedController>>(emptyList())
     val connectedControllers: StateFlow<List<ConnectedController>> =
         _connectedControllers.asStateFlow()
@@ -267,6 +271,7 @@ class DesktopControllerRouter(
         val present = source.enumerate()
         val presentIds = present.mapTo(HashSet()) { it.id }
         val focusActionsThisTick = LinkedHashSet<FocusAction>()
+        var pauseTriggeredThisTick = false
         presentControllers.clear()
         present.forEach { presentControllers[it.id] = it }
         excludedFromAutomaticAssignment.retainAll(presentIds)
@@ -327,10 +332,16 @@ class DesktopControllerRouter(
             val focusState = focusInputStates[controller.id]
                 ?.takeIf { it.controller === controller }
                 ?: FocusInputState(controller).also { focusInputStates[controller.id] = it }
+            if (checkPauseShortcut(focusState, state.buttons, snapshot)) {
+                pauseTriggeredThisTick = true
+            }
             if (focusActionsEnabled) {
                 collectFocusActions(focusState, snapshot, focusActionsThisTick)
             }
             focusState.previousSnapshot = snapshot
+        }
+        if (pauseTriggeredThisTick) {
+            _pauseShortcutTriggered.tryEmit(Unit)
         }
         focusActionsThisTick.forEach(_focusActions::tryEmit)
         updateConnectedControllers()
@@ -363,6 +374,24 @@ class DesktopControllerRouter(
                 slotIndex = tracked[controller.id]?.slotIndex,
             )
         }
+    }
+
+    private fun checkPauseShortcut(
+        focusState: FocusInputState,
+        rawButtons: Set<NeutralKey>,
+        snapshot: GamepadSnapshot,
+    ): Boolean {
+        val rawCombo = NeutralKey.BUTTON_THUMBL in rawButtons && NeutralKey.BUTTON_THUMBR in rawButtons
+        val snapshotCombo = snapshot.buttons[LogicalControl.BUTTON_L3.index] > 0f &&
+            snapshot.buttons[LogicalControl.BUTTON_R3.index] > 0f
+        val pressed = rawCombo || snapshotCombo
+        val wasPressed = focusState.wasPauseComboPressed
+        focusState.wasPauseComboPressed = pressed
+        if (!pressed || wasPressed) return false
+        val now = clockMillis()
+        if (now - focusState.lastPauseTriggerMillis < PAUSE_SHORTCUT_COOLDOWN_MILLIS) return false
+        focusState.lastPauseTriggerMillis = now
+        return true
     }
 
     // ---- Focus action emission ----
@@ -449,6 +478,8 @@ class DesktopControllerRouter(
     private class FocusInputState(
         val controller: JInputController,
         var previousSnapshot: GamepadSnapshot = GamepadSnapshot.EMPTY,
+        var wasPauseComboPressed: Boolean = false,
+        var lastPauseTriggerMillis: Long = -PAUSE_SHORTCUT_COOLDOWN_MILLIS,
     ) {
         val nextDirectionRepeatAt = mutableMapOf<FocusAction.Direction, Long>()
     }
@@ -459,6 +490,7 @@ class DesktopControllerRouter(
 
         const val DIRECTION_REPEAT_DELAY_MILLIS = 350L
         const val DIRECTION_REPEAT_INTERVAL_MILLIS = 90L
+        const val PAUSE_SHORTCUT_COOLDOWN_MILLIS = 400L
 
         /** Minimum interval between poll-failure log lines (throttles a persistent failure). */
         private const val FAILURE_LOG_INTERVAL_MILLIS = 5_000L

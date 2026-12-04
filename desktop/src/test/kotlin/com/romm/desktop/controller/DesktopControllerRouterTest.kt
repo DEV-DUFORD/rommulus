@@ -342,6 +342,50 @@ class DesktopControllerRouterTest {
     }
 
     @Test
+    fun `L3 plus R3 emits pauseShortcutTriggered on rising edge with cooldown`() = runBlocking {
+        val source = FakeJInputSource()
+        var now = 1_000L
+        val router = DesktopControllerRouter(source, this, clockMillis = { now })
+        var triggers = 0
+        val collector = launch { router.pauseShortcutTriggered.collect { triggers++ } }
+        yield()
+
+        val pad = source.addController()
+        // Holding only L3 does not trigger.
+        pad.buttons = setOf(NeutralKey.BUTTON_THUMBL)
+        router.tick()
+        yield()
+        assertThat(triggers).isEqualTo(0)
+
+        // Pressing L3 + R3 triggers once, even while held across ticks.
+        pad.buttons = setOf(NeutralKey.BUTTON_THUMBL, NeutralKey.BUTTON_THUMBR)
+        router.tick()
+        router.tick()
+        yield()
+        assertThat(triggers).isEqualTo(1)
+
+        // Releasing and pressing again within cooldown is suppressed.
+        pad.buttons = emptySet()
+        router.tick()
+        now += DesktopControllerRouter.PAUSE_SHORTCUT_COOLDOWN_MILLIS - 1
+        pad.buttons = setOf(NeutralKey.BUTTON_THUMBL, NeutralKey.BUTTON_THUMBR)
+        router.tick()
+        yield()
+        assertThat(triggers).isEqualTo(1)
+
+        // Releasing and pressing after cooldown triggers again.
+        pad.buttons = emptySet()
+        router.tick()
+        now += DesktopControllerRouter.PAUSE_SHORTCUT_COOLDOWN_MILLIS
+        pad.buttons = setOf(NeutralKey.BUTTON_THUMBL, NeutralKey.BUTTON_THUMBR)
+        router.tick()
+        yield()
+        assertThat(triggers).isEqualTo(2)
+
+        collector.cancel()
+    }
+
+    @Test
     fun `held direction repeats after a delay at a steady interval`() = runBlocking {
         val source = FakeJInputSource()
         var now = 1_000L
