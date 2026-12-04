@@ -1,6 +1,8 @@
 package com.romm.desktop.sync
 
+import com.romm.androidtv.emulation.model.SavePathPolicy
 import com.romm.androidtv.emulation.model.isCompatibleSaveSize
+import com.romm.androidtv.emulation.model.md5Hex
 import com.romm.androidtv.emulation.model.normalizeExpectedSaveSize
 import com.romm.androidtv.emulation.model.sha256Hex
 import com.romm.androidtv.romm.ClientSaveState
@@ -211,8 +213,9 @@ class SaveSyncDrainExecutor(
             deviceId = deviceIdentity.rommDeviceId,
             sessionId = op.sessionId,
             overwrite = true,
-            fileName = uploadFileName,
+            fileName = SavePathPolicy.toSaveFileName(uploadFileName),
             bytes = sramBytes,
+            contentHash = md5Hex(sramBytes),
             // Keeps this device's own "autosave" slot at a short recent history (5 files) rather
             // than growing unbounded. May be disabled by the user via Settings → Advanced.
             autocleanup = shouldAutoclean(),
@@ -319,14 +322,16 @@ class SaveSyncDrainExecutor(
         // --- Read local bytes for ClientSaveState ---
         val localBytes = content.readLocal(op.serverKey, op.userKey, op.romId, op.romHash, op.slot)
 
+        val normalizedFileName = SavePathPolicy.toSaveFileName(negotiateFileName)
         val clientSaves = if (localBytes != null) {
             listOf(
                 ClientSaveState(
                     romId = op.romId,
-                    fileName = negotiateFileName,
+                    fileName = normalizedFileName,
                     slot = op.slot,
                     emulator = negotiateCoreId,
-                    contentHash = replica.localHash,
+                    // RomM computes content_hash as 32-char MD5 (not SHA-256).
+                    contentHash = md5Hex(localBytes),
                     updatedAt = Instant.ofEpochMilli(replicaGeneration),
                     fileSizeBytes = localBytes.size.toLong(),
                 )
@@ -339,6 +344,16 @@ class SaveSyncDrainExecutor(
         val negotiation = when (val result = sync.negotiateSync(origin, com.romm.androidtv.romm.SyncNegotiateRequest(deviceIdentity.rommDeviceId, clientSaves))) {
             is com.romm.androidtv.romm.SyncNegotiateResult.Success -> result.negotiation
             is com.romm.androidtv.romm.SyncNegotiateResult.Failure -> {
+                if (result.httpCode == 404 || result.httpCode == 405) {
+                    // RomM < 4.9 fallback: upload directly when /api/sync/negotiate is absent.
+                    val (completed, _) = executeUploadAction(op, replica, deviceIdentity, origin, normalizedFileName, now, currentAttempt)
+                    val finalStatus = op.id?.let { id -> pendingOperations.findById(id) }?.status
+                    return if (completed > 0 || (finalStatus != null && PendingOperationTransitions.isTerminal(finalStatus))) {
+                        OperationOutcome.PERMANENT
+                    } else {
+                        OperationOutcome.RETRYABLE
+                    }
+                }
                 return when (result.error) {
                     RommApiError.AUTH_EXPIRED -> failAndReturn(op.id, PendingOperationStatus.AUTH_REQUIRED,
                         "auth expired during negotiate", result.httpCode, now, currentAttempt)
@@ -403,8 +418,9 @@ class SaveSyncDrainExecutor(
             deviceId = deviceIdentity.rommDeviceId,
             sessionId = null, // fresh negotiated session — bookkeeping via the negotiation's sessionId
             overwrite = true,
-            fileName = fileName,
+            fileName = SavePathPolicy.toSaveFileName(fileName),
             bytes = sramBytes,
+            contentHash = md5Hex(sramBytes),
             autocleanup = shouldAutoclean(),
             autocleanupLimit = 5,
         )

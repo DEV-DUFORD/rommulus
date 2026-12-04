@@ -121,8 +121,10 @@ fun SettingsScreen(
     val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val loginFocus = remember { FocusRequester() }
+    val qrLoginFocus = remember { FocusRequester() }
     val logoutFocus = remember { FocusRequester() }
     val hideUnsupportedFocus = remember { FocusRequester() }
+    val showStreamableFocus = remember { FocusRequester() }
     val romCachePathFocus = remember { FocusRequester() }
     val saveRomCachePathFocus = remember { FocusRequester() }
     val themeFocus = remember { FocusRequester() }
@@ -339,23 +341,41 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            TvButton(
-                onClick = presenter::onLogin,
-                enabled = uiState.loginState !is SettingsLoginState.Loading,
-                modifier = Modifier
-                    .focusRequester(loginFocus)
-                    .focusProperties {
-                        up = passwordFocus
-                        down = if (loggedIn) logoutFocus else hideUnsupportedFocus
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvButton(
+                    onClick = presenter::onLogin,
+                    enabled = uiState.loginState !is SettingsLoginState.Loading,
+                    modifier = Modifier
+                        .focusRequester(loginFocus)
+                        .focusProperties {
+                            up = passwordFocus
+                            right = qrLoginFocus
+                            down = if (loggedIn) logoutFocus else hideUnsupportedFocus
+                        }
+                        .focusableItem("settings:login", navigator) {
+                            if (uiState.loginState !is SettingsLoginState.Loading) presenter.onLogin()
+                        },
+                ) {
+                    if (uiState.loginState is SettingsLoginState.Loading) {
+                        CircularProgressIndicator(color = colors.romm500, modifier = Modifier.padding(end = 8.dp))
                     }
-                    .focusableItem("settings:login", navigator) {
-                        if (uiState.loginState !is SettingsLoginState.Loading) presenter.onLogin()
-                    },
-            ) {
-                if (uiState.loginState is SettingsLoginState.Loading) {
-                    CircularProgressIndicator(color = colors.romm500, modifier = Modifier.padding(end = 8.dp))
+                    Text("Log In")
                 }
-                Text("Log In")
+                TvOutlinedButton(
+                    onClick = coordinator::openQrOrOidcLoginFromSettings,
+                    modifier = Modifier
+                        .focusRequester(qrLoginFocus)
+                        .focusProperties {
+                            up = passwordFocus
+                            left = loginFocus
+                            down = if (loggedIn) logoutFocus else hideUnsupportedFocus
+                        }
+                        .focusableItem("settings:qr-oidc", navigator) {
+                            coordinator.openQrOrOidcLoginFromSettings()
+                        },
+                ) {
+                    Text("Sign in with QR / OIDC")
+                }
             }
 
             // Login feedback
@@ -397,11 +417,25 @@ fun SettingsScreen(
                 onCheckedChange = presenter::onHideUnsupportedSystemsChanged,
                 focusRequester = hideUnsupportedFocus,
                 upFocus = if (loggedIn) logoutFocus else loginFocus,
-                downFocus = romCachePathFocus,
+                downFocus = showStreamableFocus,
                 colors = colors,
                 navigator = navigator,
                 focusKey = "settings:hide-unsupported",
                 onActivate = { presenter.onHideUnsupportedSystemsChanged(!uiState.hideUnsupportedSystems) },
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingsSwitchRow(
+                title = "Show streamable games",
+                description = "Show games on platforms available for remote streaming from your RomM server",
+                checked = uiState.showStreamableGames,
+                onCheckedChange = presenter::onShowStreamableGamesChanged,
+                focusRequester = showStreamableFocus,
+                upFocus = hideUnsupportedFocus,
+                downFocus = romCachePathFocus,
+                colors = colors,
+                navigator = navigator,
+                focusKey = "settings:show-streamable",
+                onActivate = { presenter.onShowStreamableGamesChanged(!uiState.showStreamableGames) },
             )
             Spacer(modifier = Modifier.height(16.dp))
             DesktopTextField(
@@ -416,7 +450,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .focusRequester(romCachePathFocus)
                     .focusProperties {
-                        up = hideUnsupportedFocus
+                        up = showStreamableFocus
                         down = saveRomCachePathFocus
                     },
             )

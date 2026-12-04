@@ -9,7 +9,9 @@ import okhttp3.HttpUrl
  * Durable authentication remains in the platform keyring; session cookies are
  * discarded when the desktop process exits.
  */
-internal class EphemeralCookieJar : CookieJar {
+internal class EphemeralCookieJar(
+    private val hasBearerToken: () -> Boolean = { false },
+) : CookieJar {
     private val lock = Any()
     private val cookies = mutableListOf<Cookie>()
 
@@ -27,9 +29,14 @@ internal class EphemeralCookieJar : CookieJar {
         }
     }
 
-    override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(lock) {
-        val now = System.currentTimeMillis()
-        cookies.removeAll { it.expiresAt <= now }
-        cookies.filter { it.matches(url) }
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        // Omit session cookies whenever a Bearer token is available so RomM 5.x's
+        // CSRFMiddleware does not reject Bearer-authenticated POSTs with 403.
+        if (hasBearerToken()) return emptyList()
+        return synchronized(lock) {
+            val now = System.currentTimeMillis()
+            cookies.removeAll { it.expiresAt <= now }
+            cookies.filter { it.matches(url) }
+        }
     }
 }

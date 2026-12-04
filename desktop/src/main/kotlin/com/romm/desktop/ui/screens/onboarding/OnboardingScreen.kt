@@ -125,14 +125,7 @@ fun OnboardingScreen(
                 ),
             )
             .keyboardShortcuts(
-                onBack = {
-                    if (state.step == OnboardingStep.WELCOME) {
-                        // Root of the flow: exit, mirroring Android's "host finishes itself".
-                        coordinator.exitRequested = true
-                    } else {
-                        presenter.onBack()
-                    }
-                },
+                onBack = { coordinator.handleOnboardingBack(presenter) },
                 onSearch = { /* no search during onboarding */ },
                 onQuit = { coordinator.exitRequested = true },
             ),
@@ -329,15 +322,17 @@ private fun CredentialsStep(
     val removeOldestFocus = remember { FocusRequester() }
     val navigator = LocalFocusNavigator.current
 
-    LaunchedEffect(Unit) {
-        usernameFocus.requestFocus()
+    LaunchedEffect(state.userpassEnabled) {
+        if (state.userpassEnabled) {
+            runCatching { usernameFocus.requestFocus() }
+        }
     }
 
     // When the token-limit error first appears, the remediation button becomes the recommended
     // next action — move focus to it so the user doesn't have to hunt for it (mirrors Android).
     LaunchedEffect(state.loginError) {
         if (showRemoveOldestDeviceButton(state)) {
-            removeOldestFocus.requestFocus()
+            runCatching { removeOldestFocus.requestFocus() }
         }
     }
 
@@ -417,38 +412,77 @@ private fun CredentialsStep(
         }
     }
 
-    // Desktop is always wide enough for the two-pane layout (form + QR panel side by side).
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    if (!state.userpassEnabled) {
+        // OIDC-only server (DISABLE_USERPASS_LOGIN=true with OIDC enabled): show browser/QR
+        // pairing centered without username/password fields (Android parity).
         Column(
-            modifier = Modifier.weight(2f),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            LoginFormContent()
+            Text(
+                text = if (!state.oidcProvider.isNullOrBlank()) {
+                    "Sign in with ${state.oidcProvider}"
+                } else {
+                    "Sign in with OIDC"
+                },
+                style = MaterialTheme.typography.headlineMedium,
+                color = LocalRommulusColors.current.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            state.normalizedOrigin?.let { origin ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Connecting to $origin",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalRommulusColors.current.textSecondary,
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            QrLoginPanel(
+                state = state.qrLoginState,
+                oidcProvider = state.oidcProvider,
+                onRetry = onRetryQrLogin,
+                modifier = Modifier.width(420.dp),
+            )
         }
-        QrLoginPanel(
-            state = state.qrLoginState,
-            onRetry = onRetryQrLogin,
-            modifier = Modifier.weight(1f),
-        )
+    } else {
+        // Desktop is always wide enough for the two-pane layout (form + QR panel side by side).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(2f),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                LoginFormContent()
+            }
+            QrLoginPanel(
+                state = state.qrLoginState,
+                oidcProvider = state.oidcProvider,
+                onRetry = onRetryQrLogin,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
 // --------------------------------------------------------------------------- QR panel
 
 /**
- * Desktop QR-login panel (mirrors Android's `QrLoginPanel`).
+ * Desktop QR / browser OIDC login panel (mirrors Android's `QrLoginPanel`).
  */
 @Composable
 private fun QrLoginPanel(
     state: QrLoginUiState,
+    oidcProvider: String? = null,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
     Column(
         modifier = modifier
             .background(palette.nightLo.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
@@ -458,7 +492,11 @@ private fun QrLoginPanel(
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = "Log in with your phone",
+            text = if (!oidcProvider.isNullOrBlank()) {
+                "Sign in with $oidcProvider or Phone"
+            } else {
+                "Log in with QR / Browser"
+            },
             style = MaterialTheme.typography.titleMedium,
             color = palette.textPrimary,
             textAlign = TextAlign.Center,
@@ -482,14 +520,14 @@ private fun QrLoginPanel(
                 }
                 Image(
                     bitmap = qrBitmap,
-                    contentDescription = "QR code for phone sign-in",
+                    contentDescription = "QR code for sign-in",
                     modifier = Modifier
                         .size(210.dp)
                         .background(Color.White, RoundedCornerShape(8.dp))
                         .border(1.dp, palette.textSecondary.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
                 )
                 Spacer(modifier = Modifier.size(12.dp))
-                PanelMessage("Open ROMM on your phone and scan this code.")
+                PanelMessage("Scan with your phone or open in your browser to sign in (including OIDC/SSO).")
                 Spacer(modifier = Modifier.size(8.dp))
                 Text(
                     text = formatUserCode(state.session.userCode),
@@ -503,6 +541,26 @@ private fun QrLoginPanel(
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
                 )
+                Spacer(modifier = Modifier.size(12.dp))
+                val openInBrowserLabel = if (!oidcProvider.isNullOrBlank()) {
+                    "Sign in with $oidcProvider"
+                } else {
+                    "Open in Browser"
+                }
+                val openAction = {
+                    com.romm.desktop.streaming.DesktopBrowserLauncher.openInDefaultBrowser(
+                        state.session.verificationUrl,
+                    )
+                    Unit
+                }
+                TvOutlinedButton(
+                    onClick = openAction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusableItem("onboarding:qr-open-browser", navigator, openAction),
+                ) {
+                    Text(openInBrowserLabel)
+                }
             }
 
             QrLoginUiState.Unsupported ->

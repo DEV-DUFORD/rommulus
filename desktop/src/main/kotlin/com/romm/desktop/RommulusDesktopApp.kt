@@ -31,6 +31,7 @@ import com.romm.androidtv.onboarding.OnboardingRoutingDecision.AppMode
 import com.romm.desktop.controller.DesktopControllerRouter
 import com.romm.desktop.controller.FocusAction
 import com.romm.desktop.log.DesktopLogger
+import com.romm.desktop.streaming.DesktopStreamOverlay
 import com.romm.desktop.ui.components.DesktopScaledContent
 import com.romm.desktop.ui.components.RommulusTheme
 import com.romm.desktop.ui.image.LocalDesktopImageLoader
@@ -97,9 +98,17 @@ fun RommulusDesktopApp(
         if (coordinator.exitRequested) onCloseRequest()
     }
     LaunchedEffect(coordinator.appMode) {
+        if (coordinator.appMode == AppMode.MAIN) {
+            coordinator.refreshStreamingConfigIfNeeded()
+        }
         while (coordinator.appMode == AppMode.MAIN) {
             coordinator.refreshServerReachability()
             kotlinx.coroutines.delay(15_000)
+        }
+    }
+    DisposableEffect(coordinator) {
+        onDispose {
+            coordinator.streamSessionManager.closeBlocking()
         }
     }
 
@@ -313,6 +322,7 @@ fun RommulusDesktopApp(
                     }
                     }
                     }
+                    DesktopStreamOverlay(manager = coordinator.streamSessionManager)
                 }
             }
         }

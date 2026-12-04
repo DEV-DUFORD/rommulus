@@ -5,6 +5,7 @@ object SettingsKeys {
     const val ORIGIN = "romm_origin"
     const val THEME = "theme"
     const val HIDE_UNSUPPORTED_SYSTEMS = "hide_unsupported_systems"
+    const val SHOW_STREAMABLE_GAMES = "show_streamable_games"
     const val VERIFY_SHA1_ON_LAUNCH = "verify_sha1_on_launch"
     const val SCANLINES_ENABLED = "video_scanlines_enabled"
     const val INTEGER_SCALING_ENABLED = "video_integer_scaling_enabled"

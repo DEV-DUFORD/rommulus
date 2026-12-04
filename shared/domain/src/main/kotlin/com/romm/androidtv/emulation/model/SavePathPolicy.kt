@@ -104,6 +104,20 @@ object SavePathPolicy {
             .let { if (it == "." || it == "..") "_" else it }
 
     /**
+     * Converts a ROM filename (e.g. `"Super Mario 64 (USA).z64"`) into a canonical
+     * `.srm` save filename (`"Super Mario 64 (USA).srm"`), preserving existing `.srm`
+     * / `.sav` extensions and defaulting blank inputs to `"autosave.srm"`.
+     */
+    fun toSaveFileName(romFileName: String): String {
+        val trimmed = romFileName.trim().substringAfterLast('/').substringAfterLast('\\')
+        if (trimmed.isBlank()) return "autosave.srm"
+        val lower = trimmed.lowercase()
+        if (lower.endsWith(".srm") || lower.endsWith(".sav")) return trimmed
+        val base = trimmed.substringBeforeLast('.').ifBlank { trimmed }
+        return "$base.srm"
+    }
+
+    /**
      * Extracts the slot segment from a canonical save path structured as
      * `.../saves/<serverKey>/<userKey>/<romId>/<romHash>/<slot>/<filename>`,
      * falling back to [AUTOSAVE_SLOT] if the path doesn't match that layout.

@@ -2,6 +2,7 @@ package com.romm.desktop.sync
 
 import com.romm.androidtv.emulation.model.SavePathPolicy
 import com.romm.androidtv.emulation.model.isCompatibleSaveSize
+import com.romm.androidtv.emulation.model.md5Hex
 import com.romm.androidtv.emulation.model.normalizeExpectedSaveSize
 import com.romm.androidtv.emulation.model.sha256Hex
 import com.romm.androidtv.romm.ClientSaveState
@@ -87,14 +88,16 @@ class DesktopSaveLaunchSynchronizer(
         }
 
         val localGeneration = existingReplica?.localWrittenAtEpochMs
+        val normalizedFileName = SavePathPolicy.toSaveFileName(request.fileName)
         val clientSaves = if (localGeneration != null && localBytes != null) {
             listOf(
                 ClientSaveState(
                     romId = request.romId,
-                    fileName = request.fileName,
+                    fileName = normalizedFileName,
                     slot = request.slot,
                     emulator = request.coreId,
-                    contentHash = existingReplica.localHash,
+                    // RomM computes content_hash as 32-char MD5 (not SHA-256).
+                    contentHash = md5Hex(localBytes),
                     updatedAt = Instant.ofEpochMilli(localGeneration),
                     fileSizeBytes = localBytes.size.toLong(),
                 ),
@@ -107,7 +110,14 @@ class DesktopSaveLaunchSynchronizer(
             val result = sync.negotiateSync(origin, SyncNegotiateRequest(deviceId, clientSaves))
         ) {
             is SyncNegotiateResult.Success -> result.negotiation
-            is SyncNegotiateResult.Failure -> return outcomeForFailure(result.error, result.httpCode)
+            is SyncNegotiateResult.Failure -> {
+                // RomM < 4.9 does not expose /api/sync/negotiate (404/405). Fall back to local play
+                // instead of blocking game launch.
+                if (result.httpCode == 404 || result.httpCode == 405) {
+                    return SaveSyncOutcome.NoOpSynced(0L)
+                }
+                return outcomeForFailure(result.error, result.httpCode)
+            }
         }
 
         val operation = negotiation.operations.firstOrNull {

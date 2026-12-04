@@ -1,5 +1,6 @@
 package com.romm.desktop.sync
 
+import com.romm.androidtv.emulation.model.md5Hex
 import com.romm.androidtv.emulation.model.sha256Hex
 import com.romm.androidtv.romm.DeviceIdentity
 import com.romm.androidtv.romm.RommApiError
@@ -405,7 +406,7 @@ class SaveSyncDrainExecutorTest {
         assertThat(save.fileName).isEqualTo("neg.srm")
         assertThat(save.slot).isEqualTo(SLOT)
         assertThat(save.emulator).isEqualTo(CORE_ID)
-        assertThat(save.contentHash).isEqualTo(sha256Hex(BYTES))
+        assertThat(save.contentHash).isEqualTo(md5Hex(BYTES))
         assertThat(save.fileSizeBytes).isEqualTo(BYTES.size.toLong())
 
         // The upload under a fresh negotiation carries NO stale session id.

@@ -7,6 +7,7 @@ import com.romm.androidtv.romm.PlaySessionIngestResult
 import com.romm.androidtv.romm.SaveConfirmResult
 import com.romm.androidtv.romm.SaveDownloadResult
 import com.romm.androidtv.romm.SaveListResult
+import com.romm.androidtv.romm.SaveSummaryResult
 import com.romm.androidtv.romm.SaveUploadRequest
 import com.romm.androidtv.romm.SaveUploadResult
 import com.romm.androidtv.romm.SyncCompleteRequest
@@ -171,6 +172,10 @@ interface RommSyncGateway {
      * and devices. Conflict-resolution fallback when the replica has no recorded server save id.
      */
     fun listSaves(origin: String, romId: Long, deviceId: String?): SaveListResult
+
+    /** `GET /api/saves/summary?rom_id=...` — RomM 5.4+ save slots summary (optional on older servers). */
+    fun fetchSaveSummary(origin: String, romId: Long): SaveSummaryResult =
+        SaveSummaryResult.Failure(com.romm.androidtv.romm.RommApiError.SERVER_ERROR, httpCode = 404)
 
     /**
      * `POST /api/play-sessions` — best-effort play-session telemetry so the server advances

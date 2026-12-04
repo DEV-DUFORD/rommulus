@@ -40,9 +40,14 @@ import com.romm.androidtv.onboarding.ValidateRommServer
 import com.romm.androidtv.romm.DeviceRegistrationResult
 import com.romm.androidtv.romm.FirmwareStagingOutcome
 import com.romm.androidtv.romm.RommApiError
+import com.romm.androidtv.romm.RommStreamingApi
 import com.romm.androidtv.romm.SaveConfirmResult
 import com.romm.androidtv.romm.SaveDownloadResult
 import com.romm.androidtv.romm.SaveListResult
+import com.romm.androidtv.romm.SaveSummaryResult
+import com.romm.androidtv.romm.StreamingConfig
+import com.romm.androidtv.romm.StreamingConfigResult
+import com.romm.androidtv.romm.StreamingContainerConfig
 import com.romm.androidtv.romm.save.SaveSyncOutcome
 import com.romm.androidtv.romm.save.SaveSyncRequest
 import com.romm.androidtv.storage.AppPaths
@@ -91,6 +96,8 @@ import com.romm.desktop.player.VideoSettings
 import com.romm.desktop.player.coreLibraryFileNames
 import com.romm.desktop.player.resolveCoreLibraryPath
 import com.romm.desktop.settings.DesktopSettingsAdapter
+import com.romm.desktop.streaming.DesktopBrowserLauncher
+import com.romm.desktop.streaming.DesktopStreamSessionManager
 import com.romm.desktop.storage.DesktopClientTokenStorage
 import com.romm.desktop.storage.DesktopSessionStorage
 import com.romm.desktop.storage.FileLockAppInstanceLock
@@ -144,6 +151,7 @@ import java.util.logging.Level
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -481,6 +489,91 @@ class DesktopAppCoordinator(
 
     var serverReachable by mutableStateOf(true)
         private set
+
+    /** RomM 5.1+ / 5.4+ remote container streaming config cached per origin. */
+    var streamingConfig by mutableStateOf<StreamingConfig?>(null)
+        private set
+    private var streamingConfigOrigin: String? = null
+    private val streamingConfigFlow = MutableStateFlow<StreamingConfig?>(null)
+    private val streamablePlatformSlugsFlow by lazy {
+        kotlinx.coroutines.flow.combine(
+            settingsAdapter.showStreamableGamesFlow,
+            streamingConfigFlow,
+        ) { showStreamable, config ->
+            if (!showStreamable || config == null || !config.enabled) {
+                emptySet()
+            } else {
+                config.containers.map { it.platform.lowercase() }.toSet()
+            }
+        }
+    }
+
+    /** Manages active remote container streaming sessions on desktop. */
+    val streamSessionManager: DesktopStreamSessionManager by lazy {
+        DesktopStreamSessionManager(
+            scope = scope,
+            client = network.okHttpClient,
+            originProvider = { settingsAdapter.currentProfile().origin },
+        )
+    }
+
+    fun currentStreamablePlatformSlugs(): Set<String> {
+        if (!settingsAdapter.showStreamableGames()) return emptySet()
+        val config = streamingConfig ?: return emptySet()
+        if (!config.enabled) return emptySet()
+        return config.containers.map { it.platform.lowercase() }.toSet()
+    }
+
+    /** Returns the active streaming config only when "Show streamable games" is enabled. */
+    fun streamingConfigForUi(): StreamingConfig? =
+        if (settingsAdapter.showStreamableGames()) streamingConfig else null
+
+    fun refreshStreamingConfigIfNeeded() {
+        val origin = settingsAdapter.currentProfile().origin
+        if (origin.isBlank()) return
+        val record = sessionStorage.coherentRecord(origin)
+        if (record == null || record.kioskMode) {
+            streamingConfig = null
+            streamingConfigOrigin = null
+            streamingConfigFlow.value = null
+            return
+        }
+        if (streamingConfigOrigin == origin && streamingConfig != null) return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                RommStreamingApi.fetchConfig(network.okHttpClient, origin)
+            }
+            if (result is StreamingConfigResult.Success) {
+                streamingConfigOrigin = origin
+                streamingConfig = result.config
+                streamingConfigFlow.value = result.config
+            }
+        }
+    }
+
+    fun startStream(
+        romId: Long,
+        romTitle: String,
+        container: StreamingContainerConfig,
+        multiplayer: Boolean = false,
+    ) {
+        streamSessionManager.startStream(
+            romId = romId,
+            romTitle = romTitle,
+            container = container,
+            multiplayer = multiplayer,
+        )
+    }
+
+    /** Opens a gameplay video preview (YouTube watch URL or RomM direct video URL) in an app window. */
+    fun openVideoPreview(videoUrl: String?, youtubeVideoId: String?): Result<Unit> {
+        val targetUrl = when {
+            !videoUrl.isNullOrBlank() -> videoUrl.trim()
+            !youtubeVideoId.isNullOrBlank() -> "https://www.youtube.com/watch?v=${youtubeVideoId.trim()}"
+            else -> return Result.failure(IllegalArgumentException("No gameplay video available."))
+        }
+        return DesktopBrowserLauncher.openAppWindow(targetUrl, fullscreen = false).map { Unit }
+    }
 
     /** Set true only by an explicit flow that requests application shutdown. */
     var exitRequested by mutableStateOf(false)
@@ -1094,7 +1187,7 @@ class DesktopAppCoordinator(
         val userDir = romIdDir.parent ?: return null
         val serverDir = userDir.parent ?: return null
         val savesDir = serverDir.parent ?: return null
-        if (slotDir.fileName.toString() != SavePathPolicy.AUTOSAVE_SLOT) return null
+        val slotName = slotDir.fileName.toString().ifBlank { return null }
         if (savesDir.fileName.toString() != "saves") return null
         val romId = romIdDir.fileName.toString().toLongOrNull() ?: return null
         return SaveReplicaScope(
@@ -1102,7 +1195,7 @@ class DesktopAppCoordinator(
             userKey = userDir.fileName.toString(),
             romId = romId,
             romHash = romHashDir.fileName.toString(),
-            slot = SavePathPolicy.AUTOSAVE_SLOT,
+            slot = slotName,
         )
     }
 
@@ -1302,20 +1395,27 @@ class DesktopAppCoordinator(
         val username = sessionStorage.coherentRecord(origin)?.username.orEmpty()
         val serverKey = SavePathPolicy.sanitizeSegment(origin.ifBlank { NO_ORIGIN_KEY })
         val userKey = SavePathPolicy.sanitizeSegment(username.ifBlank { ANONYMOUS_USER_KEY })
+        val chosen = chosenSaves.remove(romId)
+        val chosenSlot = chosenSlots.remove(romId)
+        val activeSlot = chosen?.slot?.takeIf(String::isNotBlank)
+            ?: chosenSlot?.takeIf(String::isNotBlank)
+            ?: SavePathPolicy.AUTOSAVE_SLOT
+        val normalizedSaveFileName = SavePathPolicy.toSaveFileName(detail.fileName)
         val savePath = Path.of(
-            SavePathPolicy.autosaveSramPath(
+            SavePathPolicy.slotSramPath(
                 filesDir = paths.dataDir.toFile(),
                 serverKey = serverKey,
                 userKey = userKey,
                 romId = romId,
                 romHash = staged.sha256,
+                slot = activeSlot,
             ),
         )
         runCatching { Files.createDirectories(checkNotNull(savePath.parent)) }
             .getOrElse { return PlayerLaunchResult.Failed("cannot create saves directory: ${it.message}") }
 
         // "Choose Save" (Android adoptChosenSave parity): an explicitly picked server save
-        // replaces whatever previously sat at the autosave path — the player restores exactly
+        // replaces whatever previously sat at the slot path — the player restores exactly
         // that save on launch. One-shot: consumed by this launch even if a later step fails
         // (the user re-picks to retry). Fail-closed: an adoption failure aborts the launch.
         val saveScope = SaveReplicaScope(
@@ -1323,9 +1423,8 @@ class DesktopAppCoordinator(
             userKey = userKey,
             romId = romId,
             romHash = staged.sha256,
-            slot = SavePathPolicy.AUTOSAVE_SLOT,
+            slot = activeSlot,
         )
-        val chosen = chosenSaves.remove(romId)
         if (chosen != null) {
             when (val adopted = adoptChosenSave(chosen, savePath)) {
                 is ChosenSaveAdoption.Success -> {
@@ -1376,10 +1475,11 @@ class DesktopAppCoordinator(
                     SaveSyncRequest(
                         romId = romId,
                         romHash = staged.sha256,
+                        slot = activeSlot,
                         coreId = core.coreId,
                         coreBuildRevision = coreBuildRevision,
                         expectedSramSizeBytes = expectedSaveSize,
-                        fileName = detail.fileName,
+                        fileName = normalizedSaveFileName,
                     ),
                 )
             } catch (e: Exception) {
@@ -1415,7 +1515,7 @@ class DesktopAppCoordinator(
 
         val expectedSaveSize = if (chosen == null) {
             saveStateStore.findByScope(
-                SaveReplicaScope(serverKey, userKey, romId, staged.sha256, SavePathPolicy.AUTOSAVE_SLOT),
+                SaveReplicaScope(serverKey, userKey, romId, staged.sha256, activeSlot),
             )?.let { it.expectedSramSizeBytes ?: it.localSizeBytes }
         } else {
             // Preserve the existing explicit picker behavior: it validates the server hash, but
@@ -1465,7 +1565,7 @@ class DesktopAppCoordinator(
                 // deletes the session artifacts.
                 playerLaunchContexts[sessionId] = PlayerLaunchContext(
                     romId = romId,
-                    fileName = detail.fileName,
+                    fileName = normalizedSaveFileName,
                     coreId = core.coreId,
                     coreBuildRevision = coreBuildRevision,
                 )
@@ -1562,9 +1662,13 @@ class DesktopAppCoordinator(
         // records are coherent without a token (same rule as computeStartupAppMode /
         // OnboardingRoutingDecision), so skip verification entirely and stay in MAIN.
         if (sessionStorage.coherentRecord(origin)?.kioskMode == true) return
+        refreshStreamingConfigIfNeeded()
         scope.launch {
             when (val result = network.authRepository.verifyDurableSession(origin)) {
-                is AuthFlowResult.Success -> currentScreen = Screen.HOME
+                is AuthFlowResult.Success -> {
+                    currentScreen = Screen.HOME
+                    refreshStreamingConfigIfNeeded()
+                }
                 is AuthFlowResult.Failure -> {
                     if (result.error == AuthError.VERIFICATION_FAILED) {
                         // Session is definitively expired/invalid: clear and route back to onboarding
@@ -1582,7 +1686,39 @@ class DesktopAppCoordinator(
 
     /** Called when onboarding completes; switches the whole app to MAIN. */
     fun onOnboardingCompleted() {
+        onboardingReturnToSettings = false
         enterMainMode()
+    }
+
+    private var onboardingReturnToSettings: Boolean = false
+
+    /** Opens the onboarding Credentials/QR/OIDC screen from Settings while preserving the current session on Back. */
+    fun openQrOrOidcLoginFromSettings() {
+        val origin = settingsAdapter.currentProfile().origin
+        onboardingReturnToSettings = true
+        onboardingInitialStep = if (origin.isNotBlank()) OnboardingStep.CREDENTIALS else OnboardingStep.SERVER
+        onboardingPresenterInstance = null
+        appMode = AppMode.ONBOARDING
+    }
+
+    /** Handles Back from OnboardingScreen, returning to Settings when launched from Settings. */
+    fun handleOnboardingBack(presenter: OnboardingPresenter) {
+        val step = presenter.uiState.value.step
+        if (onboardingReturnToSettings &&
+            step == OnboardingStep.CREDENTIALS &&
+            sessionStorage.coherentRecord(settingsAdapter.currentProfile().origin) != null
+        ) {
+            onboardingReturnToSettings = false
+            onboardingPresenterInstance = null
+            appMode = AppMode.MAIN
+            currentScreen = Screen.SETTINGS
+            return
+        }
+        if (step == OnboardingStep.WELCOME) {
+            exitRequested = true
+        } else {
+            presenter.onBack()
+        }
     }
 
     /**
@@ -1631,8 +1767,12 @@ class DesktopAppCoordinator(
         settingsPresenterInstance = null
         detailPresenters.clear()
         chosenSaves.clear()
+        chosenSlots.clear()
         libraryScrollPositions.clear()
         selectedRomId = null
+        streamingConfig = null
+        streamingConfigOrigin = null
+        streamingConfigFlow.value = null
     }
 
     // ------------------------------------------------------------------ navigation
@@ -1646,6 +1786,7 @@ class DesktopAppCoordinator(
         if (currentScreen == Screen.GAME_DETAIL) {
             detailPresenters.clear()
             chosenSaves.clear()
+            chosenSlots.clear()
         }
         currentScreen = when (currentScreen) {
             Screen.HOME -> Screen.HOME
@@ -1733,7 +1874,10 @@ class DesktopAppCoordinator(
             scope = scope,
             repository = network.libraryRepository,
             hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
+            hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
             supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+            extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+            extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
         ).also {
             homePresenterInstance = it
         }
@@ -1747,7 +1891,10 @@ class DesktopAppCoordinator(
         scope = scope,
         repository = network.libraryRepository,
         hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
+        hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
         supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+        extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+        extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
     )
 
     fun romGridPresenter(query: RomQuery): RomGridPresenter = RomGridPresenter(
@@ -1755,7 +1902,10 @@ class DesktopAppCoordinator(
         repository = network.libraryRepository,
         query = query,
         hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
+        hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
         supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+        extraSupportedSlugs = ::currentStreamablePlatformSlugs,
+        extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
     )
 
     fun libraryScrollPosition(key: String): LibraryScrollPosition =
@@ -1890,6 +2040,44 @@ class DesktopAppCoordinator(
             }
         }
         records.forEach { contentIndexStore.remove(it.key).getOrThrow() }
+    }
+
+    /** Total disk size in bytes of all cached ROM files under the active ROM cache directory. */
+    fun downloadedGamesCacheSizeBytes(): Long {
+        val romCacheDir = paths.romCacheDir()
+        if (!Files.isDirectory(romCacheDir)) return 0L
+        return runCatching {
+            Files.walk(romCacheDir).use { entries ->
+                entries
+                    .filter { Files.isRegularFile(it) && !Files.isSymbolicLink(it) }
+                    .mapToLong { runCatching { Files.size(it) }.getOrDefault(0L) }
+                    .sum()
+            }
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * Clears all cached ROM downloads and their index records under [paths.romCacheDir],
+     * keeping local game saves and BIOS/firmware files completely untouched.
+     */
+    fun clearDownloadedGamesCache(): Result<Int> = runCatching {
+        check(activePlayerSessionId.value == null) {
+            "Close the running game before clearing the download cache."
+        }
+        val romRecords = contentIndexStore.allRecords().filter { it.kind == ContentIndexKind.ROM }
+        val cacheRoot = paths.romCacheDir()
+        if (Files.isDirectory(cacheRoot)) {
+            val realRoot = cacheRoot.toRealPath()
+            Files.list(realRoot).use { children ->
+                children.forEach { child ->
+                    Files.walk(child).use { entries ->
+                        entries.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                    }
+                }
+            }
+        }
+        romRecords.forEach { contentIndexStore.remove(it.key).getOrThrow() }
+        romRecords.size
     }
 
     private fun cachedRomDetail(romId: Long): RomDetail? {
@@ -2044,13 +2232,35 @@ class DesktopAppCoordinator(
     private val chosenSaves: MutableMap<Long, SavePickerEntryUiModel> =
         Collections.synchronizedMap(mutableMapOf())
 
+    private val chosenSlots: MutableMap<Long, String> =
+        Collections.synchronizedMap(mutableMapOf())
+
     /** Records the user's save-picker choice for [romId]'s upcoming launch (one-shot). */
     fun chooseSaveForLaunch(romId: Long, entry: SavePickerEntryUiModel) {
+        chosenSlots.remove(romId)
         chosenSaves[romId] = entry
+    }
+
+    /** Records an explicit RomM 5.4+ save slot to start a fresh/slot-scoped launch in (one-shot). */
+    fun chooseSlotForLaunch(romId: Long, slot: String) {
+        chosenSaves.remove(romId)
+        chosenSlots[romId] = slot
     }
 
     /** The pending save-picker choice for [romId], or null when none is recorded. */
     internal fun chosenSaveForLaunch(romId: Long): SavePickerEntryUiModel? = chosenSaves[romId]
+
+    /** Fetches RomM 5.4+ slot names via `/api/saves/summary`; empty list on older servers. */
+    fun listSaveSlotsForRom(romId: Long): List<String> {
+        val origin = settingsAdapter.currentProfile().origin
+        if (origin.isBlank()) return emptyList()
+        val record = sessionStorage.coherentRecord(origin) ?: return emptyList()
+        if (record.kioskMode) return emptyList()
+        return when (val summary = syncGateway.fetchSaveSummary(origin, romId)) {
+            is SaveSummaryResult.Success -> summary.summary.slots.mapNotNull { it.slot?.takeIf(String::isNotBlank) }
+            is SaveSummaryResult.Failure -> emptyList()
+        }
+    }
 
     /**
      * Lists every server save for [romId] (all cores/devices — SRAM saves are cross-core
@@ -2237,6 +2447,8 @@ class DesktopAppCoordinator(
                 onSessionInvalidated = { invalidateSessionAndReOnboard() },
                 getHideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
                 setHideUnsupportedSystemsFn = settingsAdapter::setHideUnsupportedSystems,
+                getShowStreamableGames = { settingsAdapter.showStreamableGames() },
+                setShowStreamableGamesFn = settingsAdapter::setShowStreamableGames,
                 getVerifySha1OnLaunch = { settingsAdapter.verifySha1OnLaunch() },
                 setVerifySha1OnLaunchFn = settingsAdapter::setVerifySha1OnLaunch,
                 getAutocleanSavesOnUpload = { settingsAdapter.autocleanSavesOnUpload() },

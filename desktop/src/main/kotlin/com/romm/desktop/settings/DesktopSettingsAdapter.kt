@@ -9,6 +9,9 @@ import com.romm.androidtv.network.RommServerAddress
 import com.romm.androidtv.network.ServerAddressResult
 import com.romm.androidtv.storage.ports.SettingsKeys
 import com.romm.androidtv.storage.ports.SettingsStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -58,8 +61,23 @@ class DesktopSettingsAdapter(
     fun hideUnsupportedSystems(): Boolean =
         store.snapshot().boolean(SettingsKeys.HIDE_UNSUPPORTED_SYSTEMS, default = true)
 
+    private val _hideUnsupportedSystemsFlow = MutableStateFlow(hideUnsupportedSystems())
+    val hideUnsupportedSystemsFlow: StateFlow<Boolean> = _hideUnsupportedSystemsFlow.asStateFlow()
+
     fun setHideUnsupportedSystems(hide: Boolean) {
         store.write(mapOf(SettingsKeys.HIDE_UNSUPPORTED_SYSTEMS to hide.toString()))
+        _hideUnsupportedSystemsFlow.value = hide
+    }
+
+    fun showStreamableGames(): Boolean =
+        store.snapshot().boolean(SettingsKeys.SHOW_STREAMABLE_GAMES, default = true)
+
+    private val _showStreamableGamesFlow = MutableStateFlow(showStreamableGames())
+    val showStreamableGamesFlow: StateFlow<Boolean> = _showStreamableGamesFlow.asStateFlow()
+
+    fun setShowStreamableGames(show: Boolean) {
+        store.write(mapOf(SettingsKeys.SHOW_STREAMABLE_GAMES to show.toString()))
+        _showStreamableGamesFlow.value = show
     }
 
     fun verifySha1OnLaunch(): Boolean =

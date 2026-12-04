@@ -1,0 +1,472 @@
+package com.romm.desktop.streaming
+
+import com.romm.androidtv.romm.RommStreamingApi
+import com.romm.androidtv.romm.StreamingClaimResult
+import com.romm.androidtv.romm.StreamingContainerConfig
+import com.romm.androidtv.romm.StreamingControlResult
+import com.romm.androidtv.romm.StreamingSaveAndExitResult
+import com.romm.androidtv.romm.StreamingSessionClaim
+import com.romm.androidtv.romm.StreamingStatusResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.logging.Level
+import java.util.logging.Logger
+
+private const val STATUS_POLL_INTERVAL_MS = 1_200L
+private const val STATUS_POLL_TIMEOUT_MS = 90_000L
+private const val HEARTBEAT_INTERVAL_MS = 30_000L
+
+/**
+ * Manages the full RomM 5.1+ / 5.4+ remote container streaming lifecycle on Linux/Desktop:
+ * claim (including 428 memory-card import & 409 busy handling), status polling,
+ * chromeless browser/app-window launch, 30s heartbeat, live save states, and clean
+ * save-and-exit or disconnect release.
+ */
+class DesktopStreamSessionManager(
+    private val scope: CoroutineScope,
+    private val client: OkHttpClient,
+    private val originProvider: () -> String,
+    private val launchWindow: (String) -> Result<Process?> = { url ->
+        DesktopBrowserLauncher.openAppWindow(url, fullscreen = true)
+    },
+) {
+    sealed interface UiState {
+        data object Idle : UiState
+        data class Claiming(
+            val romTitle: String,
+            val containerLabel: String,
+            val message: String,
+        ) : UiState
+        data class MemoryCardPrompt(
+            val romId: Long,
+            val romTitle: String,
+            val container: StreamingContainerConfig,
+            val multiplayer: Boolean,
+            val summary: String?,
+            val reason: String?,
+        ) : UiState
+        data class Active(
+            val romTitle: String,
+            val container: StreamingContainerConfig,
+            val multiplayer: Boolean,
+            val roomUrl: String,
+            val claim: StreamingSessionClaim,
+            val statusNotice: String? = null,
+            val exiting: Boolean = false,
+        ) : UiState
+        data class Error(
+            val romId: Long,
+            val romTitle: String,
+            val container: StreamingContainerConfig,
+            val multiplayer: Boolean,
+            val message: String,
+            val retryable: Boolean = true,
+        ) : UiState
+    }
+
+    private val _uiState = MutableStateFlow<UiState>(UiState.Idle)
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private val sessionReleased = AtomicBoolean(true)
+    @Volatile
+    private var activeClaim: StreamingSessionClaim? = null
+    @Volatile
+    private var activeOrigin: String = ""
+    @Volatile
+    private var activePlatform: String = ""
+    @Volatile
+    private var browserProcess: Process? = null
+    private var sessionJob: Job? = null
+    private var heartbeatJob: Job? = null
+
+    fun startStream(
+        romId: Long,
+        romTitle: String,
+        container: StreamingContainerConfig,
+        multiplayer: Boolean = false,
+        cardImport: String? = null,
+    ) {
+        val origin = originProvider().trim()
+        if (origin.isBlank()) {
+            _uiState.value = UiState.Error(
+                romId = romId,
+                romTitle = romTitle,
+                container = container,
+                multiplayer = multiplayer,
+                message = "RomM server address is not configured.",
+                retryable = false,
+            )
+            return
+        }
+
+        sessionJob?.cancel()
+        heartbeatJob?.cancel()
+        sessionReleased.set(false)
+        activeOrigin = origin
+        activePlatform = container.platform
+        val label = container.label.ifBlank { container.platform.uppercase() }
+        _uiState.value = UiState.Claiming(
+            romTitle = romTitle,
+            containerLabel = label,
+            message = "Claiming $label container for $romTitle…",
+        )
+
+        sessionJob = scope.launch {
+            val claimResult = withContext(Dispatchers.IO) {
+                RommStreamingApi.claimSession(
+                    client = client,
+                    origin = origin,
+                    romId = romId,
+                    cardImport = cardImport,
+                    multiplayer = multiplayer,
+                )
+            }
+            when (claimResult) {
+                is StreamingClaimResult.Claimed -> {
+                    activeClaim = claimResult.claim
+                    pollUntilReady(origin, romId, romTitle, container, multiplayer, claimResult.claim)
+                }
+                is StreamingClaimResult.MemoryCardImportRequired -> {
+                    sessionReleased.set(true)
+                    _uiState.value = UiState.MemoryCardPrompt(
+                        romId = romId,
+                        romTitle = romTitle,
+                        container = container,
+                        multiplayer = multiplayer,
+                        summary = claimResult.summary,
+                        reason = claimResult.reason,
+                    )
+                }
+                is StreamingClaimResult.ContainerBusy -> {
+                    sessionReleased.set(true)
+                    val busyTitle = claimResult.romName?.let { " (playing $it)" }.orEmpty()
+                    _uiState.value = UiState.Error(
+                        romId = romId,
+                        romTitle = romTitle,
+                        container = container,
+                        multiplayer = multiplayer,
+                        message = "${claimResult.message}$busyTitle",
+                        retryable = true,
+                    )
+                }
+                is StreamingClaimResult.Forbidden -> {
+                    sessionReleased.set(true)
+                    _uiState.value = UiState.Error(
+                        romId = romId,
+                        romTitle = romTitle,
+                        container = container,
+                        multiplayer = multiplayer,
+                        message = claimResult.detail
+                            ?: "Your RomM account does not have permission to start streaming sessions.",
+                        retryable = false,
+                    )
+                }
+                is StreamingClaimResult.Failure -> {
+                    sessionReleased.set(true)
+                    _uiState.value = UiState.Error(
+                        romId = romId,
+                        romTitle = romTitle,
+                        container = container,
+                        multiplayer = multiplayer,
+                        message = claimResult.detail
+                            ?: "Failed to start streaming session (${claimResult.error.name.lowercase().replace('_', ' ')})",
+                        retryable = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun pollUntilReady(
+        origin: String,
+        romId: Long,
+        romTitle: String,
+        container: StreamingContainerConfig,
+        multiplayer: Boolean,
+        claim: StreamingSessionClaim,
+    ) {
+        val platform = claim.platform.ifBlank { container.platform }
+        val label = claim.label?.ifBlank { container.label } ?: platform.uppercase()
+        activePlatform = platform
+        val deadline = System.currentTimeMillis() + STATUS_POLL_TIMEOUT_MS
+
+        while (System.currentTimeMillis() < deadline) {
+            val statusResult = withContext(Dispatchers.IO) {
+                RommStreamingApi.fetchStatus(
+                    client = client,
+                    origin = origin,
+                    platform = platform,
+                    claimedAt = claim.claimedAt,
+                )
+            }
+            when (statusResult) {
+                is StreamingStatusResult.Success -> {
+                    val st = statusResult.status
+                    if (st.status.equals("ended", ignoreCase = true)) {
+                        sessionReleased.set(true)
+                        activeClaim = null
+                        _uiState.value = UiState.Error(
+                            romId = romId,
+                            romTitle = romTitle,
+                            container = container,
+                            multiplayer = multiplayer,
+                            message = st.terminationReason
+                                ?: "Streaming session ended before launch completed.",
+                            retryable = true,
+                        )
+                        return
+                    }
+                    val resolvedUrl = st.host?.let { RommStreamingApi.resolveRoomUrl(origin, it) }
+                    if (resolvedUrl != null) {
+                        val launchRes = withContext(Dispatchers.IO) { launchWindow(resolvedUrl) }
+                        browserProcess = launchRes.getOrNull()
+                        val notice = launchRes.exceptionOrNull()?.let {
+                            "Could not launch browser automatically (${it.message}). Use Re-open Stream Window."
+                        }
+                        _uiState.value = UiState.Active(
+                            romTitle = romTitle,
+                            container = container,
+                            multiplayer = multiplayer,
+                            roomUrl = resolvedUrl,
+                            claim = claim,
+                            statusNotice = notice,
+                        )
+                        startHeartbeatLoop(origin, romId, romTitle, container, multiplayer, claim)
+                        return
+                    }
+                    val phaseNote = st.extractionPhase?.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
+                    _uiState.value = UiState.Claiming(
+                        romTitle = romTitle,
+                        containerLabel = label,
+                        message = "Starting $label$phaseNote…",
+                    )
+                }
+                is StreamingStatusResult.Failure -> {
+                    // Transient poll failure; keep retrying until deadline.
+                }
+            }
+            delay(STATUS_POLL_INTERVAL_MS)
+        }
+
+        _uiState.value = UiState.Error(
+            romId = romId,
+            romTitle = romTitle,
+            container = container,
+            multiplayer = multiplayer,
+            message = "Timed out waiting for the $label container to start.",
+            retryable = true,
+        )
+    }
+
+    private fun startHeartbeatLoop(
+        origin: String,
+        romId: Long,
+        romTitle: String,
+        container: StreamingContainerConfig,
+        multiplayer: Boolean,
+        claim: StreamingSessionClaim,
+    ) {
+        heartbeatJob?.cancel()
+        val platform = claim.platform.ifBlank { container.platform }
+        heartbeatJob = scope.launch {
+            while (isActive && !sessionReleased.get()) {
+                delay(HEARTBEAT_INTERVAL_MS)
+                val result = withContext(Dispatchers.IO) {
+                    RommStreamingApi.heartbeat(
+                        client = client,
+                        origin = origin,
+                        platform = platform,
+                        container = claim.container,
+                        claimedAt = claim.claimedAt,
+                    )
+                }
+                if (result is StreamingStatusResult.Success &&
+                    result.status.status.equals("ended", ignoreCase = true)
+                ) {
+                    sessionReleased.set(true)
+                    activeClaim = null
+                    destroyBrowserProcess()
+                    val reason = result.status.terminationReason
+                        ?: result.status.endedBy?.let { "Session ended by $it" }
+                        ?: "Streaming session ended."
+                    _uiState.value = UiState.Error(
+                        romId = romId,
+                        romTitle = romTitle,
+                        container = container,
+                        multiplayer = multiplayer,
+                        message = reason,
+                        retryable = false,
+                    )
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun reopenStreamWindow() {
+        val current = _uiState.value as? UiState.Active ?: return
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { launchWindow(current.roomUrl) }
+            res.getOrNull()?.let { browserProcess = it }
+            val latest = _uiState.value as? UiState.Active ?: return@launch
+            _uiState.value = latest.copy(
+                statusNotice = res.exceptionOrNull()?.let { "Failed to open browser: ${it.message}" }
+                    ?: "Opened stream window",
+            )
+        }
+    }
+
+    fun performSlotControl(isSave: Boolean, slot: Int) {
+        val current = _uiState.value as? UiState.Active ?: return
+        val origin = activeOrigin
+        val platform = current.claim.platform.ifBlank { current.container.platform }
+        _uiState.value = current.copy(
+            statusNotice = if (isSave) "Saving state to slot $slot…" else "Loading state from slot $slot…",
+        )
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (isSave) {
+                    RommStreamingApi.saveState(client, origin, platform, slot, current.claim.container, current.claim.claimedAt)
+                } else {
+                    RommStreamingApi.loadState(client, origin, platform, slot, current.claim.container, current.claim.claimedAt)
+                }
+            }
+            val latest = _uiState.value as? UiState.Active ?: return@launch
+            val notice = when (result) {
+                is StreamingControlResult.Success ->
+                    if (isSave) "Saved state to slot $slot" else "Loaded state from slot $slot"
+                is StreamingControlResult.Failure ->
+                    result.detail ?: "State action failed (${result.error.name.lowercase()})"
+            }
+            _uiState.value = latest.copy(statusNotice = notice)
+        }
+    }
+
+    fun endStream(save: Boolean) {
+        val claim = activeClaim
+        val origin = activeOrigin
+        val platform = claim?.platform?.ifBlank { activePlatform } ?: activePlatform
+        val current = _uiState.value
+        if (current is UiState.Active) {
+            _uiState.value = current.copy(
+                exiting = true,
+                statusNotice = if (save) "Saving progress and releasing container…" else "Disconnecting…",
+            )
+        }
+        sessionJob?.cancel()
+        heartbeatJob?.cancel()
+        destroyBrowserProcess()
+
+        if (claim == null || !sessionReleased.compareAndSet(false, true)) {
+            activeClaim = null
+            _uiState.value = UiState.Idle
+            return
+        }
+        activeClaim = null
+
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (save) {
+                        when (
+                            val res = RommStreamingApi.saveAndExit(
+                                client = client,
+                                origin = origin,
+                                platform = platform,
+                                slot = 0,
+                                wait = true,
+                                container = claim.container,
+                                claimedAt = claim.claimedAt,
+                            )
+                        ) {
+                            is StreamingSaveAndExitResult.Success -> {
+                                if (!res.info.released) {
+                                    RommStreamingApi.releaseSession(
+                                        client, origin, platform, save = false,
+                                        container = claim.container, claimedAt = claim.claimedAt,
+                                    )
+                                }
+                                Unit
+                            }
+                            is StreamingSaveAndExitResult.Failure -> {
+                                RommStreamingApi.releaseSession(
+                                    client, origin, platform, save = false,
+                                    container = claim.container, claimedAt = claim.claimedAt,
+                                )
+                                Unit
+                            }
+                        }
+                    } else {
+                        RommStreamingApi.releaseSession(
+                            client, origin, platform, save = false,
+                            container = claim.container, claimedAt = claim.claimedAt,
+                        )
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                log.log(Level.WARNING, "Error releasing desktop streaming session", e)
+            }
+            _uiState.value = UiState.Idle
+        }
+    }
+
+    fun dismiss() {
+        val current = _uiState.value
+        if (current is UiState.Active || current is UiState.Claiming) {
+            endStream(save = false)
+        } else {
+            sessionJob?.cancel()
+            heartbeatJob?.cancel()
+            _uiState.value = UiState.Idle
+        }
+    }
+
+    /** Synchronous best-effort cleanup called when the desktop app closes. */
+    fun closeBlocking() {
+        sessionJob?.cancel()
+        heartbeatJob?.cancel()
+        destroyBrowserProcess()
+        val claim = activeClaim
+        if (claim != null && sessionReleased.compareAndSet(false, true)) {
+            activeClaim = null
+            val platform = claim.platform.ifBlank { activePlatform }
+            runCatching {
+                RommStreamingApi.saveAndExit(
+                    client = client,
+                    origin = activeOrigin,
+                    platform = platform,
+                    slot = 0,
+                    wait = false,
+                    container = claim.container,
+                    claimedAt = claim.claimedAt,
+                )
+            }
+        }
+        _uiState.value = UiState.Idle
+    }
+
+    private fun destroyBrowserProcess() {
+        val proc = browserProcess ?: return
+        browserProcess = null
+        runCatching {
+            if (proc.isAlive) proc.destroy()
+        }
+    }
+
+    companion object {
+        private val log: Logger = Logger.getLogger(DesktopStreamSessionManager::class.java.name)
+    }
+}

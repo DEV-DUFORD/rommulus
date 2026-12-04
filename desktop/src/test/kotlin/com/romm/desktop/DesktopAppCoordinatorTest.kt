@@ -1501,6 +1501,73 @@ class DesktopAppCoordinatorTest {
     }
 
     @Test
+    fun `settings adapter showStreamableGames round-trips and defaults true`(@TempDir dir: Path) {
+        val a = adapter(dir)
+        assertThat(a.showStreamableGames()).isTrue()
+        assertThat(a.showStreamableGamesFlow.value).isTrue()
+        a.setShowStreamableGames(false)
+        assertThat(a.showStreamableGames()).isFalse()
+        assertThat(a.showStreamableGamesFlow.value).isFalse()
+        a.setShowStreamableGames(true)
+        assertThat(a.showStreamableGames()).isTrue()
+        assertThat(a.showStreamableGamesFlow.value).isTrue()
+    }
+
+    @Test
+    fun `clearDownloadedGamesCache removes cached ROMs while preserving saves and firmware`(@TempDir dir: Path) {
+        val paths = dir.testRoot()
+        val c = DesktopAppCoordinator(
+            paths = paths,
+            secretBackend = FakeSecretBackend(),
+            appVersion = "test",
+            buildDefaultOrigin = "https://demo.romm.app",
+        )
+        val romDir = paths.romCacheDir().resolve("rom-42")
+        Files.createDirectories(romDir)
+        val romFile = romDir.resolve("game.gb")
+        Files.write(romFile, ByteArray(256))
+
+        val fwDir = paths.firmwareDir()
+        Files.createDirectories(fwDir)
+        val fwFile = fwDir.resolve("scph5501.bin")
+        Files.write(fwFile, ByteArray(64))
+
+        val saveFile = paths.dataDir.resolve("saves/demo/user/42/hash/autosave/srm.srm")
+        Files.createDirectories(saveFile.parent)
+        Files.write(saveFile, ByteArray(32))
+
+        c.contentIndexStore.upsert(
+            com.romm.androidtv.storage.records.ContentIndexRecord(
+                key = "ROM:demo:user:42:",
+                kind = com.romm.androidtv.storage.records.ContentIndexKind.ROM,
+                serverKey = "demo",
+                userKey = "user",
+                remoteId = 42L,
+                fileIdsKey = "",
+                contentHash = "hash",
+                absolutePath = romFile.toAbsolutePath().toString(),
+                sizeBytes = 256L,
+                lastAccessedEpochMs = 1L,
+                title = "Game",
+                platformDisplayName = "GB",
+                platformSlug = "gb",
+                fileName = "game.gb",
+            ),
+        ).getOrThrow()
+
+        assertThat(c.downloadedGamesCacheSizeBytes()).isEqualTo(256L)
+
+        val cleared = c.clearDownloadedGamesCache().getOrThrow()
+
+        assertThat(cleared).isEqualTo(1)
+        assertThat(Files.exists(romFile)).isFalse()
+        assertThat(c.downloadedGamesCacheSizeBytes()).isEqualTo(0L)
+        assertThat(c.downloadedGames()).isEmpty()
+        assertThat(Files.exists(fwFile)).isTrue()
+        assertThat(Files.exists(saveFile)).isTrue()
+    }
+
+    @Test
     fun `settings adapter video options persist globally`(@TempDir dir: Path) {
         val first = adapter(dir)
         first.setVideoOptions(scanlines = true, integerScaling = true, sharpFilter = false)

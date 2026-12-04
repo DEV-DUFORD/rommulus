@@ -6,6 +6,7 @@ import com.romm.androidtv.romm.RommSyncApi
 import com.romm.androidtv.romm.SaveConfirmResult
 import com.romm.androidtv.romm.SaveDownloadResult
 import com.romm.androidtv.romm.SaveListResult
+import com.romm.androidtv.romm.SaveSummaryResult
 import com.romm.androidtv.romm.SaveUploadRequest
 import com.romm.androidtv.romm.SaveUploadResult
 import com.romm.androidtv.romm.SyncCompleteRequest
@@ -42,6 +43,9 @@ class RommSyncApiGateway(private val client: OkHttpClient) : RommSyncGateway {
 
     override fun listSaves(origin: String, romId: Long, deviceId: String?): SaveListResult =
         RommSyncApi.listSaves(client, origin, romId, deviceId)
+
+    override fun fetchSaveSummary(origin: String, romId: Long): SaveSummaryResult =
+        RommSyncApi.fetchSaveSummary(client, origin, romId)
 
     override fun ingestPlaySessions(origin: String, request: PlaySessionIngestRequest): PlaySessionIngestResult =
         RommSyncApi.ingestPlaySessions(client, origin, request)

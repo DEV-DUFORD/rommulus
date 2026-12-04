@@ -26,12 +26,20 @@ data class SavePickerEntryUiModel(
     val isDefaultSelection: Boolean,
     /** Opaque RomM `content_hash`, carried through (not displayed) for adoption verification. */
     val contentHash: String? = null,
+    /** RomM 5.4+ save slot name (e.g. "autosave", "slot-1"). */
+    val slot: String? = null,
+    /** True when marked as favorite in RomM 5.4+. */
+    val isFavorite: Boolean = false,
+    /** Optional RomM 5.4+ labels attached to this save. */
+    val labels: List<String> = emptyList(),
 )
 
 /** Pure-UI model for the desktop save picker's full state. */
 data class SavePickerUiModel(
     val romTitle: String,
     val entries: List<SavePickerEntryUiModel>,
+    /** RomM 5.4+ slot names discovered from `/api/saves/summary` and the save list. */
+    val availableSlots: List<String> = emptyList(),
 )
 
 /** The save picker overlay's render state (null in the screen = closed). */
@@ -65,6 +73,9 @@ fun buildSavePickerEntries(
             updatedAtText = formatSaveTimestamp(save.updatedAt, nowEpochMs),
             isDefaultSelection = save.saveId == defaultId,
             contentHash = save.contentHash,
+            slot = save.slot,
+            isFavorite = save.isFavorite,
+            labels = save.labels,
         )
     }
 }
