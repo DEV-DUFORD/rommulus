@@ -1,5 +1,7 @@
 package com.romm.desktop.streaming
 
+import com.romm.androidtv.romm.JoinStreamResult
+import com.romm.androidtv.romm.JoinableStreamSession
 import com.romm.androidtv.romm.RommStreamingApi
 import com.romm.androidtv.romm.StreamResumeChoice
 import com.romm.androidtv.romm.StreamingClaimResult
@@ -65,6 +67,8 @@ class DesktopStreamSessionManager(
             val multiplayer: Boolean,
             val roomUrl: String,
             val claim: StreamingSessionClaim,
+            val isJoiner: Boolean = false,
+            val hostUsername: String? = null,
             val statusNotice: String? = null,
             val exiting: Boolean = false,
         ) : UiState
@@ -76,6 +80,7 @@ class DesktopStreamSessionManager(
             val message: String,
             val retryable: Boolean = true,
             val resumeChoice: StreamResumeChoice = StreamResumeChoice.Latest,
+            val joinSession: JoinableStreamSession? = null,
         ) : UiState
     }
 
@@ -106,6 +111,120 @@ class DesktopStreamSessionManager(
     private var lastWindowLaunchMs: Long = 0L
     private var sessionJob: Job? = null
     private var heartbeatJob: Job? = null
+
+    fun joinSession(session: JoinableStreamSession) {
+        val origin = originProvider().trim()
+        val label = session.label ?: session.platformDisplayName ?: session.platform.uppercase()
+        val title = session.romName ?: session.platformDisplayName ?: session.platform.uppercase()
+        val syntheticContainer = StreamingContainerConfig(
+            platform = session.platform,
+            host = "",
+            label = label,
+            supportsLiveStates = false,
+        )
+        if (origin.isBlank()) {
+            _uiState.value = UiState.Error(
+                romId = session.romId ?: -1L,
+                romTitle = title,
+                container = syntheticContainer,
+                multiplayer = true,
+                message = "RomM server address is not configured.",
+                retryable = false,
+                joinSession = session,
+            )
+            return
+        }
+
+        sessionJob?.cancel()
+        heartbeatJob?.cancel()
+        sessionReleased.set(true) // Joiners never own or release the host's container.
+        activeClaim = null
+        activeOrigin = origin
+        activePlatform = session.platform
+        val hostPrefix = session.hostUsername?.let { "$it's " }.orEmpty()
+        _uiState.value = UiState.Claiming(
+            romTitle = title,
+            containerLabel = label,
+            message = "Joining ${hostPrefix}multiplayer session for $title…",
+        )
+
+        sessionJob = scope.launch {
+            val joinResult = withContext(Dispatchers.IO) {
+                RommStreamingApi.joinSession(
+                    client = client,
+                    origin = origin,
+                    platform = session.platform,
+                    container = session.container,
+                )
+            }
+            when (joinResult) {
+                is JoinStreamResult.Success -> {
+                    val joined = joinResult.session
+                    val resolvedTitle = joined.romName?.takeIf(String::isNotBlank) ?: title
+                    val resolvedLabel = joined.label.ifBlank { label }
+                    val container = syntheticContainer.copy(platform = joined.platform, label = resolvedLabel)
+                    val resolvedUrl = RommStreamingApi.resolveRoomUrl(origin, joined.host)
+                    if (resolvedUrl == null) {
+                        _uiState.value = UiState.Error(
+                            romId = joined.romId ?: session.romId ?: -1L,
+                            romTitle = resolvedTitle,
+                            container = container,
+                            multiplayer = true,
+                            message = "Server returned an invalid room URL for this multiplayer session.",
+                            retryable = false,
+                            joinSession = session,
+                        )
+                        return@launch
+                    }
+                    val claimStub = StreamingSessionClaim(
+                        platform = joined.platform,
+                        container = session.container,
+                        label = resolvedLabel,
+                        romName = resolvedTitle,
+                        claimedAt = null,
+                    )
+                    val launchTargetUrl = startStreamProxy(
+                        origin = origin,
+                        romTitle = resolvedTitle,
+                        container = container,
+                        multiplayer = true,
+                        claim = claimStub,
+                        upstreamRoomUrl = resolvedUrl,
+                        isJoiner = true,
+                        hostUsername = session.hostUsername,
+                    ) ?: resolvedUrl
+                    lastWindowLaunchMs = System.currentTimeMillis()
+                    val launchRes = withContext(Dispatchers.IO) { launchWindow(launchTargetUrl) }
+                    trackBrowserProcess(launchRes.getOrNull())
+                    val notice = launchRes.exceptionOrNull()?.let {
+                        "Could not launch browser automatically (${it.message}). Use Re-open Stream Window."
+                    }
+                    _uiState.value = UiState.Active(
+                        romTitle = resolvedTitle,
+                        container = container,
+                        multiplayer = true,
+                        roomUrl = launchTargetUrl,
+                        claim = claimStub,
+                        isJoiner = true,
+                        hostUsername = session.hostUsername,
+                        statusNotice = notice,
+                    )
+                }
+                is JoinStreamResult.Failure -> {
+                    _uiState.value = UiState.Error(
+                        romId = session.romId ?: -1L,
+                        romTitle = title,
+                        container = syntheticContainer,
+                        multiplayer = true,
+                        message = joinResult.detail
+                            ?: "Could not join multiplayer session (${joinResult.error.name.lowercase().replace('_', ' ')}).",
+                        retryable = joinResult.httpCode != 404 && joinResult.httpCode != 403,
+                        joinSession = session,
+                    )
+                }
+            }
+        }
+    }
 
     fun startStream(
         romId: Long,
@@ -528,6 +647,8 @@ class DesktopStreamSessionManager(
         multiplayer: Boolean,
         claim: StreamingSessionClaim,
         upstreamRoomUrl: String,
+        isJoiner: Boolean = false,
+        hostUsername: String? = null,
     ): String? {
         stopStreamProxy()
         val platform = claim.platform.ifBlank { container.platform }
@@ -542,8 +663,10 @@ class DesktopStreamSessionManager(
                         romTitle = romTitle,
                         containerLabel = label,
                         multiplayer = multiplayer,
-                        supportsLiveStates = container.supportsLiveStates,
-                        maxSlots = container.capabilities.maxSlots,
+                        isJoiner = isJoiner,
+                        hostUsername = hostUsername,
+                        supportsLiveStates = !isJoiner && container.supportsLiveStates,
+                        maxSlots = if (isJoiner) 0 else container.capabilities.maxSlots,
                         initialBitrateKbps = preferredBitrateKbps,
                     )
                 },

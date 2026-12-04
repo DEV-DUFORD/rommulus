@@ -217,13 +217,18 @@ fun DesktopStreamOverlay(
                 val primaryFocus = remember { FocusRequester() }
                 LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
                 val retryAction = {
-                    manager.startStream(
-                        romId = current.romId,
-                        romTitle = current.romTitle,
-                        container = current.container,
-                        multiplayer = current.multiplayer,
-                        resumeChoice = current.resumeChoice,
-                    )
+                    val joinTarget = current.joinSession
+                    if (joinTarget != null) {
+                        manager.joinSession(joinTarget)
+                    } else {
+                        manager.startStream(
+                            romId = current.romId,
+                            romTitle = current.romTitle,
+                            container = current.container,
+                            multiplayer = current.multiplayer,
+                            resumeChoice = current.resumeChoice,
+                        )
+                    }
                 }
                 Column(
                     modifier = Modifier
@@ -282,7 +287,9 @@ fun DesktopStreamOverlay(
                     if (!showSaveStates && !showDisconnectConfirm) runCatching { primaryFocus.requestFocus() }
                 }
                 val label = current.container.label.ifBlank { current.container.platform.uppercase() }
-                val hasManualStateSlots = current.container.supportsLiveStates && current.container.capabilities.maxSlots > 0
+                val hasManualStateSlots = !current.isJoiner &&
+                    current.container.supportsLiveStates &&
+                    current.container.capabilities.maxSlots > 0
 
                 Column(
                     modifier = Modifier
@@ -298,10 +305,12 @@ fun DesktopStreamOverlay(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = if (current.multiplayer) {
-                            "Streaming via $label • Multiplayer"
-                        } else {
-                            "Streaming via $label"
+                        text = when {
+                            current.isJoiner && !current.hostUsername.isNullOrBlank() ->
+                                "Joined ${current.hostUsername}'s stream ($label)"
+                            current.isJoiner -> "Multiplayer stream ($label)"
+                            current.multiplayer -> "Streaming via $label • Multiplayer"
+                            else -> "Streaming via $label"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.romm300,
@@ -380,38 +389,50 @@ fun DesktopStreamOverlay(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        if (hasManualStateSlots) {
-                            val openStatesAction = { showSaveStates = true }
+                        if (current.isJoiner) {
+                            val leaveAction = { manager.endStream(save = false) }
                             TvOutlinedButton(
-                                onClick = openStatesAction,
+                                onClick = leaveAction,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .focusableItem("stream:save-states", navigator, openStatesAction),
+                                    .focusableItem("stream:leave", navigator, leaveAction),
                             ) {
-                                Text("Save States")
+                                Text("Leave Stream")
+                            }
+                        } else {
+                            if (hasManualStateSlots) {
+                                val openStatesAction = { showSaveStates = true }
+                                TvOutlinedButton(
+                                    onClick = openStatesAction,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusableItem("stream:save-states", navigator, openStatesAction),
+                                ) {
+                                    Text("Save States")
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+
+                            val saveExitAction = { manager.endStream(save = true) }
+                            TvOutlinedButton(
+                                onClick = saveExitAction,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusableItem("stream:save-exit", navigator, saveExitAction),
+                            ) {
+                                Text("Save & Exit")
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                        }
 
-                        val saveExitAction = { manager.endStream(save = true) }
-                        TvOutlinedButton(
-                            onClick = saveExitAction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusableItem("stream:save-exit", navigator, saveExitAction),
-                        ) {
-                            Text("Save & Exit")
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        val openDisconnectAction = { showDisconnectConfirm = true }
-                        TvOutlinedButton(
-                            onClick = openDisconnectAction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusableItem("stream:disconnect", navigator, openDisconnectAction),
-                        ) {
-                            Text("Disconnect (No Save)")
+                            val openDisconnectAction = { showDisconnectConfirm = true }
+                            TvOutlinedButton(
+                                onClick = openDisconnectAction,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusableItem("stream:disconnect", navigator, openDisconnectAction),
+                            ) {
+                                Text("Disconnect (No Save)")
+                            }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(

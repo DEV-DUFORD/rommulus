@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
@@ -47,6 +50,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,6 +61,7 @@ import com.romm.androidtv.library.LibraryRom
 import com.romm.androidtv.library.PlatformSummary
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.platform.currentDeviceProfile
+import com.romm.androidtv.romm.JoinableStreamSession
 
 /** Identifies the Home shelf that opened a game-detail screen. */
 enum class HomeShelf {
@@ -84,6 +89,8 @@ data class HomeShelfViewport(
 fun NativeHomeScreen(
     viewModel: HomeViewModel,
     onOpenGameDetail: (Long, HomeShelf, HomeShelfViewport) -> Unit,
+    joinableSessions: List<JoinableStreamSession> = emptyList(),
+    onJoinStream: (JoinableStreamSession) -> Unit = {},
     restoreFocusRomId: Long? = null,
     restoreFocusShelf: HomeShelf? = null,
     restoreShelfViewport: HomeShelfViewport? = null,
@@ -93,10 +100,12 @@ fun NativeHomeScreen(
     val uiState by viewModel.uiState.collectAsState()
     val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
     val homeListState = rememberLazyListState()
+    val hasLiveMultiplayer = joinableSessions.isNotEmpty()
 
-    LaunchedEffect(restoreFocusRomId, restoreFocusShelf) {
+    LaunchedEffect(restoreFocusRomId, restoreFocusShelf, hasLiveMultiplayer) {
         if (restoreFocusRomId != null && restoreFocusShelf != null) {
-            homeListState.scrollToItem(restoreFocusShelf.ordinal)
+            val indexOffset = if (hasLiveMultiplayer) 1 else 0
+            homeListState.scrollToItem(restoreFocusShelf.ordinal + indexOffset)
         }
     }
 
@@ -119,6 +128,14 @@ fun NativeHomeScreen(
         // grid fix — TV displays leave little/no margin for content sitting right at the edge).
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
+        if (hasLiveMultiplayer) {
+            item(key = "live-multiplayer-shelf") {
+                LiveMultiplayerShelf(
+                    sessions = joinableSessions,
+                    onJoin = onJoinStream,
+                )
+            }
+        }
         item {
             RomShelf(
                 title = "Continue Playing",
@@ -152,6 +169,142 @@ fun NativeHomeScreen(
                 onCardClick = { rom, viewport -> onOpenGameDetail(rom.id, HomeShelf.FAVORITES, viewport) },
             )
         }
+    }
+}
+
+private val LiveMultiplayerRed = Color(0xFFEF4444)
+
+@Composable
+private fun LiveMultiplayerShelf(
+    sessions: List<JoinableStreamSession>,
+    onJoin: (JoinableStreamSession) -> Unit,
+) {
+    val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
+    val cardWidth = if (portraitTouchLayout) 112.dp else 136.dp
+
+    Column(modifier = Modifier.padding(bottom = 28.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 16.dp, bottom = 12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(LiveMultiplayerRed),
+            )
+            Text(
+                text = "Live Multiplayer",
+                style = MaterialTheme.typography.titleMedium,
+                color = RommTvColors.TextPrimary,
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = if (portraitTouchLayout) 12.dp else 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (portraitTouchLayout) 12.dp else 16.dp),
+        ) {
+            items(sessions, key = { "${it.platform}:${it.container}:${it.claimedAt ?: ""}" }) { session ->
+                LiveMultiplayerCard(
+                    session = session,
+                    cardWidth = cardWidth,
+                    onClick = { onJoin(session) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveMultiplayerCard(
+    session: JoinableStreamSession,
+    cardWidth: Dp,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val title = session.romName ?: session.platformDisplayName ?: session.platform.uppercase()
+    val platformLabel = session.platformDisplayName ?: session.label ?: session.platform.uppercase()
+    val subtitle = if (!session.hostUsername.isNullOrBlank()) {
+        "Join ${session.hostUsername} • $platformLabel"
+    } else {
+        "Join • $platformLabel"
+    }
+
+    Column(
+        modifier = Modifier
+            .width(cardWidth)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(RommTvColors.NightLo)
+                .border(
+                    width = if (isFocused) 4.dp else 2.5.dp,
+                    color = if (isFocused) Color(0xFFF87171) else LiveMultiplayerRed,
+                    shape = RoundedCornerShape(10.dp),
+                ),
+        ) {
+            if (session.coverUrl != null) {
+                AsyncImage(
+                    model = session.coverUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RommTvColors.TextSecondary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(LiveMultiplayerRed)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "LIVE",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isFocused) Color(0xFFFCA5A5) else RommTvColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = RommTvColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -39,6 +39,8 @@ import com.romm.androidtv.onboarding.RemoveOldestClientToken
 import com.romm.androidtv.onboarding.ValidateRommServer
 import com.romm.androidtv.romm.DeviceRegistrationResult
 import com.romm.androidtv.romm.FirmwareStagingOutcome
+import com.romm.androidtv.romm.JoinableSessionsResult
+import com.romm.androidtv.romm.JoinableStreamSession
 import com.romm.androidtv.romm.RommApiError
 import com.romm.androidtv.romm.RommStreamingApi
 import com.romm.androidtv.romm.SaveConfirmResult
@@ -497,6 +499,9 @@ class DesktopAppCoordinator(
         private set
     private var streamingConfigOrigin: String? = null
     private val streamingConfigFlow = MutableStateFlow<StreamingConfig?>(null)
+    /** Active joinable multiplayer streaming sessions hosted by other users. */
+    var joinableStreamSessions by mutableStateOf<List<JoinableStreamSession>>(emptyList())
+        private set
     private val streamablePlatformSlugsFlow by lazy {
         kotlinx.coroutines.flow.combine(
             settingsAdapter.showStreamableGamesFlow,
@@ -551,6 +556,29 @@ class DesktopAppCoordinator(
                 streamingConfigFlow.value = result.config
             }
         }
+    }
+
+    suspend fun refreshJoinableStreamSessions() {
+        val origin = settingsAdapter.currentProfile().origin
+        if (origin.isBlank() || !settingsAdapter.showStreamableGames() || streamingConfig?.enabled != true) {
+            joinableStreamSessions = emptyList()
+            return
+        }
+        val record = sessionStorage.coherentRecord(origin)
+        if (record == null || record.kioskMode) {
+            joinableStreamSessions = emptyList()
+            return
+        }
+        val result = withContext(Dispatchers.IO) {
+            RommStreamingApi.fetchJoinableSessions(network.okHttpClient, origin)
+        }
+        if (result is JoinableSessionsResult.Success) {
+            joinableStreamSessions = result.sessions
+        }
+    }
+
+    fun joinStream(session: JoinableStreamSession) {
+        streamSessionManager.joinSession(session)
     }
 
     fun startStream(
@@ -1788,6 +1816,7 @@ class DesktopAppCoordinator(
         streamingConfig = null
         streamingConfigOrigin = null
         streamingConfigFlow.value = null
+        joinableStreamSessions = emptyList()
     }
 
     // ------------------------------------------------------------------ navigation

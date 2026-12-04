@@ -234,6 +234,7 @@ class MainActivity : ComponentActivity() {
     // RomM 5.1+ / 5.4+ remote container streaming config cached per origin.
     private var streamingConfig by mutableStateOf<com.romm.androidtv.romm.StreamingConfig?>(null)
     private var streamingConfigOrigin: String? = null
+    private var joinableSessions by mutableStateOf<List<com.romm.androidtv.romm.JoinableStreamSession>>(emptyList())
     private val streamingConfigFlow = kotlinx.coroutines.flow.MutableStateFlow<com.romm.androidtv.romm.StreamingConfig?>(null)
     private val streamablePlatformSlugsFlow: kotlinx.coroutines.flow.Flow<Set<String>> by lazy {
         kotlinx.coroutines.flow.combine(
@@ -807,6 +808,7 @@ class MainActivity : ComponentActivity() {
                         // a manual Back-out-of-WebView step to reach.
                         Log.d(TAG, "Startup: session valid, syncing cookies")
                         authRepository.syncCookiesToWebView(origin)
+                        refreshStreamingConfigIfNeeded()
                         if (savedInstanceState == null) {
                             currentScreen = Screen.NATIVE_HOME
                         }
@@ -1409,8 +1411,25 @@ class MainActivity : ComponentActivity() {
                                         current = com.romm.androidtv.library.ui.NavDestination.HOME,
                                         onNavigate = { destination -> currentScreen = destination.toScreen() },
                                     ) {
+                                        val showStreamableOnHome by settingsRepository.showStreamableGamesFlow.collectAsState()
+                                        LaunchedEffect(showStreamableOnHome, streamingConfig) {
+                                            if (streamingConfig == null) {
+                                                refreshStreamingConfigIfNeeded()
+                                                return@LaunchedEffect
+                                            }
+                                            if (!showStreamableOnHome || streamingConfig?.enabled != true) {
+                                                joinableSessions = emptyList()
+                                                return@LaunchedEffect
+                                            }
+                                            while (true) {
+                                                refreshJoinableSessionsOnce()
+                                                kotlinx.coroutines.delay(10_000L)
+                                            }
+                                        }
                                         com.romm.androidtv.library.ui.NativeHomeScreen(
                                             viewModel = homeViewModel,
+                                            joinableSessions = if (showStreamableOnHome) joinableSessions else emptyList(),
+                                            onJoinStream = ::launchJoinStreamingActivity,
                                             onOpenGameDetail = { romId, shelf, viewport ->
                                                 pendingGameCardFocusId = null
                                                 selectedRomId = romId
@@ -1719,6 +1738,38 @@ class MainActivity : ComponentActivity() {
             saveId = (choice as? com.romm.androidtv.romm.StreamResumeChoice.Save)?.saveId,
             startFresh = choice is com.romm.androidtv.romm.StreamResumeChoice.Fresh,
             multiplayer = multiplayer,
+        )
+        startActivity(intent)
+    }
+
+    private suspend fun refreshJoinableSessionsOnce() {
+        val session = sessionStore.current() ?: run {
+            joinableSessions = emptyList()
+            return
+        }
+        if (session.kioskMode || !settingsRepository.showStreamableGames()) {
+            joinableSessions = emptyList()
+            return
+        }
+        val res = withContext(Dispatchers.IO) {
+            com.romm.androidtv.romm.RommStreamingApi.fetchJoinableSessions(
+                nativeOkHttpClient,
+                session.origin,
+            )
+        }
+        if (res is com.romm.androidtv.romm.JoinableSessionsResult.Success) {
+            joinableSessions = res.sessions
+        } else if (res is com.romm.androidtv.romm.JoinableSessionsResult.Failure) {
+            Log.w(TAG, "refreshJoinableSessionsOnce: failed error=${res.error} code=${res.httpCode}")
+        }
+    }
+
+    private fun launchJoinStreamingActivity(session: com.romm.androidtv.romm.JoinableStreamSession) {
+        val origin = sessionStore.current()?.origin ?: return
+        val intent = com.romm.androidtv.streaming.StreamingActivity.createJoinIntent(
+            context = this,
+            origin = origin,
+            session = session,
         )
         startActivity(intent)
     }

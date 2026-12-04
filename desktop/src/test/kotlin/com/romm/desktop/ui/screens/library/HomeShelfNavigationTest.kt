@@ -33,4 +33,17 @@ class HomeShelfNavigationTest {
         assertThat(homeShelfNavigationTarget("favorite:1", shelves, moveDown = true)).isNull()
         assertThat(homeShelfNavigationTarget("nav:HOME", shelves, moveDown = true)).isNull()
     }
+
+    @Test
+    fun `navigation moves between live multiplayer shelf and continue playing`() {
+        val withLive = listOf(
+            HomeShelfNavigationSnapshot(HomeShelf.LIVE_MULTIPLAYER, listOf("home:live:n64:c1"), 0),
+        ) + shelves
+
+        assertThat(homeShelfNavigationTarget("home:live:n64:c1", withLive, moveDown = true))
+            .isEqualTo(HomeShelfNavigationTarget(HomeShelf.CONTINUE_PLAYING, 0, "continue:1"))
+        assertThat(homeShelfNavigationTarget("continue:1", withLive, moveDown = false))
+            .isEqualTo(HomeShelfNavigationTarget(HomeShelf.LIVE_MULTIPLAYER, 0, "home:live:n64:c1"))
+        assertThat(homeShelfNavigationTarget("home:live:n64:c1", withLive, moveDown = false)).isNull()
+    }
 }

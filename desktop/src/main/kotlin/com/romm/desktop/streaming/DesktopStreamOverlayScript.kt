@@ -28,6 +28,8 @@ internal object DesktopStreamOverlayScript {
         val romTitle: String,
         val containerLabel: String,
         val multiplayer: Boolean,
+        val isJoiner: Boolean = false,
+        val hostUsername: String? = null,
         val supportsLiveStates: Boolean,
         val maxSlots: Int,
         val initialBitrateKbps: Int?,
@@ -66,6 +68,8 @@ internal object DesktopStreamOverlayScript {
     romTitle: ${jsString(config.romTitle)},
     containerLabel: ${jsString(config.containerLabel)},
     multiplayer: ${config.multiplayer},
+    isJoiner: ${config.isJoiner},
+    hostUsername: ${config.hostUsername?.let(::jsString) ?: "null"},
     slotCount: $slotCount,
     initialBitrateKbps: $bitrateVal
   };
@@ -168,6 +172,93 @@ internal object DesktopStreamOverlayScript {
   window.__rommulusPaused = false;
   window.__rommulusWaitRelease = false;
 
+  // Capture Webstation's room WebSocket (Worker or direct WS) so hosts can assign
+  // multiplayer controller ports 1-4 right from the Pause Menu with a controller.
+  var roomSocket = null;
+  function filterParticipants(viewers) {
+    if (!Array.isArray(viewers)) return [];
+    return viewers.filter(function(v) {
+      return v && v.publicId && v.online && v.permission !== 'readonly';
+    }).map(function(v) {
+      return {
+        publicId: String(v.publicId),
+        username: v.username ? String(v.username) : 'Player',
+        permission: v.permission ? String(v.permission) : 'participant',
+        slot: (typeof v.slot === 'number' && v.slot >= 1 && v.slot <= 4) ? v.slot : null
+      };
+    });
+  }
+  function handleRoomJson(raw) {
+    if (typeof raw !== 'string') return;
+    try {
+      var d = JSON.parse(raw);
+      if (d && d.type === 'state_update' && Array.isArray(d.viewers)) {
+        state.participants = filterParticipants(d.viewers);
+        if (state.open) renderMenu();
+      }
+    } catch (e) {}
+  }
+  if (typeof Worker !== 'undefined' && Worker.prototype && Worker.prototype.postMessage) {
+    var origWorkerPost = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(msg) {
+      try {
+        if (msg && msg.type === 'open' && typeof msg.url === 'string' && msg.url.indexOf('/ws/room') !== -1) {
+          if (!this.__rommHooked) {
+            this.__rommHooked = true;
+            roomSocket = { kind: 'worker', target: this };
+            this.addEventListener('message', function(ev) {
+              var payload = ev && ev.data;
+              if (payload && payload.type === 'message' && typeof payload.data === 'string') {
+                handleRoomJson(payload.data);
+              }
+            });
+          }
+        }
+      } catch (e) {}
+      return origWorkerPost.apply(this, arguments);
+    };
+  }
+  if (typeof WebSocket !== 'undefined') {
+    var OrigWS = window.WebSocket;
+    function WrappedWS(url, protocols) {
+      var ws = arguments.length > 1 ? new OrigWS(url, protocols) : new OrigWS(url);
+      try {
+        if (String(url).indexOf('/ws/room') !== -1) {
+          roomSocket = { kind: 'ws', target: ws };
+          ws.addEventListener('message', function(ev) {
+            if (ev && typeof ev.data === 'string') handleRoomJson(ev.data);
+          });
+        }
+      } catch (e) {}
+      return ws;
+    }
+    WrappedWS.prototype = OrigWS.prototype;
+    WrappedWS.CONNECTING = OrigWS.CONNECTING;
+    WrappedWS.OPEN = OrigWS.OPEN;
+    WrappedWS.CLOSING = OrigWS.CLOSING;
+    WrappedWS.CLOSED = OrigWS.CLOSED;
+    window.WebSocket = WrappedWS;
+  }
+  function assignRoomSlot(publicId, slot) {
+    if (!roomSocket || !roomSocket.target || !publicId) return false;
+    var payload = JSON.stringify({
+      action: 'assign_slot',
+      viewer_public_id: String(publicId),
+      slot: (slot === null || slot === undefined) ? null : Number(slot)
+    });
+    try {
+      if (roomSocket.kind === 'worker') {
+        roomSocket.target.postMessage({ type: 'send', data: payload });
+        return true;
+      }
+      if (roomSocket.kind === 'ws' && roomSocket.target.readyState === 1) {
+        roomSocket.target.send(payload);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   var BITRATE_OPTIONS = [
     { label: 'Auto (Default)', kbps: null },
     { label: '2 Mbps', kbps: 2000 },
@@ -194,10 +285,12 @@ internal object DesktopStreamOverlayScript {
 
   var state = {
     open: false,
-    view: 'main', // 'main' | 'bitrate' | 'resolution' | 'states' | 'disconnect'
+    view: 'main', // 'main' | 'ports' | 'assignPort' | 'bitrate' | 'resolution' | 'states' | 'disconnect'
     selectedIndex: 0,
     selectedBitrateKbps: CFG.initialBitrateKbps,
     selectedResolution: null,
+    participants: [],
+    assignPortNumber: 1,
     notice: null,
     exiting: false
   };
@@ -248,16 +341,88 @@ internal object DesktopStreamOverlayScript {
       }
       var resLabel = state.selectedResolution ? state.selectedResolution.shortLabel : 'Auto';
       var list = [
-        { label: 'Resume', primary: true, action: function() { closeMenu(); } },
+        { label: 'Resume', primary: true, action: function() { closeMenu(); } }
+      ];
+      if (!CFG.isJoiner && (CFG.multiplayer || state.participants.length > 1)) {
+        var waiting = state.participants.filter(function(p) { return p.slot == null; }).length;
+        var portsLabel = waiting > 0
+          ? ('Controller Ports (' + waiting + ' waiting)')
+          : (state.participants.length > 0 ? ('Controller Ports (' + state.participants.length + ' online)') : 'Controller Ports');
+        list.push({ label: portsLabel, action: function() { switchView('ports'); } });
+      }
+      list.push(
         { label: 'Video Bitrate: ' + brLabel, action: function() { switchView('bitrate'); } },
         { label: 'Stream Resolution: ' + resLabel, action: function() { switchView('resolution'); } }
-      ];
-      if (CFG.slotCount > 0) {
-        list.push({ label: 'Live Save States', action: function() { switchView('states'); } });
+      );
+      if (CFG.isJoiner) {
+        list.push({ label: 'Leave Stream', danger: true, action: function() { triggerExit(false); } });
+      } else {
+        if (CFG.slotCount > 0) {
+          list.push({ label: 'Live Save States', action: function() { switchView('states'); } });
+        }
+        list.push({ label: 'Save & Exit', action: function() { triggerExit(true); } });
+        list.push({ label: 'Disconnect (No Save)', danger: true, action: function() { switchView('disconnect'); } });
       }
-      list.push({ label: 'Save & Exit', action: function() { triggerExit(true); } });
-      list.push({ label: 'Disconnect (No Save)', danger: true, action: function() { switchView('disconnect'); } });
       return list;
+    }
+    if (state.view === 'ports') {
+      var pItems = [];
+      for (var p = 1; p <= 4; p++) {
+        (function(port) {
+          var holder = null;
+          for (var j = 0; j < state.participants.length; j++) {
+            if (state.participants[j].slot === port) { holder = state.participants[j]; break; }
+          }
+          var pLabel = holder
+            ? ('Port ' + port + ': ' + holder.username + (holder.permission === 'controller' ? ' (Host)' : ''))
+            : ('Port ' + port + ': Unassigned');
+          pItems.push({
+            label: pLabel,
+            primary: !!holder,
+            action: function() {
+              state.assignPortNumber = port;
+              switchView('assignPort');
+            }
+          });
+        })(p);
+      }
+      pItems.push({ label: 'Back', action: function() { switchView('main'); } });
+      return pItems;
+    }
+    if (state.view === 'assignPort') {
+      var portNum = state.assignPortNumber || 1;
+      var aItems = [];
+      var currentHolder = null;
+      state.participants.forEach(function(pt) {
+        var isCur = pt.slot === portNum;
+        if (isCur) currentHolder = pt;
+        var hostTag = pt.permission === 'controller' ? ' (Host)' : '';
+        var otherTag = (!isCur && pt.slot != null) ? (' • Port ' + pt.slot) : '';
+        aItems.push({
+          label: (isCur ? '✓ ' : '') + pt.username + hostTag + otherTag,
+          primary: isCur,
+          action: function() {
+            assignRoomSlot(pt.publicId, portNum);
+            state.notice = 'Assigned Port ' + portNum + ' to ' + pt.username;
+            switchView('ports');
+          }
+        });
+      });
+      if (currentHolder) {
+        (function(holder) {
+          aItems.push({
+            label: 'Unassign Port ' + portNum,
+            danger: true,
+            action: function() {
+              assignRoomSlot(holder.publicId, null);
+              state.notice = 'Unassigned Port ' + portNum;
+              switchView('ports');
+            }
+          });
+        })(currentHolder);
+      }
+      aItems.push({ label: 'Back', action: function() { switchView('ports'); } });
+      return aItems;
     }
     if (state.view === 'bitrate') {
       var bItems = BITRATE_OPTIONS.map(function(opt) {
@@ -421,15 +586,31 @@ internal object DesktopStreamOverlayScript {
     var itemsEl = document.getElementById('rommulus-pause-items');
 
     var viewTitle = CFG.romTitle;
-    if (state.view === 'bitrate') viewTitle = 'Video Bitrate';
+    if (state.view === 'ports') viewTitle = 'Controller Ports';
+    else if (state.view === 'assignPort') viewTitle = 'Assign Port ' + (state.assignPortNumber || 1);
+    else if (state.view === 'bitrate') viewTitle = 'Video Bitrate';
     else if (state.view === 'resolution') viewTitle = 'Stream Resolution';
     else if (state.view === 'states') viewTitle = 'Live Save States';
     else if (state.view === 'disconnect') viewTitle = 'Disconnect Without Saving?';
 
     titleEl.textContent = viewTitle;
-    subEl.textContent = state.view === 'disconnect'
-      ? 'Unsaved progress in this streaming session may be lost.'
+    var streamSub = CFG.isJoiner
+      ? (CFG.hostUsername ? ('Joined ' + CFG.hostUsername + "'s stream (" + CFG.containerLabel + ')') : ('Joined multiplayer stream (' + CFG.containerLabel + ')'))
       : ('Streaming via ' + CFG.containerLabel + (CFG.multiplayer ? ' • Multiplayer' : ''));
+    if (state.view === 'ports') {
+      var waitingNames = state.participants.filter(function(p) { return p.slot == null; }).map(function(p) { return p.username; });
+      subEl.textContent = waitingNames.length > 0
+        ? ('Unassigned players: ' + waitingNames.join(', '))
+        : 'Select a port (1–4) to assign it to a connected player.';
+    } else if (state.view === 'assignPort') {
+      subEl.textContent = state.participants.length > 0
+        ? ('Choose who controls Player ' + (state.assignPortNumber || 1) + '.')
+        : 'Waiting for players to connect to the room…';
+    } else {
+      subEl.textContent = state.view === 'disconnect'
+        ? 'Unsaved progress in this streaming session may be lost.'
+        : streamSub;
+    }
 
     if (state.notice) {
       noticeEl.textContent = state.notice;
@@ -485,7 +666,9 @@ internal object DesktopStreamOverlayScript {
 
   function handleBack() {
     if (!state.open || state.exiting) return;
-    if (state.view !== 'main') {
+    if (state.view === 'assignPort') {
+      switchView('ports');
+    } else if (state.view !== 'main') {
       switchView('main');
     } else {
       closeMenu();

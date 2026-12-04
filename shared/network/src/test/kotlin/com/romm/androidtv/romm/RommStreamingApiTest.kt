@@ -193,4 +193,53 @@ class RommStreamingApiTest {
         )
         assertThat(compatibleResult).isEqualTo(null to 88L)
     }
+
+    @Test
+    fun `fetchJoinableSessions parses live multiplayer sessions and resolves cover URLs`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{
+                    "sessions": [{
+                        "container": "dolphin-1",
+                        "label": "Dolphin",
+                        "platform": "wii",
+                        "rom_id": 202,
+                        "rom_name": "Mario Kart Wii",
+                        "host_username": "alice",
+                        "claimed_at": "2026-12-04T20:00:00Z",
+                        "platform_display_name": "Wii",
+                        "path_cover_large": "/assets/romm/resources/roms/202/cover/big.png"
+                    }]
+                }""",
+            ),
+        )
+        val res = RommStreamingApi.fetchJoinableSessions(client, baseUrl()) as JoinableSessionsResult.Success
+        assertThat(res.sessions).hasSize(1)
+        val s = res.sessions.single()
+        assertThat(s.container).isEqualTo("dolphin-1")
+        assertThat(s.platform).isEqualTo("wii")
+        assertThat(s.romName).isEqualTo("Mario Kart Wii")
+        assertThat(s.hostUsername).isEqualTo("alice")
+        assertThat(s.coverUrl).isEqualTo("${baseUrl()}/assets/romm/resources/roms/202/cover/big.png")
+
+        // Older servers returning 404 degrade cleanly to empty list.
+        server.enqueue(MockResponse().setResponseCode(404))
+        val empty = RommStreamingApi.fetchJoinableSessions(client, baseUrl()) as JoinableSessionsResult.Success
+        assertThat(empty.sessions).isEmpty()
+    }
+
+    @Test
+    fun `joinSession posts to platform join endpoint with container query and parses room URL`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"platform":"wii","host":"/streaming-1/?join=abc","label":"Dolphin","rom_id":202,"rom_name":"Mario Kart Wii"}""",
+            ),
+        )
+        val joined = RommStreamingApi.joinSession(client, baseUrl(), "wii", "dolphin-1") as JoinStreamResult.Success
+        val req = server.takeRequest()
+        assertThat(req.method).isEqualTo("POST")
+        assertThat(req.path).isEqualTo("/api/streaming/sessions/wii/join?container=dolphin-1")
+        assertThat(joined.session.host).isEqualTo("/streaming-1/?join=abc")
+        assertThat(joined.session.romName).isEqualTo("Mario Kart Wii")
+    }
 }

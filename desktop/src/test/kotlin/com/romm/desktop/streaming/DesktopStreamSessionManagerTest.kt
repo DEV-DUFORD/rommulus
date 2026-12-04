@@ -104,4 +104,47 @@ class DesktopStreamSessionManagerTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `overlay script marks joiner config and renders Leave Stream`() {
+        val script = DesktopStreamOverlayScript.render(
+            DesktopStreamOverlayScript.Config(
+                controlToken = "tok",
+                romTitle = "Mario Kart 64",
+                containerLabel = "N64",
+                multiplayer = true,
+                isJoiner = true,
+                hostUsername = "alice",
+                supportsLiveStates = false,
+                maxSlots = 0,
+                initialBitrateKbps = 8000,
+            ),
+        )
+
+        assertThat(script).contains("isJoiner: true")
+        assertThat(script).contains("hostUsername: \"alice\"")
+        assertThat(script).contains("Leave Stream")
+        assertThat(script).contains("Joined ' + CFG.hostUsername")
+    }
+
+    @Test
+    fun `overlay script includes multiplayer room socket hook and Controller Ports menu`() {
+        val script = DesktopStreamOverlayScript.render(
+            DesktopStreamOverlayScript.Config(
+                controlToken = "tok",
+                romTitle = "Mario Kart Wii",
+                containerLabel = "Dolphin",
+                multiplayer = true,
+                isJoiner = false,
+                supportsLiveStates = true,
+                maxSlots = 7,
+                initialBitrateKbps = null,
+            ),
+        )
+
+        assertThat(script).contains("Controller Ports")
+        assertThat(script).contains("assign_slot")
+        assertThat(script).contains("/ws/room")
+        assertThat(script).contains("Unassign Port ")
+    }
 }

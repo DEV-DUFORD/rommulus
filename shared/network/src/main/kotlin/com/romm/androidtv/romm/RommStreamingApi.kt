@@ -120,6 +120,46 @@ sealed interface StreamStateListResult {
     data class Failure(val error: RommApiError, val httpCode: Int? = null) : StreamStateListResult
 }
 
+/**
+ * Active multiplayer streaming session hosted by another user on the RomM server
+ * (`GET /api/streaming/sessions/joinable`), carrying enough ROM metadata to render
+ * a live-multiplayer cover tile without extra per-session requests.
+ */
+data class JoinableStreamSession(
+    val container: String,
+    val label: String?,
+    val platform: String,
+    val romId: Long?,
+    val romName: String?,
+    val hostUsername: String?,
+    val claimedAt: String?,
+    val platformDisplayName: String?,
+    val coverUrl: String?,
+)
+
+sealed interface JoinableSessionsResult {
+    data class Success(val sessions: List<JoinableStreamSession>) : JoinableSessionsResult
+    data class Failure(val error: RommApiError, val httpCode: Int? = null) : JoinableSessionsResult
+}
+
+/** Room URL & metadata returned when joining an ongoing multiplayer session (`POST .../join`). */
+data class JoinedStreamSession(
+    val platform: String,
+    val host: String,
+    val label: String,
+    val romId: Long?,
+    val romName: String?,
+)
+
+sealed interface JoinStreamResult {
+    data class Success(val session: JoinedStreamSession) : JoinStreamResult
+    data class Failure(
+        val error: RommApiError,
+        val httpCode: Int? = null,
+        val detail: String? = null,
+    ) : JoinStreamResult
+}
+
 data class StreamingSaveAndExitInfo(
     val status: String,
     val saved: Boolean,
@@ -247,6 +287,36 @@ internal data class ServerStateJson(
 )
 
 @JsonClass(generateAdapter = false)
+internal data class JoinableSessionJson(
+    val container: String = "",
+    val label: String? = null,
+    val platform: String? = null,
+    val rom_id: Long? = null,
+    val rom_name: String? = null,
+    val host_username: String? = null,
+    val claimed_at: String? = null,
+    val platform_id: Long? = null,
+    val platform_display_name: String? = null,
+    val path_cover_small: String? = null,
+    val path_cover_large: String? = null,
+    val url_cover: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
+internal data class JoinableSessionsResponseJson(
+    val sessions: List<JoinableSessionJson>? = null,
+)
+
+@JsonClass(generateAdapter = false)
+internal data class JoinedSessionResponseJson(
+    val platform: String = "",
+    val host: String = "",
+    val label: String = "",
+    val rom_id: Long? = null,
+    val rom_name: String? = null,
+)
+
+@JsonClass(generateAdapter = false)
 internal data class SaveAndExitRequestJson(
     val slot: Int = 0,
     val wait: Boolean = true,
@@ -302,6 +372,8 @@ object RommStreamingApi {
     private val statusResponseAdapter = moshi.adapter<SessionStatusResponseJson>()
     private val statePicksAdapter = moshi.adapter<StreamStatePicksJson>()
     private val stateListAdapter = moshi.adapter<List<ServerStateJson>>()
+    private val joinableSessionsAdapter = moshi.adapter<JoinableSessionsResponseJson>()
+    private val joinedSessionAdapter = moshi.adapter<JoinedSessionResponseJson>()
     private val saveExitRequestAdapter = moshi.adapter<SaveAndExitRequestJson>()
     private val saveExitResponseAdapter = moshi.adapter<SaveAndExitResponseJson>()
     private val slotControlRequestAdapter = moshi.adapter<SlotControlRequestJson>()
@@ -497,6 +569,106 @@ object RommStreamingApi {
                 }
                 null to picked?.saveId
             }
+        }
+    }
+
+    /**
+     * `GET /api/streaming/sessions/joinable` — lists active multiplayer sessions hosted by
+     * other users that the current user can join. Returns an empty list cleanly on 404/405
+     * (older RomM servers without multiplayer joinable sessions).
+     */
+    fun fetchJoinableSessions(
+        client: OkHttpClient,
+        origin: String,
+        romId: Long? = null,
+    ): JoinableSessionsResult {
+        val base = streamingUrl(origin, "sessions/joinable")
+            ?: return JoinableSessionsResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val url = base.toHttpUrlOrNull()?.newBuilder()?.apply {
+            romId?.let { addQueryParameter("rom_id", it.toString()) }
+        }?.build()?.toString()
+            ?: return JoinableSessionsResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val request = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 404 || response.code == 405) {
+                    return JoinableSessionsResult.Success(emptyList())
+                }
+                classifyResponse(response)?.let {
+                    return JoinableSessionsResult.Failure(it, response.code)
+                }
+                val body = response.body?.string()
+                val json = body?.let { runCatching { joinableSessionsAdapter.fromJson(it.trim()) }.getOrNull() }
+                    ?: return JoinableSessionsResult.Failure(RommApiError.PARSE_ERROR, response.code)
+                val sessions = json.sessions.orEmpty().mapNotNull { s ->
+                    val platform = s.platform?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    val rawCover = s.path_cover_large?.takeIf(String::isNotBlank)
+                        ?: s.path_cover_small?.takeIf(String::isNotBlank)
+                        ?: s.url_cover?.takeIf(String::isNotBlank)
+                    val coverUrl = rawCover?.let { resolveRoomUrl(origin, it) ?: it.takeIf { u -> u.startsWith("http://") || u.startsWith("https://") } }
+                    JoinableStreamSession(
+                        container = s.container,
+                        label = s.label?.takeIf(String::isNotBlank),
+                        platform = platform,
+                        romId = s.rom_id,
+                        romName = s.rom_name?.takeIf(String::isNotBlank),
+                        hostUsername = s.host_username?.takeIf(String::isNotBlank),
+                        claimedAt = s.claimed_at?.takeIf(String::isNotBlank),
+                        platformDisplayName = s.platform_display_name?.takeIf(String::isNotBlank),
+                        coverUrl = coverUrl,
+                    )
+                }
+                JoinableSessionsResult.Success(sessions)
+            }
+        } catch (e: IOException) {
+            JoinableSessionsResult.Failure(classifyIOException(e))
+        }
+    }
+
+    /**
+     * `POST /api/streaming/sessions/{platform}/join` — joins an ongoing multiplayer session
+     * hosted by another user. Requires only `roms.read`; the caller receives a room URL and
+     * cannot control the host's container or save states.
+     */
+    fun joinSession(
+        client: OkHttpClient,
+        origin: String,
+        platform: String,
+        container: String? = null,
+    ): JoinStreamResult {
+        val base = streamingUrl(origin, "sessions/$platform/join")
+            ?: return JoinStreamResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val url = base.toHttpUrlOrNull()?.newBuilder()?.apply {
+            container?.takeIf(String::isNotBlank)?.let { addQueryParameter("container", it) }
+        }?.build()?.toString()
+            ?: return JoinStreamResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val builder = Request.Builder()
+            .url(url)
+            .post("".toRequestBody(null))
+        csrfTokenFor(client, url)?.let { builder.header("X-CSRFToken", it) }
+
+        return try {
+            client.newCall(builder.build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val json = runCatching { joinedSessionAdapter.fromJson(body.trim()) }.getOrNull()
+                        ?: return JoinStreamResult.Failure(RommApiError.PARSE_ERROR, response.code)
+                    JoinStreamResult.Success(
+                        JoinedStreamSession(
+                            platform = json.platform.ifBlank { platform },
+                            host = json.host,
+                            label = json.label,
+                            romId = json.rom_id,
+                            romName = json.rom_name,
+                        ),
+                    )
+                } else {
+                    val err = classifyResponse(response) ?: RommApiError.SERVER_ERROR
+                    JoinStreamResult.Failure(err, response.code, extractDetailMessage(body))
+                }
+            }
+        } catch (e: IOException) {
+            JoinStreamResult.Failure(classifyIOException(e))
         }
     }
 
