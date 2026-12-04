@@ -1974,11 +1974,8 @@ class MainActivity : ComponentActivity() {
                         ) {
                             is com.romm.androidtv.romm.StreamStateListResult.Success -> {
                                 val selectedStateId = (currentChoice as? com.romm.androidtv.romm.StreamResumeChoice.State)?.stateId
-                                val defaultStateId = when {
-                                    currentChoice is com.romm.androidtv.romm.StreamResumeChoice.Fresh ||
-                                        currentChoice is com.romm.androidtv.romm.StreamResumeChoice.Save -> null
-                                    selectedStateId != null && stRes.states.any { it.stateId == selectedStateId } -> selectedStateId
-                                    else -> stRes.states.firstOrNull { it.isNative }?.stateId ?: stRes.states.firstOrNull()?.stateId
+                                val defaultStateId = selectedStateId?.takeIf { id ->
+                                    stRes.states.any { it.stateId == id }
                                 }
                                 stRes.states.map { st ->
                                     com.romm.androidtv.library.ui.StreamStatePickerEntryUiModel(

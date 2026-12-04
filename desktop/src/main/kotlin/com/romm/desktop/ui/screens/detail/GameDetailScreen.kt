@@ -1507,7 +1507,7 @@ private fun SavePickerOverlay(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             SavePickerFilterChip(
-                                label = "Resume Latest",
+                                label = "Latest Save",
                                 selected = model.currentStreamChoice is StreamResumeChoice.Latest,
                                 focusKey = "save-picker:stream-latest",
                                 onClick = latestAction,

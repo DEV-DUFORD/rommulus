@@ -218,11 +218,11 @@ private fun SavePickerContent(
             ) {
                 if (model.currentStreamChoice is StreamResumeChoice.Latest) {
                     TvButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Latest) }) {
-                        Text("Resume Latest")
+                        Text("Latest Save")
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Latest) }) {
-                        Text("Resume Latest")
+                        Text("Latest Save")
                     }
                 }
                 if (model.currentStreamChoice is StreamResumeChoice.Fresh) {

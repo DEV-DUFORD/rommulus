@@ -56,8 +56,9 @@ class DesktopStreamSessionManagerTest {
         val client = OkHttpClient()
         val origin = "http://127.0.0.1:${server.address.port}"
         try {
+            // Latest defaults to booting fresh with latest save file (never auto-loading a save state)
             assertThat(RommStreamingApi.resolveClaimTargets(client, origin, 277L, wiiContainer, StreamResumeChoice.Latest))
-                .isEqualTo(44L to null)
+                .isEqualTo(null to null)
             assertThat(RommStreamingApi.resolveClaimTargets(client, origin, 277L, wiiContainer, StreamResumeChoice.Fresh))
                 .isEqualTo(null to null)
             assertThat(RommStreamingApi.resolveClaimTargets(client, origin, 277L, wiiContainer, StreamResumeChoice.State(28L, "older.state")))
@@ -75,10 +76,10 @@ class DesktopStreamSessionManagerTest {
     }
 
     @Test
-    fun `resolveClaimTargets falls back to newest matching server save when no native state exists`() {
+    fun `resolveClaimTargets Latest boots with newest matching server save and never auto-loads a save state`() {
         val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         server.createContext("/api/streaming/states/277") { ex ->
-            val body = """{"native":[],"pickable":[]}""".toByteArray(Charsets.UTF_8)
+            val body = """{"native":[44],"pickable":[44]}""".toByteArray(Charsets.UTF_8)
             ex.responseHeaders.add("Content-Type", "application/json")
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }

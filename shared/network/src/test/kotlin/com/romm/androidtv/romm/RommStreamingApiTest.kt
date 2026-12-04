@@ -159,7 +159,6 @@ class RommStreamingApiTest {
             importKinds = listOf("save"),
         )
         // 1. Only an incompatible mupen64plus_next .zip save exists -> must NOT auto-select it.
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"native":[],"pickable":[]}"""))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """[{"id":77,"file_name":"Super Mario 64 (USA).zip","emulator":"mupen64plus_next","updated_at":"2026-09-15T19:02:36Z"}]""",
@@ -174,8 +173,7 @@ class RommStreamingApiTest {
         )
         assertThat(incompatibleResult).isEqualTo(null to null)
 
-        // 2. When a compatible .srm save exists alongside the .zip -> selects the .srm save.
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"native":[],"pickable":[]}"""))
+        // 2. When a compatible .srm save exists alongside the .zip -> selects the .srm save (never a save state).
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """[

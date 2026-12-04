@@ -95,10 +95,10 @@ data class RommStreamStateInfo(
 
 /** User's chosen resume target for an upcoming remote container stream launch. */
 sealed interface StreamResumeChoice {
-    /** Automatically resume the newest native server state (or fallback save if supported). */
+    /** Boot the game fresh with the latest compatible save file / memory card (no save state). */
     data object Latest : StreamResumeChoice
 
-    /** Start the streamed game fresh without loading any server save state. */
+    /** Start the streamed game fresh without loading any server save file or save state. */
     data object Fresh : StreamResumeChoice
 
     /** Resume a specific server save state (`state_id`). */
@@ -108,8 +108,8 @@ sealed interface StreamResumeChoice {
     data class Save(val saveId: Long, val label: String) : StreamResumeChoice
 
     fun summaryLabel(): String = when (this) {
-        Latest -> "Latest server state"
-        Fresh -> "Start fresh (no state)"
+        Latest -> "Latest save file"
+        Fresh -> "Start fresh (no save)"
         is State -> label
         is Save -> label
     }
@@ -517,14 +517,13 @@ object RommStreamingApi {
     }
 
     /**
-     * Resolves `(stateId, saveId)` for `POST /api/streaming/sessions` according to [choice],
-     * mirroring RomM 5.4's browser streaming client:
-     *  - [StreamResumeChoice.Fresh] → `(null, null)` (boots clean without restoring a state)
-     *  - [StreamResumeChoice.State] → `(stateId, null)`
-     *  - [StreamResumeChoice.Save]  → `(null, saveId)`
-     *  - [StreamResumeChoice.Latest] → newest native state from `/api/streaming/states/{romId}`,
-     *    falling back to newest matching server save when no native state exists and
-     *    `container.supportsSavePicker` is true.
+     * Resolves `(stateId, saveId)` for `POST /api/streaming/sessions` according to [choice]:
+     *  - [StreamResumeChoice.Latest] → boots fresh with the latest compatible server save file
+     *    (`(null, saveId)` when `container.supportsSavePicker` is true, or `(null, null)` for
+     *    memory-card containers); never auto-loads a save state.
+     *  - [StreamResumeChoice.Fresh] → `(null, null)` (boots clean without restoring a save/state)
+     *  - [StreamResumeChoice.State] → `(stateId, null)` (explicitly chosen save state)
+     *  - [StreamResumeChoice.Save]  → `(null, saveId)` (explicitly chosen save file)
      */
     fun resolveClaimTargets(
         client: OkHttpClient,
@@ -537,13 +536,7 @@ object RommStreamingApi {
         is StreamResumeChoice.State -> choice.stateId to null
         is StreamResumeChoice.Save -> null to choice.saveId
         StreamResumeChoice.Latest -> {
-            val stateId = when (val res = fetchStates(client, origin, romId)) {
-                is StreamingStatesResult.Success -> res.picks.nativeStateIds.firstOrNull()
-                is StreamingStatesResult.Failure -> null
-            }
-            if (stateId != null) {
-                stateId to null
-            } else if (!container.supportsSavePicker) {
+            if (!container.supportsSavePicker) {
                 null to null
             } else {
                 val saves = when (val res = RommSyncApi.listSaves(client, origin, romId)) {

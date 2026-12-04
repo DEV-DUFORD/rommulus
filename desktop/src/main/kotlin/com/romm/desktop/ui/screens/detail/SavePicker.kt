@@ -72,11 +72,7 @@ fun buildStreamStateEntries(
     nowEpochMs: Long = System.currentTimeMillis(),
 ): List<StreamStateEntryUiModel> {
     val selectedStateId = (currentChoice as? StreamResumeChoice.State)?.stateId
-    val defaultId = when {
-        currentChoice is StreamResumeChoice.Fresh || currentChoice is StreamResumeChoice.Save -> null
-        selectedStateId != null && states.any { it.stateId == selectedStateId } -> selectedStateId
-        else -> states.firstOrNull { it.isNative }?.stateId ?: states.firstOrNull()?.stateId
-    }
+    val defaultId = selectedStateId?.takeIf { id -> states.any { it.stateId == id } }
     return states.map { st ->
         StreamStateEntryUiModel(
             stateId = st.stateId,
