@@ -557,11 +557,13 @@ class DesktopAppCoordinator(
         container: StreamingContainerConfig,
         multiplayer: Boolean = false,
     ) {
+        val chosenSave = chosenSaves.remove(romId)
         streamSessionManager.startStream(
             romId = romId,
             romTitle = romTitle,
             container = container,
             multiplayer = multiplayer,
+            explicitSaveId = chosenSave?.saveId,
         )
     }
 
