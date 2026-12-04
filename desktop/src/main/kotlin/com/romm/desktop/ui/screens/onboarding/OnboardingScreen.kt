@@ -153,6 +153,8 @@ fun OnboardingScreen(
                     onLogin = presenter::onLogin,
                     onRemoveOldestDeviceAndRetry = presenter::onRemoveOldestDeviceAndRetry,
                     onRetryQrLogin = presenter::onRetryQrLogin,
+                    backLabel = if (coordinator.onboardingReturnToSettings) "Back to Settings" else "Back",
+                    onBack = { coordinator.handleOnboardingBack(presenter) },
                 )
             }
         }
@@ -316,6 +318,8 @@ private fun CredentialsStep(
     onLogin: () -> Unit,
     onRemoveOldestDeviceAndRetry: () -> Unit,
     onRetryQrLogin: () -> Unit,
+    backLabel: String,
+    onBack: () -> Unit,
 ) {
     val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
@@ -391,11 +395,19 @@ private fun CredentialsStep(
         if (loading) {
             LoadingIndicator()
         } else {
-            TvButton(
-                onClick = onLogin,
-                modifier = Modifier.focusableItem("onboarding:login", navigator, onLogin),
-            ) {
-                Text("Log in")
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvButton(
+                    onClick = onLogin,
+                    modifier = Modifier.focusableItem("onboarding:login", navigator, onLogin),
+                ) {
+                    Text("Log in")
+                }
+                TvOutlinedButton(
+                    onClick = onBack,
+                    modifier = Modifier.focusableItem("onboarding:back", navigator, onBack),
+                ) {
+                    Text(backLabel)
+                }
             }
         }
 
@@ -445,6 +457,13 @@ private fun CredentialsStep(
                 onRetry = onRetryQrLogin,
                 modifier = Modifier.width(420.dp),
             )
+            Spacer(modifier = Modifier.height(16.dp))
+            TvOutlinedButton(
+                onClick = onBack,
+                modifier = Modifier.focusableItem("onboarding:back-oidc", navigator, onBack),
+            ) {
+                Text(backLabel)
+            }
         }
     } else {
         // Desktop is always wide enough for the two-pane layout (form + QR panel side by side).

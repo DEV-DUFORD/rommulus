@@ -1,6 +1,9 @@
 package com.romm.desktop.streaming
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,16 +32,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.romm.desktop.ui.components.LocalRommulusColors
 import com.romm.desktop.ui.components.TvButton
 import com.romm.desktop.ui.components.TvOutlinedButton
+import com.romm.desktop.ui.navigation.LocalFocusNavigator
+import com.romm.desktop.ui.navigation.focusableItem
 
 /**
  * Full-window overlay rendered inside [com.romm.desktop.RommulusDesktopApp] whenever a
@@ -45,6 +54,7 @@ import com.romm.desktop.ui.components.TvOutlinedButton
  * active, or surfacing an error. Mirrors Android's `StreamingActivity` UX.
  */
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 fun DesktopStreamOverlay(
     manager: DesktopStreamSessionManager,
     modifier: Modifier = Modifier,
@@ -53,19 +63,52 @@ fun DesktopStreamOverlay(
     if (state is DesktopStreamSessionManager.UiState.Idle) return
 
     val colors = LocalRommulusColors.current
-    var showSaveStates by remember(state) { mutableStateOf(false) }
-    var showDisconnectConfirm by remember(state) { mutableStateOf(false) }
+    val navigator = LocalFocusNavigator.current
+    val focusManager = LocalFocusManager.current
+    val focusOverrideOwner = remember { Any() }
+    val overlayFocusRequester = remember { FocusRequester() }
+
+    // Key sub-menu / confirm state on the active session claim identity (not `state`),
+    // so statusNotice updates during Save/Load State do not dismiss the Save States view.
+    val activeSessionKey = (state as? DesktopStreamSessionManager.UiState.Active)?.claim
+    var showSaveStates by remember(activeSessionKey) { mutableStateOf(false) }
+    var showDisconnectConfirm by remember(activeSessionKey) { mutableStateOf(false) }
+
+    val handleOverlayBack = {
+        when {
+            showDisconnectConfirm -> showDisconnectConfirm = false
+            showSaveStates -> showSaveStates = false
+            manager.uiState.value is DesktopStreamSessionManager.UiState.Active -> Unit
+            else -> manager.dismiss()
+        }
+    }
+
+    DisposableEffect(navigator, focusManager, focusOverrideOwner) {
+        navigator.installSpatialFocusOverride(
+            owner = focusOverrideOwner,
+            moveFocus = focusManager::moveFocus,
+            onBack = { handleOverlayBack() },
+        )
+        onDispose { navigator.removeSpatialFocusOverride(focusOverrideOwner) }
+    }
+    LaunchedEffect(Unit) { runCatching { overlayFocusRequester.requestFocus() } }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.80f)),
+            .background(Color.Black.copy(alpha = 0.80f))
+            .focusProperties { exit = { FocusRequester.Cancel } }
+            .focusGroup()
+            .focusRequester(overlayFocusRequester)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         contentAlignment = Alignment.Center,
     ) {
         when (val current = state) {
             DesktopStreamSessionManager.UiState.Idle -> Unit
 
             is DesktopStreamSessionManager.UiState.Claiming -> {
+                val cancelFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
                 Column(
                     modifier = Modifier
                         .widthIn(max = 500.dp)
@@ -90,7 +133,12 @@ fun DesktopStreamOverlay(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(20.dp))
-                    TvOutlinedButton(onClick = manager::dismiss) {
+                    TvOutlinedButton(
+                        onClick = manager::dismiss,
+                        modifier = Modifier
+                            .focusRequester(cancelFocus)
+                            .focusableItem("stream:cancel-claim", navigator, manager::dismiss),
+                    ) {
                         Text("Cancel")
                     }
                 }
@@ -99,6 +147,24 @@ fun DesktopStreamOverlay(
             is DesktopStreamSessionManager.UiState.MemoryCardPrompt -> {
                 val adoptFocus = remember { FocusRequester() }
                 LaunchedEffect(Unit) { runCatching { adoptFocus.requestFocus() } }
+                val adoptAction = {
+                    manager.startStream(
+                        romId = current.romId,
+                        romTitle = current.romTitle,
+                        container = current.container,
+                        multiplayer = current.multiplayer,
+                        cardImport = "adopt",
+                    )
+                }
+                val discardAction = {
+                    manager.startStream(
+                        romId = current.romId,
+                        romTitle = current.romTitle,
+                        container = current.container,
+                        multiplayer = current.multiplayer,
+                        cardImport = "discard",
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .widthIn(max = 560.dp)
@@ -124,33 +190,23 @@ fun DesktopStreamOverlay(
                     Spacer(modifier = Modifier.height(20.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvButton(
-                            onClick = {
-                                manager.startStream(
-                                    romId = current.romId,
-                                    romTitle = current.romTitle,
-                                    container = current.container,
-                                    multiplayer = current.multiplayer,
-                                    cardImport = "adopt",
-                                )
-                            },
-                            modifier = Modifier.focusRequester(adoptFocus),
+                            onClick = adoptAction,
+                            modifier = Modifier
+                                .focusRequester(adoptFocus)
+                                .focusableItem("stream:card-adopt", navigator, adoptAction),
                         ) {
                             Text("Adopt Memory Card")
                         }
                         TvOutlinedButton(
-                            onClick = {
-                                manager.startStream(
-                                    romId = current.romId,
-                                    romTitle = current.romTitle,
-                                    container = current.container,
-                                    multiplayer = current.multiplayer,
-                                    cardImport = "discard",
-                                )
-                            },
+                            onClick = discardAction,
+                            modifier = Modifier.focusableItem("stream:card-discard", navigator, discardAction),
                         ) {
                             Text("Discard & Start Fresh")
                         }
-                        TvOutlinedButton(onClick = manager::dismiss) {
+                        TvOutlinedButton(
+                            onClick = manager::dismiss,
+                            modifier = Modifier.focusableItem("stream:card-cancel", navigator, manager::dismiss),
+                        ) {
                             Text("Cancel")
                         }
                     }
@@ -160,6 +216,14 @@ fun DesktopStreamOverlay(
             is DesktopStreamSessionManager.UiState.Error -> {
                 val primaryFocus = remember { FocusRequester() }
                 LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
+                val retryAction = {
+                    manager.startStream(
+                        romId = current.romId,
+                        romTitle = current.romTitle,
+                        container = current.container,
+                        multiplayer = current.multiplayer,
+                    )
+                }
                 Column(
                     modifier = Modifier
                         .widthIn(max = 540.dp)
@@ -184,25 +248,25 @@ fun DesktopStreamOverlay(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (current.retryable) {
                             TvButton(
-                                onClick = {
-                                    manager.startStream(
-                                        romId = current.romId,
-                                        romTitle = current.romTitle,
-                                        container = current.container,
-                                        multiplayer = current.multiplayer,
-                                    )
-                                },
-                                modifier = Modifier.focusRequester(primaryFocus),
+                                onClick = retryAction,
+                                modifier = Modifier
+                                    .focusRequester(primaryFocus)
+                                    .focusableItem("stream:error-retry", navigator, retryAction),
                             ) {
                                 Text("Retry")
                             }
-                            TvOutlinedButton(onClick = manager::dismiss) {
+                            TvOutlinedButton(
+                                onClick = manager::dismiss,
+                                modifier = Modifier.focusableItem("stream:error-back", navigator, manager::dismiss),
+                            ) {
                                 Text("Back")
                             }
                         } else {
                             TvButton(
                                 onClick = manager::dismiss,
-                                modifier = Modifier.focusRequester(primaryFocus),
+                                modifier = Modifier
+                                    .focusRequester(primaryFocus)
+                                    .focusableItem("stream:error-back", navigator, manager::dismiss),
                             ) {
                                 Text("Back")
                             }
@@ -213,8 +277,11 @@ fun DesktopStreamOverlay(
 
             is DesktopStreamSessionManager.UiState.Active -> {
                 val primaryFocus = remember { FocusRequester() }
-                LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
+                LaunchedEffect(activeSessionKey, showSaveStates) {
+                    if (!showSaveStates) runCatching { primaryFocus.requestFocus() }
+                }
                 val label = current.container.label.ifBlank { current.container.platform.uppercase() }
+                val hasManualStateSlots = current.container.supportsLiveStates && current.container.capabilities.maxSlots > 0
 
                 Column(
                     modifier = Modifier
@@ -257,9 +324,8 @@ fun DesktopStreamOverlay(
                         ) {
                             CircularProgressIndicator(color = colors.romm500)
                         }
-                    } else if (showSaveStates && current.container.supportsLiveStates) {
-                        val maxSlots = current.container.capabilities.maxSlots
-                        val slots = if (maxSlots > 0) (1..maxSlots.coerceAtMost(5)).toList() else listOf(1)
+                    } else if (showSaveStates && hasManualStateSlots) {
+                        val slots = (1..current.container.capabilities.maxSlots.coerceAtMost(5)).toList()
                         Text(
                             text = "Live Save States",
                             style = MaterialTheme.typography.titleMedium,
@@ -267,61 +333,82 @@ fun DesktopStreamOverlay(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         slots.forEach { slot ->
+                            val saveAction = { manager.performSlotControl(isSave = true, slot = slot) }
+                            val loadAction = { manager.performSlotControl(isSave = false, slot = slot) }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 TvOutlinedButton(
-                                    onClick = { manager.performSlotControl(isSave = true, slot = slot) },
-                                    modifier = Modifier.weight(1f),
+                                    onClick = saveAction,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusableItem("stream:save-slot-$slot", navigator, saveAction),
                                 ) {
                                     Text("Save #$slot")
                                 }
                                 TvOutlinedButton(
-                                    onClick = { manager.performSlotControl(isSave = false, slot = slot) },
-                                    modifier = Modifier.weight(1f),
+                                    onClick = loadAction,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusableItem("stream:load-slot-$slot", navigator, loadAction),
                                 ) {
                                     Text("Load #$slot")
                                 }
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                         }
+                        val backFromStatesAction = { showSaveStates = false }
                         TvOutlinedButton(
-                            onClick = { showSaveStates = false },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = backFromStatesAction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusableItem("stream:states-back", navigator, backFromStatesAction),
                         ) {
                             Text("Back")
                         }
                     } else {
                         TvButton(
                             onClick = manager::reopenStreamWindow,
-                            modifier = Modifier.fillMaxWidth().focusRequester(primaryFocus),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(primaryFocus)
+                                .focusableItem("stream:reopen", navigator, manager::reopenStreamWindow),
                         ) {
                             Text("Re-open Stream Window")
                         }
                         Spacer(modifier = Modifier.height(8.dp))
 
-                        if (current.container.supportsLiveStates) {
+                        if (hasManualStateSlots) {
+                            val openStatesAction = { showSaveStates = true }
                             TvOutlinedButton(
-                                onClick = { showSaveStates = true },
-                                modifier = Modifier.fillMaxWidth(),
+                                onClick = openStatesAction,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusableItem("stream:save-states", navigator, openStatesAction),
                             ) {
                                 Text("Save States")
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                         }
 
+                        val saveExitAction = { manager.endStream(save = true) }
                         TvOutlinedButton(
-                            onClick = { manager.endStream(save = true) },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = saveExitAction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusableItem("stream:save-exit", navigator, saveExitAction),
                         ) {
                             Text("Save & Exit")
                         }
                         Spacer(modifier = Modifier.height(8.dp))
 
+                        val openDisconnectAction = { showDisconnectConfirm = true }
                         TvOutlinedButton(
-                            onClick = { showDisconnectConfirm = true },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = openDisconnectAction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusableItem("stream:disconnect", navigator, openDisconnectAction),
                         ) {
                             Text("Disconnect (No Save)")
                         }

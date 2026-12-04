@@ -259,6 +259,20 @@ class DesktopStreamSessionManager(
             delay(STATUS_POLL_INTERVAL_MS)
         }
 
+        if (sessionReleased.compareAndSet(false, true)) {
+            activeClaim = null
+            withContext(Dispatchers.IO) {
+                RommStreamingApi.releaseSession(
+                    client = client,
+                    origin = origin,
+                    platform = platform,
+                    save = false,
+                    reason = "startup_timeout",
+                    container = claim.container,
+                    claimedAt = claim.claimedAt,
+                )
+            }
+        }
         _uiState.value = UiState.Error(
             romId = romId,
             romTitle = romTitle,

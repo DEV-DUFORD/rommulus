@@ -395,10 +395,13 @@ private fun GameDetailContent(
                     },
                     onWatchVideoClick = {
                         launchScope.launch(Dispatchers.IO) {
-                            coordinator.openVideoPreview(
+                            val result = coordinator.openVideoPreview(
                                 videoUrl = section.data.videoUrl,
                                 youtubeVideoId = section.data.youtubeVideoId,
                             )
+                            result.onFailure { err ->
+                                saveActionMessage = err.message ?: "Could not open gameplay video."
+                            }
                         }
                     },
                     onPlayClick = {
@@ -906,18 +909,27 @@ private fun GameDetailBody(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    SaveStatusLine(
-                        state = saveUiState,
-                        isOffline = isOffline,
-                        serverAvailability = serverSaveAvailability,
-                        loadedSaveFileName = loadedSaveFileName,
-                        actionMessage = saveActionMessage,
-                        onSyncNow = onSaveSyncNow,
-                        onKeepLocal = onSaveKeepLocal,
-                        onKeepServer = onSaveKeepServer,
-                        onViewQuarantine = onViewQuarantine,
-                    )
+                    if (playEnabled) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SaveStatusLine(
+                            state = saveUiState,
+                            isOffline = isOffline,
+                            serverAvailability = serverSaveAvailability,
+                            loadedSaveFileName = loadedSaveFileName,
+                            actionMessage = saveActionMessage,
+                            onSyncNow = onSaveSyncNow,
+                            onKeepLocal = onSaveKeepLocal,
+                            onKeepServer = onSaveKeepServer,
+                            onViewQuarantine = onViewQuarantine,
+                        )
+                    } else if (saveActionMessage != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = saveActionMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PlayButtonErrorColor,
+                        )
+                    }
                 }
             }
         }
@@ -1564,7 +1576,7 @@ private fun DesktopStreamButton(
                     Modifier
                 },
             )
-            .padding(horizontal = 24.dp, vertical = 14.dp),
+            .padding(horizontal = 24.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1607,7 +1619,7 @@ private fun DesktopVideoPreviewButton(
                     Modifier
                 },
             )
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

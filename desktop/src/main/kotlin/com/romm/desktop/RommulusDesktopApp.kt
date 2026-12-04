@@ -176,17 +176,17 @@ fun RommulusDesktopApp(
             val focusManager = LocalFocusManager.current
             val handleBack = {
                 if (!focusNavigator.handleBack()) {
-                    val destination = if (coordinator.appMode == AppMode.MAIN) {
-                        topLevelNavDestination(coordinator.currentScreen)
+                    if (coordinator.appMode == AppMode.ONBOARDING) {
+                        coordinator.handleOnboardingBack(coordinator.onboardingPresenter())
                     } else {
-                        null
-                    }
-                    if (destination != null && !focusNavigator.isFocused(destination.focusKey)) {
-                        focusNavigator.focusItem(destination.focusKey)
-                    } else if (destination != DesktopNavDestination.HOME) {
-                        coordinator.onBack()
-                        if (destination != null) {
-                            focusNavigator.focusItem(DesktopNavDestination.HOME.focusKey)
+                        val destination = topLevelNavDestination(coordinator.currentScreen)
+                        if (destination != null && !focusNavigator.isFocused(destination.focusKey)) {
+                            focusNavigator.focusItem(destination.focusKey)
+                        } else if (destination != DesktopNavDestination.HOME) {
+                            coordinator.onBack()
+                            if (destination != null) {
+                                focusNavigator.focusItem(DesktopNavDestination.HOME.focusKey)
+                            }
                         }
                     }
                 }

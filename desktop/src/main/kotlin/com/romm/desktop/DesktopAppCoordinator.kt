@@ -1690,7 +1690,8 @@ class DesktopAppCoordinator(
         enterMainMode()
     }
 
-    private var onboardingReturnToSettings: Boolean = false
+    var onboardingReturnToSettings by mutableStateOf(false)
+        private set
 
     /** Opens the onboarding Credentials/QR/OIDC screen from Settings while preserving the current session on Back. */
     fun openQrOrOidcLoginFromSettings() {
