@@ -146,4 +146,51 @@ class RommStreamingApiTest {
         assertThat(exit.info.saved).isTrue()
         assertThat(exit.info.released).isTrue()
     }
+
+    @Test
+    fun `resolveClaimTargets skips incompatible zip saves from other emulators for RetroArch`() {
+        val container = StreamingContainerConfig(
+            platform = "n64",
+            host = "/streaming-1",
+            label = "RA Mupen64Plus-Next",
+            emulator = "retroarch",
+            supportsSavePicker = true,
+            supportsLiveStates = true,
+            importKinds = listOf("save"),
+        )
+        // 1. Only an incompatible mupen64plus_next .zip save exists -> must NOT auto-select it.
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"native":[],"pickable":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":77,"file_name":"Super Mario 64 (USA).zip","emulator":"mupen64plus_next","updated_at":"2026-09-15T19:02:36Z"}]""",
+            ),
+        )
+        val incompatibleResult = RommStreamingApi.resolveClaimTargets(
+            client = client,
+            origin = baseUrl(),
+            romId = 155L,
+            container = container,
+            choice = StreamResumeChoice.Latest,
+        )
+        assertThat(incompatibleResult).isEqualTo(null to null)
+
+        // 2. When a compatible .srm save exists alongside the .zip -> selects the .srm save.
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"native":[],"pickable":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[
+                    {"id":77,"file_name":"Super Mario 64 (USA).zip","emulator":"mupen64plus_next","updated_at":"2026-09-15T19:02:36Z"},
+                    {"id":88,"file_name":"Super Mario 64 (USA).srm","emulator":"mupen64plus_next","updated_at":"2026-09-14T19:02:36Z"}
+                ]""",
+            ),
+        )
+        val compatibleResult = RommStreamingApi.resolveClaimTargets(
+            client = client,
+            origin = baseUrl(),
+            romId = 155L,
+            container = container,
+            choice = StreamResumeChoice.Latest,
+        )
+        assertThat(compatibleResult).isEqualTo(null to 88L)
+    }
 }

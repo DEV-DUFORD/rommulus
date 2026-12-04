@@ -313,10 +313,14 @@ private fun SavePickerContent(
     }
 
     val hasEntries = if (showingStreamStates) model.streamStates.isNotEmpty() else visibleEntries.isNotEmpty()
-    LaunchedEffect(firstEntryReady, firstChipReady, hasEntries) {
+    var initialFocusApplied by remember(model) { mutableStateOf(false) }
+    LaunchedEffect(firstEntryReady, firstChipReady, hasEntries, initialFocusApplied) {
+        if (initialFocusApplied) return@LaunchedEffect
         if (hasEntries && firstEntryReady) {
+            initialFocusApplied = true
             runCatching { firstEntryFocusRequester.requestFocus() }
         } else if (!hasEntries && firstChipReady) {
+            initialFocusApplied = true
             runCatching { firstChipFocusRequester.requestFocus() }
         }
     }

@@ -488,11 +488,11 @@ object RommStreamingApi {
                         sorted.firstOrNull {
                             it.fileName.endsWith(".srm", ignoreCase = true) ||
                                 (it.emulator?.lowercase() == containerEmu && it.fileName.endsWith(".zip", ignoreCase = true))
-                        } ?: sorted.firstOrNull()
+                        }
                     containerEmu != null ->
                         sorted.firstOrNull {
                             it.emulator?.lowercase() == containerEmu && it.fileName.endsWith(".zip", ignoreCase = true)
-                        } ?: sorted.firstOrNull()
+                        }
                     else -> sorted.firstOrNull()
                 }
                 null to picked?.saveId

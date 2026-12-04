@@ -1244,7 +1244,7 @@ private fun StreamPauseMenuOverlay(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (supportsLiveStates) {
+                if (supportsLiveStates && maxSlots > 0) {
                     TvOutlinedButton(
                         onClick = {
                             lastFocusedSubMenu = StreamingActivity.StreamSubMenu.SAVE_STATES
