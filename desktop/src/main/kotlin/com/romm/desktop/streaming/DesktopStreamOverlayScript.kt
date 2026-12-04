@@ -110,7 +110,7 @@ internal object DesktopStreamOverlayScript {
       id: gp.id,
       index: gp.index,
       connected: gp.connected,
-      timestamp: gp.timestamp,
+      timestamp: performance.now(),
       mapping: gp.mapping,
       axes: axes,
       buttons: btns,
