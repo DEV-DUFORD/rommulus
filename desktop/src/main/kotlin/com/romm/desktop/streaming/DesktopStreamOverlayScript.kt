@@ -1,0 +1,623 @@
+package com.romm.desktop.streaming
+
+/**
+ * Generates the self-contained JavaScript injected into proxied Webstation/Selkies
+ * streaming pages (`/__rommulus/overlay.js`).
+ *
+ * Responsibilities:
+ *  1. Runs in BOTH the outer Webstation frame and the inner `#session-frame` Selkies iframe
+ *     (both same-origin on `http://127.0.0.1:<port>`):
+ *       - Wraps `navigator.getGamepads()` so that while the RomMulus Pause Menu is open
+ *         (or waiting for buttons to release on resume), Selkies receives neutral/released
+ *         gamepad snapshots and NEVER acts on pause-menu navigation.
+ *       - Injects CSS hiding Webstation & Selkies web chrome (`#video-grid`, `#chat-dock`,
+ *         `#dashboard-root`) and hides the remote OS cursor while playing.
+ *  2. In the top window only (`window === window.top`):
+ *       - Renders a full-featured RomMulus In-Stream Pause Menu directly over the live video
+ *         (matching Android v0.4.0's `StreamingActivity`: Resume, Video Bitrate presets,
+ *         4:3 & 16:9 Stream Resolution presets, Live Save States, Save & Exit, Disconnect).
+ *       - Polls the raw physical Gamepad API directly for `L3 + R3` (buttons 10 + 11) to toggle
+ *         the pause menu, and drives menu navigation with D-pad/stick/A/B (plus keyboard/mouse).
+ *       - Talks back to `DesktopStreamProxy` (`/__rommulus/api/...`) using the per-session
+ *         bearer header `X-Rommulus-Token`.
+ */
+internal object DesktopStreamOverlayScript {
+
+    data class Config(
+        val controlToken: String,
+        val romTitle: String,
+        val containerLabel: String,
+        val multiplayer: Boolean,
+        val supportsLiveStates: Boolean,
+        val maxSlots: Int,
+        val initialBitrateKbps: Int?,
+    )
+
+    private fun jsString(value: String): String = buildString(value.length + 2) {
+        append('"')
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '<' -> append("\\u003c")
+                '>' -> append("\\u003e")
+                else -> append(ch)
+            }
+        }
+        append('"')
+    }
+
+    fun render(config: Config): String {
+        val hasManualSlots = config.supportsLiveStates && config.maxSlots > 0
+        val slotCount = if (hasManualSlots) config.maxSlots.coerceAtMost(5) else 0
+        val bitrateVal = config.initialBitrateKbps?.toString() ?: "null"
+
+        return """
+(function() {
+  'use strict';
+  if (window.__rommulusOverlayInstalled) return;
+  window.__rommulusOverlayInstalled = true;
+
+  var CFG = {
+    token: ${jsString(config.controlToken)},
+    romTitle: ${jsString(config.romTitle)},
+    containerLabel: ${jsString(config.containerLabel)},
+    multiplayer: ${config.multiplayer},
+    slotCount: $slotCount,
+    initialBitrateKbps: $bitrateVal
+  };
+
+  // ── 1. Hide Webstation / Selkies chrome & remote cursor (Android v0.4.0 parity) ──
+  function injectHideCss() {
+    if (document.getElementById('romm-hide-stream-chrome')) return;
+    var st = document.createElement('style');
+    st.id = 'romm-hide-stream-chrome';
+    st.textContent =
+      '#video-grid,#chat-dock,#chat-peek,#video-toggle-handle,#touch-opacity-popover,#dashboard-root{' +
+        'display:none!important;visibility:hidden!important;pointer-events:none!important;}' +
+      '#content,#session-frame{width:100vw!important;height:100vh!important;inset:0!important;border:0!important;}' +
+      'body:not(.rommulus-menu-open),body:not(.rommulus-menu-open) canvas,body:not(.rommulus-menu-open) video{' +
+        'cursor:none!important;}' +
+      'body>canvas[style*="999999"]{display:none!important;visibility:hidden!important;}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+  injectHideCss();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', injectHideCss, { once: true });
+  }
+
+  // ── 2. Neutralizing navigator.getGamepads() gate (runs in top + child iframes) ──
+  var origGetGamepads = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : function() { return []; };
+
+  function makeNeutralGamepad(gp) {
+    if (!gp) return null;
+    var btns = [];
+    for (var i = 0; i < (gp.buttons ? gp.buttons.length : 0); i++) {
+      btns.push({ pressed: false, touched: false, value: 0 });
+    }
+    var axes = [];
+    for (var j = 0; j < (gp.axes ? gp.axes.length : 0); j++) {
+      axes.push(0);
+    }
+    return {
+      id: gp.id,
+      index: gp.index,
+      connected: gp.connected,
+      timestamp: gp.timestamp,
+      mapping: gp.mapping,
+      axes: axes,
+      buttons: btns,
+      vibrationActuator: gp.vibrationActuator || null
+    };
+  }
+
+  function isGameInputBlocked() {
+    try {
+      return !!(window.top && (window.top.__rommulusPaused || window.top.__rommulusWaitRelease));
+    } catch (e) {
+      return !!(window.__rommulusPaused || window.__rommulusWaitRelease);
+    }
+  }
+
+  if (navigator.getGamepads) {
+    var wrappedGetGamepads = function() {
+      var raw = origGetGamepads();
+      try {
+        if (window.top && typeof window.top.__rommulusFeedGamepads === 'function') {
+          window.top.__rommulusFeedGamepads(raw);
+        }
+      } catch (e) {}
+      if (!isGameInputBlocked()) return raw;
+      var out = [];
+      for (var i = 0; i < raw.length; i++) {
+        out.push(makeNeutralGamepad(raw[i]));
+      }
+      return out;
+    };
+    try {
+      Object.defineProperty(navigator, 'getGamepads', {
+        configurable: true,
+        writable: true,
+        value: wrappedGetGamepads
+      });
+    } catch (e) {
+      navigator.getGamepads = wrappedGetGamepads;
+    }
+  }
+
+  // Child iframes (#session-frame / Selkies) forward toggle/menu keyboard events to top window
+  // and block keyboard leakage into the game while the pause menu is open.
+  if (window !== window.top) {
+    window.addEventListener('keydown', function(ev) {
+      try {
+        if (window.top && typeof window.top.__rommulusHandleKey === 'function') {
+          if (window.top.__rommulusHandleKey(ev)) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        }
+      } catch (e) {}
+    }, true);
+    return;
+  }
+
+  // ── 3. Top-window RomMulus In-Stream Pause Menu ──
+  window.__rommulusPaused = false;
+  window.__rommulusWaitRelease = false;
+
+  var BITRATE_OPTIONS = [
+    { label: 'Auto (Default)', kbps: null },
+    { label: '2 Mbps', kbps: 2000 },
+    { label: '4 Mbps', kbps: 4000 },
+    { label: '8 Mbps', kbps: 8000 },
+    { label: '12 Mbps', kbps: 12000 },
+    { label: '16 Mbps', kbps: 16000 },
+    { label: '20 Mbps', kbps: 20000 }
+  ];
+
+  var RESOLUTION_OPTIONS = [
+    { label: '1280 × 720 (16:9 — Default)', shortLabel: '1280×720', width: 1280, height: 720 },
+    { label: '1920 × 1080 (16:9)', shortLabel: '1920×1080', width: 1920, height: 1080 },
+    { label: '1440 × 1080 (4:3)', shortLabel: '1440×1080 (4:3)', width: 1440, height: 1080 },
+    { label: '1280 × 960 (4:3)', shortLabel: '1280×960 (4:3)', width: 1280, height: 960 },
+    { label: '1024 × 768 (4:3)', shortLabel: '1024×768 (4:3)', width: 1024, height: 768 },
+    { label: '800 × 600 (4:3)', shortLabel: '800×600 (4:3)', width: 800, height: 600 },
+    { label: '640 × 480 (4:3)', shortLabel: '640×480 (4:3)', width: 640, height: 480 },
+    { label: '1366 × 768 (16:9)', shortLabel: '1366×768', width: 1366, height: 768 },
+    { label: '1920 × 1200 (16:10)', shortLabel: '1920×1200', width: 1920, height: 1200 },
+    { label: '2560 × 1440 (16:9)', shortLabel: '2560×1440', width: 2560, height: 1440 },
+    { label: '3840 × 2160 (16:9)', shortLabel: '3840×2160', width: 3840, height: 2160 }
+  ];
+
+  var state = {
+    open: false,
+    view: 'main', // 'main' | 'bitrate' | 'resolution' | 'states' | 'disconnect'
+    selectedIndex: 0,
+    selectedBitrateKbps: CFG.initialBitrateKbps,
+    selectedResolution: null,
+    notice: null,
+    exiting: false
+  };
+
+  function postToSelkies(msg) {
+    try { window.postMessage(msg, window.location.origin); } catch (e) {}
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) {
+      try {
+        if (frames[i].contentWindow) {
+          frames[i].contentWindow.postMessage(msg, window.location.origin);
+        }
+      } catch (e) {}
+    }
+  }
+
+  function applyBitrate(kbps) {
+    var settings = (kbps != null)
+      ? { rate_control_mode: 'cbr', video_bitrate: kbps }
+      : { video_bitrate: 8000 };
+    postToSelkies({ type: 'settings', settings: settings });
+  }
+
+  function applyResolution(opt) {
+    postToSelkies({ type: 'setManualResolution', width: opt.width, height: opt.height });
+  }
+
+  function apiPost(path, payload) {
+    return fetch(path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Rommulus-Token': CFG.token
+      },
+      body: JSON.stringify(payload || {})
+    }).then(function(r) { return r.json(); });
+  }
+
+  function currentItems() {
+    if (state.exiting) return [];
+    if (state.view === 'main') {
+      var brLabel = 'Auto';
+      for (var i = 0; i < BITRATE_OPTIONS.length; i++) {
+        if (BITRATE_OPTIONS[i].kbps === state.selectedBitrateKbps) {
+          brLabel = BITRATE_OPTIONS[i].label;
+          break;
+        }
+      }
+      var resLabel = state.selectedResolution ? state.selectedResolution.shortLabel : 'Auto';
+      var list = [
+        { label: 'Resume', primary: true, action: function() { closeMenu(); } },
+        { label: 'Video Bitrate: ' + brLabel, action: function() { switchView('bitrate'); } },
+        { label: 'Stream Resolution: ' + resLabel, action: function() { switchView('resolution'); } }
+      ];
+      if (CFG.slotCount > 0) {
+        list.push({ label: 'Live Save States', action: function() { switchView('states'); } });
+      }
+      list.push({ label: 'Save & Exit', action: function() { triggerExit(true); } });
+      list.push({ label: 'Disconnect (No Save)', danger: true, action: function() { switchView('disconnect'); } });
+      return list;
+    }
+    if (state.view === 'bitrate') {
+      var bItems = BITRATE_OPTIONS.map(function(opt) {
+        var active = opt.kbps === state.selectedBitrateKbps;
+        return {
+          label: (active ? '✓ ' : '') + opt.label,
+          primary: active,
+          action: function() {
+            state.selectedBitrateKbps = opt.kbps;
+            applyBitrate(opt.kbps);
+            state.notice = 'Video bitrate: ' + opt.label;
+            apiPost('/__rommulus/api/bitrate', { kbps: opt.kbps }).catch(function() {});
+            switchView('main');
+          }
+        };
+      });
+      bItems.push({ label: 'Back', action: function() { switchView('main'); } });
+      return bItems;
+    }
+    if (state.view === 'resolution') {
+      var rItems = RESOLUTION_OPTIONS.map(function(opt) {
+        var active = state.selectedResolution && state.selectedResolution.width === opt.width && state.selectedResolution.height === opt.height;
+        return {
+          label: (active ? '✓ ' : '') + opt.label,
+          primary: !!active,
+          action: function() {
+            state.selectedResolution = opt;
+            applyResolution(opt);
+            state.notice = 'Resolution: ' + opt.shortLabel;
+            switchView('main');
+          }
+        };
+      });
+      rItems.push({ label: 'Back', action: function() { switchView('main'); } });
+      return rItems;
+    }
+    if (state.view === 'states') {
+      var sItems = [];
+      for (var s = 1; s <= CFG.slotCount; s++) {
+        (function(slot) {
+          sItems.push({
+            label: 'Save State #' + slot,
+            action: function() { triggerSlot(true, slot); }
+          });
+          sItems.push({
+            label: 'Load State #' + slot,
+            action: function() { triggerSlot(false, slot); }
+          });
+        })(s);
+      }
+      sItems.push({ label: 'Back', action: function() { switchView('main'); } });
+      return sItems;
+    }
+    if (state.view === 'disconnect') {
+      return [
+        { label: 'Cancel', primary: true, action: function() { switchView('main'); } },
+        { label: 'Disconnect Without Saving', danger: true, action: function() { triggerExit(false); } }
+      ];
+    }
+    return [];
+  }
+
+  function switchView(v) {
+    state.view = v;
+    state.selectedIndex = 0;
+    renderMenu();
+  }
+
+  function triggerSlot(isSave, slot) {
+    state.notice = (isSave ? 'Saving state to slot #' : 'Loading state from slot #') + slot + '…';
+    renderMenu();
+    apiPost('/__rommulus/api/state', { action: isSave ? 'save' : 'load', slot: slot })
+      .then(function(res) {
+        state.notice = (res && res.message) || (isSave ? ('Saved state #' + slot) : ('Loaded state #' + slot));
+        renderMenu();
+      })
+      .catch(function() {
+        state.notice = 'Save state request failed';
+        renderMenu();
+      });
+  }
+
+  function triggerExit(save) {
+    if (state.exiting) return;
+    state.exiting = true;
+    state.view = 'main';
+    state.notice = save ? 'Saving progress and releasing container…' : 'Disconnecting…';
+    renderMenu();
+    apiPost('/__rommulus/api/exit', { save: !!save }).catch(function() {});
+  }
+
+  var rootEl = null;
+  var toastEl = null;
+
+  function ensureDom() {
+    if (rootEl) return;
+    var st = document.createElement('style');
+    st.id = 'romm-overlay-styles';
+    st.textContent =
+      '#rommulus-pause-backdrop{position:fixed;inset:0;z-index:2147483647;display:none;align-items:center;justify-content:center;' +
+        'background:rgba(4,12,14,0.82);backdrop-filter:blur(6px);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#e8f3f4;cursor:default;}' +
+      '#rommulus-pause-backdrop.open{display:flex;}' +
+      '#rommulus-pause-card{width:460px;max-width:92vw;max-height:86vh;overflow-y:auto;background:#102327;border:1px solid rgba(114,193,204,0.3);' +
+        'border-radius:16px;padding:24px;box-shadow:0 24px 64px rgba(0,0,0,0.65);box-sizing:border-box;}' +
+      '#rommulus-pause-title{margin:0;font-size:22px;font-weight:700;color:#f1f8f9;}' +
+      '#rommulus-pause-sub{margin:4px 0 0 0;font-size:13px;color:#7ccad4;font-weight:500;}' +
+      '#rommulus-pause-notice{margin:10px 0 0 0;padding:8px 12px;border-radius:8px;background:rgba(79,158,168,0.16);' +
+        'color:#9ee0e8;font-size:13px;display:none;}' +
+      '#rommulus-pause-notice.show{display:block;}' +
+      '#rommulus-pause-items{display:flex;flex-direction:column;gap:8px;margin-top:18px;}' +
+      '.rommulus-btn{width:100%;padding:12px 16px;border-radius:10px;border:2px solid rgba(140,185,192,0.28);background:#0b191c;' +
+        'color:#e8f3f4;font-size:15px;font-weight:600;text-align:center;cursor:pointer;outline:none;transition:background .1s,border-color .1s,transform .1s;}' +
+      '.rommulus-btn.primary{background:#2d7782;border-color:#4ea5b1;color:#ffffff;}' +
+      '.rommulus-btn.danger{border-color:rgba(248,113,113,0.45);color:#fca5a5;}' +
+      '.rommulus-btn.focused{border-color:#8be4ef;background:#3a929e;color:#ffffff;transform:scale(1.015);box-shadow:0 0 0 3px rgba(139,228,239,0.28);}' +
+      '.rommulus-btn.danger.focused{background:#b91c1c;border-color:#fecaca;color:#ffffff;}' +
+      '#rommulus-pause-hint{margin:14px 0 0 0;font-size:12px;color:#8baeb3;text-align:center;}' +
+      '#rommulus-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:2147483646;' +
+        'background:rgba(16,35,39,0.92);border:1px solid rgba(114,193,204,0.4);color:#e8f3f4;padding:10px 18px;' +
+        'border-radius:999px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:600;' +
+        'pointer-events:none;opacity:1;transition:opacity 0.6s ease;}' +
+      '#rommulus-toast.hide{opacity:0;}';
+    (document.head || document.documentElement).appendChild(st);
+
+    rootEl = document.createElement('div');
+    rootEl.id = 'rommulus-pause-backdrop';
+    rootEl.innerHTML =
+      '<div id="rommulus-pause-card">' +
+        '<h2 id="rommulus-pause-title"></h2>' +
+        '<div id="rommulus-pause-sub"></div>' +
+        '<div id="rommulus-pause-notice"></div>' +
+        '<div id="rommulus-pause-items"></div>' +
+        '<div id="rommulus-pause-hint">D-Pad / Stick: Navigate • A: Select • B / L3+R3: Resume</div>' +
+      '</div>';
+    rootEl.addEventListener('click', function(ev) {
+      if (ev.target === rootEl && !state.exiting) closeMenu();
+    });
+    document.body.appendChild(rootEl);
+
+    toastEl = document.createElement('div');
+    toastEl.id = 'rommulus-toast';
+    toastEl.textContent = 'Press L3 + R3 (or F9) for RomMulus Pause Menu';
+    document.body.appendChild(toastEl);
+    setTimeout(function() { if (toastEl) toastEl.classList.add('hide'); }, 4500);
+    setTimeout(function() { if (toastEl && toastEl.parentNode) toastEl.parentNode.removeChild(toastEl); }, 5300);
+  }
+
+  function renderMenu() {
+    ensureDom();
+    if (!state.open) {
+      rootEl.classList.remove('open');
+      document.body.classList.remove('rommulus-menu-open');
+      return;
+    }
+    rootEl.classList.add('open');
+    document.body.classList.add('rommulus-menu-open');
+
+    var titleEl = document.getElementById('rommulus-pause-title');
+    var subEl = document.getElementById('rommulus-pause-sub');
+    var noticeEl = document.getElementById('rommulus-pause-notice');
+    var itemsEl = document.getElementById('rommulus-pause-items');
+
+    var viewTitle = CFG.romTitle;
+    if (state.view === 'bitrate') viewTitle = 'Video Bitrate';
+    else if (state.view === 'resolution') viewTitle = 'Stream Resolution';
+    else if (state.view === 'states') viewTitle = 'Live Save States';
+    else if (state.view === 'disconnect') viewTitle = 'Disconnect Without Saving?';
+
+    titleEl.textContent = viewTitle;
+    subEl.textContent = state.view === 'disconnect'
+      ? 'Unsaved progress in this streaming session may be lost.'
+      : ('Streaming via ' + CFG.containerLabel + (CFG.multiplayer ? ' • Multiplayer' : ''));
+
+    if (state.notice) {
+      noticeEl.textContent = state.notice;
+      noticeEl.classList.add('show');
+    } else {
+      noticeEl.textContent = '';
+      noticeEl.classList.remove('show');
+    }
+
+    var items = currentItems();
+    if (state.selectedIndex >= items.length) state.selectedIndex = Math.max(0, items.length - 1);
+    itemsEl.innerHTML = '';
+    items.forEach(function(item, idx) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rommulus-btn' +
+        (item.primary ? ' primary' : '') +
+        (item.danger ? ' danger' : '') +
+        (idx === state.selectedIndex ? ' focused' : '');
+      btn.textContent = item.label;
+      btn.addEventListener('mouseenter', function() {
+        state.selectedIndex = idx;
+        renderMenu();
+      });
+      btn.addEventListener('click', function() {
+        item.action();
+      });
+      itemsEl.appendChild(btn);
+      if (idx === state.selectedIndex) {
+        try { btn.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      }
+    });
+  }
+
+  function openMenu() {
+    if (state.open) return;
+    window.__rommulusPaused = true;
+    state.open = true;
+    state.view = 'main';
+    state.selectedIndex = 0;
+    renderMenu();
+    try { window.focus(); } catch (e) {}
+  }
+
+  function closeMenu() {
+    if (!state.open || state.exiting) return;
+    state.open = false;
+    window.__rommulusPaused = false;
+    // Keep Selkies receiving neutral gamepad frames until A/B/L3/R3 are released.
+    window.__rommulusWaitRelease = true;
+    renderMenu();
+  }
+
+  function handleBack() {
+    if (!state.open || state.exiting) return;
+    if (state.view !== 'main') {
+      switchView('main');
+    } else {
+      closeMenu();
+    }
+  }
+
+  // Shared keyboard handler invoked from both top window and child #session-frame iframe.
+  function handleKeyEvent(ev) {
+    if (ev.key === 'F9' || (ev.key === 'Escape' && ev.shiftKey)) {
+      if (state.open) closeMenu(); else openMenu();
+      return true;
+    }
+    if (!state.open) return false;
+    var items = currentItems();
+    if (ev.key === 'Escape') {
+      handleBack();
+      return true;
+    } else if (ev.key === 'ArrowDown') {
+      if (items.length > 0) { state.selectedIndex = (state.selectedIndex + 1) % items.length; renderMenu(); }
+      return true;
+    } else if (ev.key === 'ArrowUp') {
+      if (items.length > 0) { state.selectedIndex = (state.selectedIndex - 1 + items.length) % items.length; renderMenu(); }
+      return true;
+    } else if (ev.key === 'Enter' || ev.key === ' ') {
+      if (items[state.selectedIndex]) items[state.selectedIndex].action();
+      return true;
+    }
+    return true; // swallow all other keys while pause menu is open so game doesn't receive them
+  }
+  window.__rommulusHandleKey = handleKeyEvent;
+
+  window.addEventListener('keydown', function(ev) {
+    if (handleKeyEvent(ev)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  }, true);
+
+  // ── 4. Physical Gamepad poll loop (reads origGetGamepads directly!) ──
+  var prevCombo = false;
+  var lastComboAt = 0;
+  var prevA = false;
+  var prevB = false;
+  var prevDir = 0; // -1 up, +1 down
+  var nextDirRepeatAt = 0;
+  var lastProcessedAt = 0;
+
+  function btnPressed(gp, idx) {
+    return !!(gp && gp.buttons && gp.buttons[idx] && (gp.buttons[idx].pressed || gp.buttons[idx].value > 0.5));
+  }
+
+  function processGamepads(pads) {
+    var now = performance.now();
+    if (now - lastProcessedAt < 8) return; // deduplicate rapid rAF + iframe calls within same frame
+    lastProcessedAt = now;
+    var anyCombo = false;
+    var anyA = false;
+    var anyB = false;
+    var dir = 0;
+
+    for (var i = 0; i < pads.length; i++) {
+      var gp = pads[i];
+      if (!gp || !gp.connected) continue;
+      if (btnPressed(gp, 10) && btnPressed(gp, 11)) anyCombo = true;
+      if (btnPressed(gp, 0)) anyA = true;
+      if (btnPressed(gp, 1)) anyB = true;
+      var up = btnPressed(gp, 12) || (gp.axes && gp.axes.length > 1 && gp.axes[1] < -0.55);
+      var down = btnPressed(gp, 13) || (gp.axes && gp.axes.length > 1 && gp.axes[1] > 0.55);
+      if (up) dir = -1;
+      else if (down) dir = 1;
+    }
+
+    if (window.__rommulusWaitRelease && !anyCombo && !anyA && !anyB) {
+      window.__rommulusWaitRelease = false;
+    }
+
+    // L3 + R3 rising edge toggles pause menu (400ms cooldown)
+    if (anyCombo && !prevCombo && (now - lastComboAt >= 400)) {
+      lastComboAt = now;
+      if (state.open) closeMenu(); else openMenu();
+    }
+    prevCombo = anyCombo;
+
+    if (state.open && !state.exiting) {
+      var items = currentItems();
+      if (dir !== 0 && items.length > 0) {
+        if (dir !== prevDir) {
+          state.selectedIndex = (state.selectedIndex + dir + items.length) % items.length;
+          nextDirRepeatAt = now + 320;
+          renderMenu();
+        } else if (now >= nextDirRepeatAt) {
+          state.selectedIndex = (state.selectedIndex + dir + items.length) % items.length;
+          nextDirRepeatAt = now + 110;
+          renderMenu();
+        }
+      }
+      prevDir = dir;
+
+      if (anyA && !prevA && items[state.selectedIndex]) {
+        items[state.selectedIndex].action();
+      }
+      if (anyB && !prevB) {
+        handleBack();
+      }
+    } else {
+      prevDir = 0;
+    }
+
+    prevA = anyA;
+    prevB = anyB;
+  }
+  window.__rommulusFeedGamepads = processGamepads;
+
+  function pollGamepads() {
+    processGamepads(origGetGamepads());
+    requestAnimationFrame(pollGamepads);
+  }
+
+  function initTop() {
+    ensureDom();
+    requestAnimationFrame(pollGamepads);
+    if (CFG.initialBitrateKbps != null) {
+      setTimeout(function() { applyBitrate(CFG.initialBitrateKbps); }, 1800);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initTop, { once: true });
+  } else {
+    initTop();
+  }
+})();
+        """.trimIndent()
+    }
+}

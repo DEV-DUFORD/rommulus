@@ -120,21 +120,6 @@ fun main() {
                     window.toFront()
                     window.requestFocus()
                 },
-                onBringOverlayToFront = {
-                    if (window.extendedState and java.awt.Frame.ICONIFIED != 0) {
-                        window.extendedState = java.awt.Frame.NORMAL
-                    }
-                    window.isAlwaysOnTop = true
-                    window.toFront()
-                    window.requestFocus()
-                },
-                onSendOverlayToBack = {
-                    window.isAlwaysOnTop = false
-                    window.toBack()
-                },
-                onClearAlwaysOnTop = {
-                    window.isAlwaysOnTop = false
-                },
                 isWindowFocused = { window.isFocused },
             )
         }

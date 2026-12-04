@@ -96,6 +96,10 @@ class DesktopStreamSessionManager(
     @Volatile
     private var browserProcess: Process? = null
     @Volatile
+    private var streamProxy: DesktopStreamProxy? = null
+    @Volatile
+    private var preferredBitrateKbps: Int? = null
+    @Volatile
     private var lastWindowLaunchMs: Long = 0L
     private var sessionJob: Job? = null
     private var heartbeatJob: Job? = null
@@ -239,8 +243,16 @@ class DesktopStreamSessionManager(
                     }
                     val resolvedUrl = st.host?.let { RommStreamingApi.resolveRoomUrl(origin, it) }
                     if (resolvedUrl != null) {
+                        val launchTargetUrl = startStreamProxy(
+                            origin = origin,
+                            romTitle = romTitle,
+                            container = container,
+                            multiplayer = multiplayer,
+                            claim = claim,
+                            upstreamRoomUrl = resolvedUrl,
+                        ) ?: resolvedUrl
                         lastWindowLaunchMs = System.currentTimeMillis()
-                        val launchRes = withContext(Dispatchers.IO) { launchWindow(resolvedUrl) }
+                        val launchRes = withContext(Dispatchers.IO) { launchWindow(launchTargetUrl) }
                         trackBrowserProcess(launchRes.getOrNull())
                         val notice = launchRes.exceptionOrNull()?.let {
                             "Could not launch browser automatically (${it.message}). Use Re-open Stream Window."
@@ -249,7 +261,7 @@ class DesktopStreamSessionManager(
                             romTitle = romTitle,
                             container = container,
                             multiplayer = multiplayer,
-                            roomUrl = resolvedUrl,
+                            roomUrl = launchTargetUrl,
                             claim = claim,
                             statusNotice = notice,
                         )
@@ -322,6 +334,7 @@ class DesktopStreamSessionManager(
                     sessionReleased.set(true)
                     activeClaim = null
                     destroyBrowserProcess()
+                    stopStreamProxy()
                     val reason = result.status.terminationReason
                         ?: result.status.endedBy?.let { "Session ended by $it" }
                         ?: "Streaming session ended."
@@ -395,6 +408,7 @@ class DesktopStreamSessionManager(
         sessionJob?.cancel()
         heartbeatJob?.cancel()
         destroyBrowserProcess()
+        stopStreamProxy()
 
         if (claim == null || !sessionReleased.compareAndSet(false, true)) {
             activeClaim = null
@@ -467,6 +481,7 @@ class DesktopStreamSessionManager(
         sessionJob?.cancel()
         heartbeatJob?.cancel()
         destroyBrowserProcess()
+        stopStreamProxy()
         val claim = activeClaim
         if (claim != null && sessionReleased.compareAndSet(false, true)) {
             activeClaim = null
@@ -484,6 +499,61 @@ class DesktopStreamSessionManager(
             }
         }
         _uiState.value = UiState.Idle
+    }
+
+    private fun startStreamProxy(
+        origin: String,
+        romTitle: String,
+        container: StreamingContainerConfig,
+        multiplayer: Boolean,
+        claim: StreamingSessionClaim,
+        upstreamRoomUrl: String,
+    ): String? {
+        stopStreamProxy()
+        val platform = claim.platform.ifBlank { container.platform }
+        val label = claim.label?.ifBlank { container.label } ?: platform.uppercase()
+        return runCatching {
+            val proxy = DesktopStreamProxy(
+                upstreamOrigin = origin,
+                client = client,
+                overlayConfigBuilder = { token ->
+                    DesktopStreamOverlayScript.Config(
+                        controlToken = token,
+                        romTitle = romTitle,
+                        containerLabel = label,
+                        multiplayer = multiplayer,
+                        supportsLiveStates = container.supportsLiveStates,
+                        maxSlots = container.capabilities.maxSlots,
+                        initialBitrateKbps = preferredBitrateKbps,
+                    )
+                },
+                onSlotControl = { isSave, slot ->
+                    val result = if (isSave) {
+                        RommStreamingApi.saveState(client, origin, platform, slot, claim.container, claim.claimedAt)
+                    } else {
+                        RommStreamingApi.loadState(client, origin, platform, slot, claim.container, claim.claimedAt)
+                    }
+                    when (result) {
+                        is StreamingControlResult.Success ->
+                            true to (if (isSave) "Saved state to slot #$slot" else "Loaded state from slot #$slot")
+                        is StreamingControlResult.Failure ->
+                            false to (result.detail ?: "State action failed (${result.error.name.lowercase()})")
+                    }
+                },
+                onBitrateSelected = { kbps -> preferredBitrateKbps = kbps },
+                onExit = { save -> endStream(save = save) },
+            )
+            streamProxy = proxy
+            proxy.toLocalRoomUrl(upstreamRoomUrl)
+        }.onFailure { e ->
+            log.log(Level.WARNING, "Failed to start local stream proxy; falling back to direct URL", e)
+        }.getOrNull()
+    }
+
+    private fun stopStreamProxy() {
+        val proxy = streamProxy ?: return
+        streamProxy = null
+        runCatching { proxy.close() }
     }
 
     private fun trackBrowserProcess(proc: Process?) {
