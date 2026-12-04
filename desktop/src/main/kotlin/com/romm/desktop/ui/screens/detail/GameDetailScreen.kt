@@ -1342,7 +1342,20 @@ private fun SavePickerOverlay(
     DisposableEffect(navigator, focusManager, focusOverrideOwner, onDismiss) {
         navigator.installSpatialFocusOverride(
             owner = focusOverrideOwner,
-            moveFocus = focusManager::moveFocus,
+            moveFocus = { direction ->
+                val moved = focusManager.moveFocus(direction)
+                if (!moved) {
+                    val focusedKey = navigator.currentFocusKey() as? String
+                    if (focusedKey == null || !focusedKey.startsWith("save-picker:")) {
+                        initialFocusRequester.requestFocusSafely()
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            },
             onBack = onDismiss,
         )
         onDispose { navigator.removeSpatialFocusOverride(focusOverrideOwner) }
@@ -1445,40 +1458,41 @@ private fun SavePickerOverlay(
                         if (model.canStream) {
                             item(key = "slot-stream-states") {
                                 val chipAction = { selectedSlotFilter = STREAM_STATES_FILTER_KEY }
-                                val mod = Modifier.focusableItem("save-picker:stream-states", navigator, chipAction)
-                                val label = "Stream States (${model.streamStates.size})"
-                                if (showingStreamStates) {
-                                    TvButton(onClick = chipAction, modifier = mod) { Text(label) }
-                                } else {
-                                    TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
-                                }
+                                SavePickerFilterChip(
+                                    label = "Stream States (${model.streamStates.size})",
+                                    selected = showingStreamStates,
+                                    focusKey = "save-picker:stream-states",
+                                    onClick = chipAction,
+                                    modifier = if (model.isStreamOnly && model.streamStates.isEmpty()) {
+                                        Modifier.focusRequester(initialFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                             }
                         }
                         if (!model.isStreamOnly || (model.streamSupportsSavePicker && model.entries.isNotEmpty())) {
                             item(key = "slot-all") {
-                                val selected = selectedSlotFilter == null
                                 val chipAction = { selectedSlotFilter = null }
-                                val mod = Modifier.focusableItem("save-picker:slot-all", navigator, chipAction)
-                                val label = if (model.isStreamOnly) "Saves (${model.entries.size})" else "All (${model.entries.size})"
-                                if (selected) {
-                                    TvButton(onClick = chipAction, modifier = mod) { Text(label) }
-                                } else {
-                                    TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
-                                }
+                                SavePickerFilterChip(
+                                    label = if (model.isStreamOnly) "Saves (${model.entries.size})" else "All (${model.entries.size})",
+                                    selected = selectedSlotFilter == null,
+                                    focusKey = "save-picker:slot-all",
+                                    onClick = chipAction,
+                                )
                             }
                         }
                         if (!model.isStreamOnly) {
                             items(slotTabs, key = { "slot-$it" }) { slotName ->
                                 val count = model.entries.count { it.slot == slotName }
                                 val label = if (count > 0) "$slotName ($count)" else slotName
-                                val selected = selectedSlotFilter == slotName
                                 val chipAction = { selectedSlotFilter = slotName }
-                                val mod = Modifier.focusableItem("save-picker:slot-$slotName", navigator, chipAction)
-                                if (selected) {
-                                    TvButton(onClick = chipAction, modifier = mod) { Text(label) }
-                                } else {
-                                    TvOutlinedButton(onClick = chipAction, modifier = mod) { Text(label) }
-                                }
+                                SavePickerFilterChip(
+                                    label = label,
+                                    selected = selectedSlotFilter == slotName,
+                                    focusKey = "save-picker:slot-$slotName",
+                                    onClick = chipAction,
+                                )
                             }
                         }
                     }
@@ -1486,27 +1500,33 @@ private fun SavePickerOverlay(
                     if (showingStreamStates) {
                         val latestAction = { onSelectStreamChoice(StreamResumeChoice.Latest) }
                         val freshAction = { onSelectStreamChoice(StreamResumeChoice.Fresh) }
+                        val latestFocus = remember { FocusRequester() }
+                        val freshFocus = remember { FocusRequester() }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val latestMod = Modifier
-                                .weight(1f)
-                                .then(if (model.streamStates.isEmpty()) Modifier.focusRequester(initialFocusRequester) else Modifier)
-                                .focusableItem("save-picker:stream-latest", navigator, latestAction)
-                            if (model.currentStreamChoice is StreamResumeChoice.Latest) {
-                                TvButton(onClick = latestAction, modifier = latestMod) { Text("Resume Latest") }
-                            } else {
-                                TvOutlinedButton(onClick = latestAction, modifier = latestMod) { Text("Resume Latest") }
-                            }
-                            val freshMod = Modifier
-                                .weight(1f)
-                                .focusableItem("save-picker:stream-fresh", navigator, freshAction)
-                            if (model.currentStreamChoice is StreamResumeChoice.Fresh) {
-                                TvButton(onClick = freshAction, modifier = freshMod) { Text("Start Fresh") }
-                            } else {
-                                TvOutlinedButton(onClick = freshAction, modifier = freshMod) { Text("Start Fresh") }
-                            }
+                            SavePickerFilterChip(
+                                label = "Resume Latest",
+                                selected = model.currentStreamChoice is StreamResumeChoice.Latest,
+                                focusKey = "save-picker:stream-latest",
+                                onClick = latestAction,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(latestFocus)
+                                    .then(if (model.streamStates.isEmpty() && !model.isStreamOnly) Modifier.focusRequester(initialFocusRequester) else Modifier)
+                                    .focusProperties { right = freshFocus },
+                            )
+                            SavePickerFilterChip(
+                                label = "Start Fresh",
+                                selected = model.currentStreamChoice is StreamResumeChoice.Fresh,
+                                focusKey = "save-picker:stream-fresh",
+                                onClick = freshAction,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(freshFocus)
+                                    .focusProperties { left = latestFocus },
+                            )
                         }
                         if (model.streamStates.isEmpty()) {
                             Text(
@@ -1653,6 +1673,57 @@ private fun SavePickerRow(
                 )
             }
         }
+    }
+}
+
+/**
+ * Stable single-node chip/button for [SavePickerOverlay] tabs and Resume Latest / Start Fresh.
+ * Using one composable whose styling reacts to [selected] instead of swapping between
+ * `TvButton` and `TvOutlinedButton` keeps Compose focus anchored when activated via controller.
+ */
+@Composable
+private fun SavePickerFilterChip(
+    label: String,
+    selected: Boolean,
+    focusKey: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isFocused -> colors.romm500
+                    selected -> colors.romm600.copy(alpha = 0.55f)
+                    else -> colors.nightHi
+                },
+            )
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = when {
+                    isFocused -> colors.romm300
+                    selected -> colors.romm300.copy(alpha = 0.7f)
+                    else -> colors.textSecondary.copy(alpha = 0.35f)
+                },
+                shape = RoundedCornerShape(8.dp),
+            )
+            .focusableItem(focusKey, navigator, onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (isFocused || selected) Color.White else colors.textPrimary,
+            maxLines = 1,
+        )
     }
 }
 
