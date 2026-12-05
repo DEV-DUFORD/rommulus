@@ -117,6 +117,7 @@ private const val STATUS_POLL_TIMEOUT_MS = 90_000L
 private const val HEARTBEAT_INTERVAL_MS = 30_000L
 private const val PREFS_STREAMING = "romm_streaming_prefs"
 private const val KEY_VIDEO_BITRATE_KBPS = "video_bitrate_kbps"
+private const val KEY_CONTROLLER_RUMBLE_ENABLED = "controller_rumble_enabled"
 
 /**
  * Injected into the Webstation / Selkies streaming room page on load to hide
@@ -379,6 +380,7 @@ class StreamingActivity : ComponentActivity() {
             val subMenu: StreamSubMenu = StreamSubMenu.NONE,
             val selectedBitrateKbps: Int? = null,
             val selectedResolution: StreamResolutionOption? = null,
+            val rumbleEnabled: Boolean = StreamRumbleSafeguard.defaultEnabledForSdk(),
             val roomParticipants: List<StreamRoomParticipant> = emptyList(),
             val selectedPortForAssignment: Int? = null,
             val statusNotice: String? = null,
@@ -507,6 +509,7 @@ class StreamingActivity : ComponentActivity() {
                     onAssignPort = { publicId, username, port -> performAssignPort(publicId, username, port) },
                     onSelectBitrate = { kbps -> performSelectBitrate(kbps) },
                     onSelectResolution = { res -> performSelectResolution(res) },
+                    onToggleRumble = { performToggleRumble() },
                     onSaveState = { slot -> performSlotControl(isSave = true, slot = slot) },
                     onLoadState = { slot -> performSlotControl(isSave = false, slot = slot) },
                     onSaveAndExit = { performExit(save = true) },
@@ -721,6 +724,7 @@ class StreamingActivity : ComponentActivity() {
                             claimedAt = null,
                         ),
                         selectedBitrateKbps = savedBitrate,
+                        rumbleEnabled = readSavedRumbleEnabled(),
                     )
                 }
                 is JoinStreamResult.Failure -> {
@@ -844,6 +848,7 @@ class StreamingActivity : ComponentActivity() {
                             roomUrl = resolvedUrl,
                             claim = claim,
                             selectedBitrateKbps = savedBitrate,
+                            rumbleEnabled = readSavedRumbleEnabled(),
                         )
                         startHeartbeatLoop(claim)
                         return
@@ -963,6 +968,39 @@ class StreamingActivity : ComponentActivity() {
         )
     }
 
+    private fun readSavedRumbleEnabled(): Boolean {
+        val defaultEnabled = StreamRumbleSafeguard.defaultEnabledForSdk()
+        return if (streamingPrefs.contains(KEY_CONTROLLER_RUMBLE_ENABLED)) {
+            streamingPrefs.getBoolean(KEY_CONTROLLER_RUMBLE_ENABLED, defaultEnabled)
+        } else {
+            defaultEnabled
+        }
+    }
+
+    private fun performToggleRumble() {
+        val current = uiState.value as? UiState.Active ?: return
+        val nextEnabled = !current.rumbleEnabled
+        streamingPrefs.edit().putBoolean(KEY_CONTROLLER_RUMBLE_ENABLED, nextEnabled).apply()
+        applyRumbleConfigToWebView(nextEnabled)
+        val notice = if (nextEnabled) {
+            "Controller rumble: On (rate-limited)"
+        } else {
+            "Controller rumble: Off"
+        }
+        uiState.value = current.copy(
+            rumbleEnabled = nextEnabled,
+            statusNotice = notice,
+        )
+    }
+
+    private fun applyRumbleConfigToWebView(enabled: Boolean) {
+        val wv = streamWebView ?: return
+        val js = StreamRumbleSafeguard.buildUpdateConfigScript(enabled = enabled)
+        wv.post {
+            wv.evaluateJavascript(js, null)
+        }
+    }
+
     private fun performSelectResolution(option: StreamResolutionOption) {
         val current = uiState.value as? UiState.Active ?: return
         applyResolutionToSelkies(option.width, option.height)
@@ -997,11 +1035,16 @@ class StreamingActivity : ComponentActivity() {
     }
 
     private fun applySavedBitrateIfConfigured() {
-        val kbps = (uiState.value as? UiState.Active)?.selectedBitrateKbps ?: return
+        val active = uiState.value as? UiState.Active ?: return
+        val kbps = active.selectedBitrateKbps
+        val rumbleEnabled = active.rumbleEnabled
         lifecycleScope.launch {
             // Allow Selkies WebSocket / settings pipeline a moment to initialize before posting.
             delay(1_500L)
-            applyBitrateToSelkies(kbps)
+            applyRumbleConfigToWebView(rumbleEnabled)
+            if (kbps != null) {
+                applyBitrateToSelkies(kbps)
+            }
         }
     }
 
@@ -1224,6 +1267,7 @@ private fun StreamingRoot(
     onAssignPort: (publicId: String, username: String, port: Int?) -> Unit,
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
+    onToggleRumble: () -> Unit,
     onSaveState: (Int) -> Unit,
     onLoadState: (Int) -> Unit,
     onSaveAndExit: () -> Unit,
@@ -1350,6 +1394,7 @@ private fun StreamingRoot(
             is StreamingActivity.UiState.Active -> {
                 StreamWebViewContainer(
                     roomUrl = state.roomUrl,
+                    initialRumbleEnabled = state.rumbleEnabled,
                     httpClient = httpClient,
                     nativeAudioBridge = nativeAudioBridge,
                     multiplayerBridge = multiplayerBridge,
@@ -1386,6 +1431,7 @@ private fun StreamingRoot(
                         onAssignPort = onAssignPort,
                         onSelectBitrate = onSelectBitrate,
                         onSelectResolution = onSelectResolution,
+                        onToggleRumble = onToggleRumble,
                         onSaveState = onSaveState,
                         onLoadState = onLoadState,
                         onSaveAndExit = onSaveAndExit,
@@ -1414,6 +1460,7 @@ private fun StreamPauseMenuOverlay(
     onAssignPort: (publicId: String, username: String, port: Int?) -> Unit,
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
+    onToggleRumble: () -> Unit,
     onSaveState: (Int) -> Unit,
     onLoadState: (Int) -> Unit,
     onSaveAndExit: () -> Unit,
@@ -1564,6 +1611,15 @@ private fun StreamPauseMenuOverlay(
                         .focusRequester(resolutionFocus),
                 ) {
                     Text("Resolution: $currentResolutionLabel")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
+                TvOutlinedButton(
+                    onClick = onToggleRumble,
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (state.rumbleEnabled) "Controller Rumble: On" else "Controller Rumble: Off")
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -2264,6 +2320,7 @@ internal fun patchSelkiesAudioBufferForAndroidTv(js: String): String {
 @Composable
 private fun StreamWebViewContainer(
     roomUrl: String,
+    initialRumbleEnabled: Boolean,
     httpClient: okhttp3.OkHttpClient,
     nativeAudioBridge: NativeStreamAudioBridge,
     multiplayerBridge: Any,
@@ -2289,6 +2346,11 @@ private fun StreamWebViewContainer(
                     WebViewCompat.addDocumentStartJavaScript(
                         this,
                         MULTIPLAYER_ROOM_HOOK_JS,
+                        setOf("*"),
+                    )
+                    WebViewCompat.addDocumentStartJavaScript(
+                        this,
+                        StreamRumbleSafeguard.buildDocumentStartScript(initialEnabled = initialRumbleEnabled),
                         setOf("*"),
                     )
                 }
