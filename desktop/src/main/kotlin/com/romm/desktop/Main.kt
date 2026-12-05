@@ -17,6 +17,7 @@ import com.romm.androidtv.storage.settingsFile
 import com.romm.desktop.storage.secret.FileSecretBackend
 import com.romm.desktop.storage.secret.UnavailableSecretServiceFallback
 import com.romm.desktop.storage.secret.dbus.SecretServiceDbusBackend
+import com.romm.desktop.streaming.DesktopBrowserLauncher
 import com.romm.desktop.ui.image.loadBundledImage
 import java.util.logging.Level
 import java.nio.file.Files
@@ -119,8 +120,15 @@ fun main() {
                     }
                     window.toFront()
                     window.requestFocus()
+                    window.requestFocusInWindow()
                 },
-                isWindowFocused = { window.isFocused },
+                // In gamescope (Steam Deck Game Mode), closing a child X11 window (such as the
+                // streaming browser) switches display back to RomMulus without always delivering
+                // an X11 FocusIn event to AWT until the user taps the screen. While no child
+                // browser window is alive, treat the fullscreen gamescope window as focused.
+                isWindowFocused = {
+                    window.isFocused || (displayPolicy.fullscreen && !DesktopBrowserLauncher.hasActiveAppWindow())
+                },
             )
         }
     }
