@@ -138,22 +138,8 @@ fun RommulusDesktopApp(
     val activePlayerSessionId by coordinator.activePlayerSessionId.collectAsState()
     val streamUiState by coordinator.streamSessionManager.uiState.collectAsState()
     val streamWindowClosedSeq by coordinator.streamSessionManager.streamWindowClosedSeq.collectAsState()
-    var wasStreamActive by remember { mutableStateOf(false) }
-
-    LaunchedEffect(streamUiState) {
-        val isActive = streamUiState is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
-        if (wasStreamActive && !isActive) {
-            onRequestForeground()
-        }
-        wasStreamActive = isActive
-    }
-    LaunchedEffect(streamWindowClosedSeq) {
-        if (streamWindowClosedSeq > 0 &&
-            streamUiState is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
-        ) {
-            onRequestForeground()
-        }
-    }
+    var wasStreamOverlayVisible by remember { mutableStateOf(false) }
+    var preStreamFocusKey by remember { mutableStateOf<Any?>(null) }
 
     // Shell-owned theme: reading the settings adapter's observable state here makes the shell
     // re-compose (and re-theme the whole app) when the user picks a new theme in Settings.
@@ -174,6 +160,32 @@ fun RommulusDesktopApp(
     var previousPlayerSessionId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         runCatching { shellFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(streamUiState) {
+        val isOverlayVisible =
+            streamUiState !is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Idle
+        if (!wasStreamOverlayVisible && isOverlayVisible) {
+            preStreamFocusKey = focusNavigator.currentFocusKey()
+        } else if (wasStreamOverlayVisible && !isOverlayVisible) {
+            onRequestForeground()
+            withFrameNanos { }
+            runCatching { shellFocusRequester.requestFocus() }
+            val restoreKey = preStreamFocusKey
+            preStreamFocusKey = null
+            if (restoreKey == null || !focusNavigator.focusItem(restoreKey)) {
+                focusNavigator.focusFirst()
+            }
+        }
+        wasStreamOverlayVisible = isOverlayVisible
+    }
+    LaunchedEffect(streamWindowClosedSeq) {
+        if (streamWindowClosedSeq > 0 &&
+            streamUiState is com.romm.desktop.streaming.DesktopStreamSessionManager.UiState.Active
+        ) {
+            onRequestForeground()
+            withFrameNanos { }
+            runCatching { shellFocusRequester.requestFocus() }
+        }
     }
     LaunchedEffect(activePlayerSessionId) {
         if (previousPlayerSessionId != null && activePlayerSessionId == null) {

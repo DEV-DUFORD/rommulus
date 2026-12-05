@@ -729,6 +729,9 @@ class DesktopStreamSessionManager(
         browserProcess = null
         _streamWindowAlive.value = false
         runCatching {
+            proc.descendants().forEach { child ->
+                runCatching { child.destroy() }
+            }
             if (proc.isAlive) proc.destroy()
         }
     }
