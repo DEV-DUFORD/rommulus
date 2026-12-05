@@ -7,8 +7,12 @@
 # a stable symlink, installs Steam Game Mode artwork + Desktop Mode icon, and
 # adds or updates the Non-Steam Game shortcut in Steam's shortcuts.vdf.
 #
-# Quick install / update on Steam Deck (Desktop Mode Konsole or SSH):
-#   curl -fsSL https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/packaging/install-steamdeck.sh | bash
+# Quick install / update on Steam Deck:
+#   - Desktop Mode (no terminal): download this file, enable "Is executable"
+#     in Properties -> Permissions, and double-click -> Execute. Native GUI
+#     progress and completion dialogs are shown automatically.
+#   - Konsole or SSH:
+#       curl -fsSL https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/packaging/install-steamdeck.sh | bash
 # ============================================================================
 set -euo pipefail
 
@@ -17,6 +21,8 @@ RELEASE_TAG="${ROMMULUS_TAG:-latest}"
 INSTALL_DIR="${ROMMULUS_INSTALL_DIR:-$HOME/Applications}"
 STEAM_DIR="${STEAM_DIR:-}"
 NO_RESTART=0
+GUI_MODE="auto"
+[ "${ROMMULUS_NO_GUI:-0}" = "1" ] && GUI_MODE="off"
 
 usage() {
   cat <<'EOF'
@@ -26,18 +32,204 @@ Installs or updates RomMulus on Steam Deck (and Linux Steam) from GitHub
 Releases, configures a Non-Steam Game shortcut for Game Mode, and installs
 the app icon and Steam grid/banner artwork.
 
+When launched without a terminal in a graphical session (e.g. double-clicked
+in SteamOS Desktop Mode), native progress and completion dialogs are shown
+automatically.
+
 Options:
   --tag <tag>           Install a specific release tag (default: latest)
   --install-dir <dir>   AppImage directory (default: ~/Applications)
   --steam-dir <dir>     Steam root directory (auto-detected by default)
   --no-restart          Do not restart Steam automatically
+  --gui                 Force graphical progress/status dialogs
+  --no-gui              Disable graphical dialogs (terminal output only)
   -h, --help            Show this help message
 EOF
 }
 
-log() { printf '[rommulus] %s\n' "$*"; }
-warn() { printf '[rommulus] warning: %s\n' "$*" >&2; }
-die() { printf '[rommulus] error: %s\n' "$*" >&2; exit 1; }
+GUI_BACKEND="none"
+GUI_FIFO=""
+GUI_FIFO_OPEN=0
+GUI_PROGRESS_PID=""
+GUI_KDIALOG_REF=""
+GUI_ERROR_SHOWN=0
+INSTALL_LOG=""
+
+init_gui() {
+  if [ "$GUI_MODE" = "off" ]; then
+    return 0
+  fi
+  if [ "$GUI_MODE" = "auto" ]; then
+    # Only enable GUI dialogs automatically when neither stdout nor stderr is
+    # attached to a terminal (e.g. double-clicked in Dolphin / file manager).
+    if [ -t 1 ] || [ -t 2 ]; then
+      return 0
+    fi
+  fi
+  if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    return 0
+  fi
+  if command -v zenity >/dev/null 2>&1; then
+    GUI_BACKEND="zenity"
+  elif command -v kdialog >/dev/null 2>&1; then
+    GUI_BACKEND="kdialog"
+  fi
+  if [ "$GUI_BACKEND" != "none" ]; then
+    local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/rommulus"
+    if mkdir -p "$log_dir" 2>/dev/null; then
+      INSTALL_LOG="${log_dir}/install-steamdeck.log"
+      : > "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG=""
+    fi
+  fi
+}
+
+append_log() {
+  if [ -n "$INSTALL_LOG" ]; then
+    printf '%s\n' "$1" >> "$INSTALL_LOG" 2>/dev/null || true
+  fi
+}
+
+gui_start_progress() {
+  local text="$1"
+  case "$GUI_BACKEND" in
+    zenity)
+      GUI_FIFO="$WORK_DIR/gui.fifo"
+      mkfifo "$GUI_FIFO"
+      exec 3<>"$GUI_FIFO"
+      GUI_FIFO_OPEN=1
+      zenity --progress \
+        --title="RomMulus Installer" \
+        --text="$text" \
+        --pulsate \
+        --auto-close \
+        --no-cancel \
+        --width=440 \
+        < "$GUI_FIFO" 3>&- >/dev/null 2>&1 &
+      GUI_PROGRESS_PID=$!
+      ;;
+    kdialog)
+      GUI_KDIALOG_REF="$(kdialog --title "RomMulus Installer" --progressbar "$text" 0 2>/dev/null || true)"
+      ;;
+  esac
+}
+
+gui_update() {
+  local text="$1"
+  case "$GUI_BACKEND" in
+    zenity)
+      if [ "$GUI_FIFO_OPEN" -eq 1 ] && [ -n "$GUI_PROGRESS_PID" ] && kill -0 "$GUI_PROGRESS_PID" 2>/dev/null; then
+        printf '# %s\n' "$text" >&3 2>/dev/null || true
+      fi
+      ;;
+    kdialog)
+      if [ -n "$GUI_KDIALOG_REF" ]; then
+        local qdbus_bin=""
+        if command -v qdbus6 >/dev/null 2>&1; then
+          qdbus_bin="qdbus6"
+        elif command -v qdbus >/dev/null 2>&1; then
+          qdbus_bin="qdbus"
+        fi
+        if [ -n "$qdbus_bin" ]; then
+          # shellcheck disable=SC2086
+          "$qdbus_bin" $GUI_KDIALOG_REF setLabelText "$text" >/dev/null 2>&1 || true
+        fi
+      fi
+      ;;
+  esac
+}
+
+gui_close_progress() {
+  local mode="${1:-ok}"
+  case "$GUI_BACKEND" in
+    zenity)
+      if [ "$GUI_FIFO_OPEN" -eq 1 ]; then
+        if [ "$mode" = "ok" ]; then
+          printf '100\n' >&3 2>/dev/null || true
+        fi
+        exec 3>&- 2>/dev/null || true
+        GUI_FIFO_OPEN=0
+      fi
+      if [ -n "$GUI_PROGRESS_PID" ]; then
+        if [ "$mode" != "ok" ] && kill -0 "$GUI_PROGRESS_PID" 2>/dev/null; then
+          kill "$GUI_PROGRESS_PID" 2>/dev/null || true
+        fi
+        wait "$GUI_PROGRESS_PID" 2>/dev/null || true
+        GUI_PROGRESS_PID=""
+      fi
+      ;;
+    kdialog)
+      if [ -n "$GUI_KDIALOG_REF" ]; then
+        local qdbus_bin=""
+        if command -v qdbus6 >/dev/null 2>&1; then
+          qdbus_bin="qdbus6"
+        elif command -v qdbus >/dev/null 2>&1; then
+          qdbus_bin="qdbus"
+        fi
+        if [ -n "$qdbus_bin" ]; then
+          # shellcheck disable=SC2086
+          "$qdbus_bin" $GUI_KDIALOG_REF close >/dev/null 2>&1 || true
+        fi
+        GUI_KDIALOG_REF=""
+      fi
+      ;;
+  esac
+}
+
+gui_show_info() {
+  local text="$1"
+  gui_close_progress ok
+  case "$GUI_BACKEND" in
+    zenity)
+      zenity --info \
+        --title="RomMulus Installer" \
+        --no-markup \
+        --width=440 \
+        --text="$text" >/dev/null 2>&1 || true
+      ;;
+    kdialog)
+      kdialog --title "RomMulus Installer" --msgbox "$text" >/dev/null 2>&1 || true
+      ;;
+  esac
+}
+
+gui_show_error() {
+  local text="$1"
+  GUI_ERROR_SHOWN=1
+  gui_close_progress err
+  if [ -n "$INSTALL_LOG" ]; then
+    text="${text}"$'\n\n'"Log: ${INSTALL_LOG}"
+  fi
+  case "$GUI_BACKEND" in
+    zenity)
+      zenity --error \
+        --title="RomMulus Installer — Error" \
+        --no-markup \
+        --width=440 \
+        --text="$text" >/dev/null 2>&1 || true
+      ;;
+    kdialog)
+      kdialog --title "RomMulus Installer — Error" --error "$text" >/dev/null 2>&1 || true
+      ;;
+  esac
+}
+
+log() {
+  printf '[rommulus] %s\n' "$*"
+  append_log "[rommulus] $*"
+  gui_update "$*"
+}
+
+warn() {
+  printf '[rommulus] warning: %s\n' "$*" >&2
+  append_log "[rommulus] warning: $*"
+}
+
+die() {
+  printf '[rommulus] error: %s\n' "$*" >&2
+  append_log "[rommulus] error: $*"
+  gui_show_error "$*"
+  exit 1
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -72,6 +264,14 @@ while [ $# -gt 0 ]; do
       NO_RESTART=1
       shift
       ;;
+    --gui)
+      GUI_MODE="force"
+      shift
+      ;;
+    --no-gui)
+      GUI_MODE="off"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -81,6 +281,30 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rommulus-install.XXXXXX")"
+PART_FILE=""
+STAGED_VDFS=()
+cleanup() {
+  local rc=$?
+  local pair src
+  if [ "$rc" -ne 0 ] && [ "$GUI_BACKEND" != "none" ] && [ "$GUI_ERROR_SHOWN" -eq 0 ]; then
+    gui_show_error "Installation failed unexpectedly (exit code ${rc})."
+  else
+    gui_close_progress ok
+  fi
+  [ -n "$PART_FILE" ] && rm -f "$PART_FILE"
+  for pair in "${STAGED_VDFS[@]:-}"; do
+    [ -n "$pair" ] || continue
+    src="${pair%%|*}"
+    rm -f "$src"
+  done
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+init_gui
+gui_start_progress "Preparing RomMulus installation..."
 
 for cmd in curl python3 sha256sum; do
   command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
@@ -95,21 +319,6 @@ SCRIPT_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 fi
-
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rommulus-install.XXXXXX")"
-PART_FILE=""
-STAGED_VDFS=()
-cleanup() {
-  local pair src
-  [ -n "$PART_FILE" ] && rm -f "$PART_FILE"
-  for pair in "${STAGED_VDFS[@]:-}"; do
-    [ -n "$pair" ] || continue
-    src="${pair%%|*}"
-    rm -f "$src"
-  done
-  rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT
 
 curl_download() {
   local url="$1"
@@ -303,6 +512,10 @@ fi
 if [ -z "$STEAM_DIR" ] || [ ! -d "$STEAM_DIR/userdata" ]; then
   warn "Steam userdata directory not found; skipping Non-Steam Game shortcut setup."
   log "Done! Launch RomMulus from ${SYMLINK_APPIMAGE} or Desktop Mode applications."
+  gui_show_info "RomMulus ${TAG_NAME} has been installed to:
+${SYMLINK_APPIMAGE}
+
+Steam userdata was not detected, so the Steam shortcut step was skipped. You can still launch RomMulus from the Applications menu or add ${SYMLINK_APPIMAGE} as a Non-Steam Game."
   exit 0
 fi
 
@@ -317,6 +530,10 @@ done
 
 if [ "${#USER_DIRS[@]}" -eq 0 ]; then
   warn "No Steam user profiles found under ${STEAM_DIR}/userdata; skipping shortcut setup."
+  gui_show_info "RomMulus ${TAG_NAME} has been installed to:
+${SYMLINK_APPIMAGE}
+
+No Steam user profile was found yet. Sign into Steam once and re-run this installer to add the Game Mode shortcut automatically."
   exit 0
 fi
 
@@ -574,7 +791,7 @@ if [ "${#STAGED_VDFS[@]}" -gt 0 ]; then
     else
       commit_staged_vdfs
       log "Starting Steam..."
-      nohup steam >/dev/null 2>&1 &
+      nohup steam 3>&- >/dev/null 2>&1 &
     fi
   else
     commit_staged_vdfs
@@ -582,3 +799,8 @@ if [ "${#STAGED_VDFS[@]}" -gt 0 ]; then
 fi
 
 log "RomMulus ${TAG_NAME} is installed! Open Steam -> Library -> Non-Steam -> RomMulus."
+gui_show_info "RomMulus ${TAG_NAME} is installed and ready!
+
+Return to Gaming Mode (or open Steam → Library → Non-Steam → RomMulus) to play.
+
+Re-run this installer anytime to update to the latest release."

@@ -49,18 +49,22 @@ builds always use an empty origin and connect via the in-app onboarding flow.
 
 ## Steam Deck installation
 
-Run the Steam Deck installer from Desktop Mode (Konsole) or over SSH to download the latest
-tagged Linux AppImage, verify its SHA-256 checksum, add **RomMulus** as a Non-Steam Game, and
-install its icon and Steam Game Mode banner artwork:
+The Steam Deck installer downloads the latest tagged Linux AppImage, verifies its SHA-256 checksum,
+adds **RomMulus** as a Non-Steam Game, and installs its icon and Steam Game Mode banner artwork.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/packaging/install-steamdeck.sh | bash
-```
+- **No terminal (Desktop Mode):** Download
+  [`install-steamdeck.sh`](https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/packaging/install-steamdeck.sh),
+  right-click → **Properties → Permissions → Is executable**, then double-click → **Execute**.
+  Native progress and completion dialogs guide you through the install.
+- **Konsole or SSH:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/packaging/install-steamdeck.sh | bash
+  ```
 
-Re-run the same command anytime to update to the latest release without losing your Steam
-shortcut, artwork, or Steam Input controller layout. See
+Re-run the installer anytime to update to the latest release without losing your Steam shortcut,
+artwork, or Steam Input controller layout. See
 [`packaging/install-steamdeck.sh`](packaging/install-steamdeck.sh) (`--help`) for options such
-as `--tag`, `--install-dir`, and `--no-restart`.
+as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
 
 ## Releases
 
