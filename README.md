@@ -47,6 +47,21 @@ Neo Geo Pocket·Color (Beetle NeoPop) · WonderSwan·Color (Beetle WonderSwan) �
 A RomM server URL is read from `local.properties` (`romm.origin`) for local debug only; release
 builds always use an empty origin and connect via the in-app onboarding flow.
 
+## Steam Deck installation
+
+Run the Steam Deck installer from Desktop Mode (Konsole) or over SSH to download the latest
+tagged Linux AppImage, verify its SHA-256 checksum, add **RomMulus** as a Non-Steam Game, and
+install its icon and Steam Game Mode banner artwork:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/packaging/install-steamdeck.sh | bash
+```
+
+Re-run the same command anytime to update to the latest release without losing your Steam
+shortcut, artwork, or Steam Input controller layout. See
+[`packaging/install-steamdeck.sh`](packaging/install-steamdeck.sh) (`--help`) for options such
+as `--tag`, `--install-dir`, and `--no-restart`.
+
 ## Releases
 
 Maintainers can run the **Release Android build** workflow from the repository's Actions tab with
@@ -54,8 +69,9 @@ a new `X.Y.Z` version. The workflow updates the app version, builds and signs th
 Android App Bundle, commits and tags the version, and publishes them as
 `rommulus-X.Y.Z-arm.apk` and `rommulus-X.Y.Z-arm.aab` with release notes generated from commits
 since the previous release. Publishing the GitHub release also builds and attaches
-`rommulus-X.Y.Z-linux-x86_64.AppImage`, the portable tarball, and their checksums. Linux and
-Steam Deck users should make the AppImage executable and add it directly as a Non-Steam Game.
+`rommulus-X.Y.Z-linux-x86_64.AppImage`, the portable tarball, and their checksums. Steam Deck
+users can run [`packaging/install-steamdeck.sh`](packaging/install-steamdeck.sh) (above), or make
+the AppImage executable and add it directly as a Non-Steam Game.
 Upload the AAB to Google Play and use the APK for direct Android installation.
 
 ## Permissions
