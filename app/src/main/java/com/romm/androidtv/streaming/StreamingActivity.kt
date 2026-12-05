@@ -2215,11 +2215,21 @@ internal class NativeStreamAudioBridge {
     }
 }
 
+private val SELKIES_NONSTANDARD_DPAD_AXIS_REGEX = Regex(
+    """if\(([A-Za-z_$][\w$]*)\.mapping!==([`'"])standard\2&&\1\.axes\.length>=6\)""",
+)
+
 /**
- * Patches `selkies-core.js` so decoded 48 kHz stereo PCM audio routes directly to Android's
- * native [NativeStreamAudioBridge] (`window.RommNativeAudio`), completely bypassing Chromium
- * WebView's `AudioWorklet` / `PushPullFIFO` (which underflows every ~512ms on ARMv7 Android TV
- * during H.265 decoding). Falls back cleanly to widened WebAudio buffers if the bridge is absent.
+ * Patches `selkies-core.js` for Android WebView:
+ *  1. Routes decoded 48 kHz stereo PCM audio directly to Android's native
+ *     [NativeStreamAudioBridge] (`window.RommNativeAudio`), bypassing Chromium WebView's
+ *     `AudioWorklet` / `PushPullFIFO` underflows on ARMv7 Android TV during H.265 decoding.
+ *  2. Guards Selkies's non-standard `axes[4]`/`axes[5]` → D-pad synthesis behind
+ *     `buttons.length < 16`: Android Chromium's `UnknownGamepadMappings` (with
+ *     `ANDROID_UNKNOWN_GAMEPAD_EXTRA_AXES`) already maps D-pad hats into `buttons[12..15]`
+ *     (`buttons.length` 16–17) while appending duplicate trigger axes (`AXIS_BRAKE`/`AXIS_GAS`)
+ *     into `axes[4]`/`axes[5]`, which otherwise caused L2/R2 on USB-C/HID gamepads (e.g.
+ *     GameSir X2 Type-C) to fire phantom D-pad Right/Down presses.
  */
 internal fun patchSelkiesAudioBufferForAndroidTv(js: String): String {
     if (!js.contains("AudioFrameProcessor") || !js.contains("MAX_BUFFER_PACKETS")) return js
@@ -2228,7 +2238,7 @@ internal fun patchSelkiesAudioBufferForAndroidTv(js: String): String {
             """const __rommNativeAudio=()=>{try{return window.RommNativeAudio||(window.parent&&window.parent.RommNativeAudio)||null}catch(e){return null}};""" +
             """const __rommPushPcm=(buf)=>{const na=__rommNativeAudio();if(!na||!buf)return false;const f=new Float32Array(buf);const b=new Uint8Array(f.length*2);for(let i=0;i<f.length;i++){let s=f[i];if(s>1)s=1;else if(s<-1)s=-1;const v=s<0?(s*32768)|0:(s*32767)|0;b[i*2]=v&255;b[i*2+1]=(v>>8)&255;}let str="";const CHUNK=8192;for(let i=0;i<b.length;i+=CHUNK){str+=String.fromCharCode.apply(null,b.subarray(i,i+CHUNK));}na.pushPcm(btoa(str));return true;};"""
 
-    return (nativeBridgeFn + js)
+    val patched = (nativeBridgeFn + js)
         .replace(
             "async updateServerCursor(e){",
             "async updateServerCursor(e){if(this.cursorDiv)this.cursorDiv.style.display=`none`;if(this.element)this.element.style.setProperty(`cursor`,`none`,`important`);return;",
@@ -2258,6 +2268,12 @@ internal fun patchSelkiesAudioBufferForAndroidTv(js: String): String {
         .replace("this.MAX_BUFFER_PACKETS = this.TARGET_MAX + packets(20);", "this.MAX_BUFFER_PACKETS = this.TARGET_MAX + packets(200);")
         .replace("window.currentAudioBufferDuration<80", "window.currentAudioBufferDuration<550")
         .replace("window.currentAudioBufferDuration>=80", "window.currentAudioBufferDuration>=550")
+
+    return SELKIES_NONSTANDARD_DPAD_AXIS_REGEX.replace(patched) { m ->
+        val ident = m.groupValues[1]
+        val quote = m.groupValues[2]
+        "if($ident.mapping!==${quote}standard${quote}&&$ident.axes.length>=6&&$ident.buttons.length<16)"
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
