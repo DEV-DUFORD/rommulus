@@ -93,6 +93,14 @@ artwork, or Steam Input controller layout. See
 [`packaging/install-steamdeck.sh`](packaging/install-steamdeck.sh) (`--help`) for options such
 as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
 
+> [!NOTE]
+> **Remote Container Streaming on Linux / Steam Deck requires a Chromium-based browser** (such as
+> **Google Chrome**, Chromium, Brave, Microsoft Edge, or Vivaldi — native or Flatpak). On Steam
+> Deck, install **Google Chrome** from the **Discover** store in Desktop Mode (or run
+> `flatpak install flathub com.google.Chrome`). Without a Chromium-based browser installed,
+> RomMulus falls back to Firefox, which may get stuck on a **"Play Stream"** screen with audio
+> but no video.
+
 ## Building
 
 - **Android**: `./gradlew assembleRelease` (NDK r27.2.12479018, CMake 3.22.1; the libretro cores
