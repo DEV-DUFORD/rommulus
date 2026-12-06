@@ -30,6 +30,13 @@ import kotlinx.coroutines.withTimeout
 private const val VALIDATION_TIMEOUT_MILLIS = 20_000L
 
 /**
+ * Number of consecutive transient poll network failures tolerated before surfacing
+ * [QrLoginError.NETWORK]. Prevents brief Wi-Fi hiccups or OS background-transition
+ * socket resets from terminating an otherwise live pairing code.
+ */
+private const val MAX_CONSECUTIVE_QR_POLL_NETWORK_FAILURES = 3
+
+/**
  * Narrow functional dependencies injected into [OnboardingPresenter] (spec
  * section 10). Kept as `fun interface`s so the presenter never touches OkHttp,
  * repositories, or platform framework objects, and so tests can substitute
@@ -130,6 +137,8 @@ class OnboardingPresenter(
     /** Guards one-shot completion emission. */
     private var completedEmitted = false
     private var qrLoginJob: Job? = null
+    private var activeQrSession: Pair<String, QrLoginSession>? = null
+    private var qrPollingPaused = false
 
     init {
         initialNormalizedOrigin?.let { origin ->
@@ -262,6 +271,7 @@ class OnboardingPresenter(
         val activeQrLogin = qrLoginJob
         activeQrLogin?.cancel()
         qrLoginJob = null
+        activeQrSession = null
         _uiState.update { it.copy(qrLoginState = QrLoginUiState.Idle) }
         _uiState.update { it.copy(loginAction = AsyncActionState.Loading, loginError = null) }
 
@@ -299,6 +309,7 @@ class OnboardingPresenter(
         val activeQrLogin = qrLoginJob
         activeQrLogin?.cancel()
         qrLoginJob = null
+        activeQrSession = null
         _uiState.update { it.copy(loginAction = AsyncActionState.Loading, loginError = null) }
         _uiState.update { it.copy(qrLoginState = QrLoginUiState.Idle) }
 
@@ -329,6 +340,8 @@ class OnboardingPresenter(
             OnboardingStep.CREDENTIALS -> {
                 loginGeneration++
                 qrLoginJob?.cancel()
+                qrLoginJob = null
+                activeQrSession = null
                 _uiState.update {
                     it.copy(
                         step = OnboardingStep.SERVER,
@@ -360,7 +373,44 @@ class OnboardingPresenter(
 
     fun onRetryQrLogin() {
         val origin = _uiState.value.normalizedOrigin ?: return
+        activeQrSession = null
         startQrLogin(origin)
+    }
+
+    /**
+     * Pauses background QR polling while the host is backgrounded (e.g. when the user taps
+     * "Open in Browser" on the same device and Android restricts background network access).
+     * Preserves the active [QrLoginSession] so returning to the app immediately resumes polling
+     * the same pairing code instead of failing with a background network error.
+     */
+    fun onQrPollingPaused() {
+        qrPollingPaused = true
+        qrLoginJob?.cancel()
+        qrLoginJob = null
+    }
+
+    /**
+     * Resumes QR polling when the host returns to the foreground. If a pairing session is still
+     * live, immediately polls that same session so a same-device browser approval completes
+     * without waiting or requesting a new code.
+     */
+    fun onQrPollingResumed() {
+        qrPollingPaused = false
+        val state = _uiState.value
+        if (state.step != OnboardingStep.CREDENTIALS) return
+        if (state.loginAction == AsyncActionState.Loading) return
+        if (qrLoginJob?.isActive == true) return
+
+        val existing = activeQrSession
+        if (existing != null && existing.first == state.normalizedOrigin) {
+            qrLoginJob = scope.launch { pollQrSession(existing.first, existing.second) }
+            return
+        }
+
+        val origin = state.normalizedOrigin ?: return
+        if (state.qrLoginState == QrLoginUiState.Idle || state.qrLoginState == QrLoginUiState.Loading) {
+            startQrLogin(origin)
+        }
     }
 
     // ------------------------------------------------------------- Async mapping
@@ -533,7 +583,10 @@ class OnboardingPresenter(
 
     private fun startQrLogin(origin: String) {
         qrLoginJob?.cancel()
+        qrLoginJob = null
+        activeQrSession = null
         _uiState.update { it.copy(qrLoginState = QrLoginUiState.Loading) }
+        if (qrPollingPaused) return
         qrLoginJob = scope.launch {
             when (val start = beginQrLogin(origin)) {
                 QrLoginStartResult.Unsupported ->
@@ -546,7 +599,10 @@ class OnboardingPresenter(
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.DEVICE_IDENTITY_PERSISTENCE))
                     }
-                is QrLoginStartResult.Ready -> pollQrSession(origin, start.session)
+                is QrLoginStartResult.Ready -> {
+                    activeQrSession = origin to start.session
+                    pollQrSession(origin, start.session)
+                }
             }
         }
     }
@@ -554,64 +610,83 @@ class OnboardingPresenter(
     private suspend fun pollQrSession(origin: String, session: QrLoginSession) {
         _uiState.update { it.copy(qrLoginState = QrLoginUiState.Ready(session)) }
         var intervalSeconds = session.pollIntervalSeconds
+        var consecutiveNetworkFailures = 0
         while (true) {
             when (val result = pollQrLogin(origin, session)) {
-                QrLoginPollResult.Pending -> delay(intervalSeconds * 1_000L)
+                QrLoginPollResult.Pending -> {
+                    consecutiveNetworkFailures = 0
+                    delay(intervalSeconds * 1_000L)
+                }
                 QrLoginPollResult.SlowDown -> {
+                    consecutiveNetworkFailures = 0
                     intervalSeconds += 5
                     delay(intervalSeconds * 1_000L)
                 }
                 QrLoginPollResult.Denied -> {
+                    activeQrSession = null
                     _uiState.update { it.copy(qrLoginState = QrLoginUiState.Denied) }
                     return
                 }
                 QrLoginPollResult.Expired -> {
+                    activeQrSession = null
                     _uiState.update { it.copy(qrLoginState = QrLoginUiState.Expired) }
                     return
                 }
                 QrLoginPollResult.NetworkFailure -> {
-                    _uiState.update {
-                        it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.NETWORK))
+                    consecutiveNetworkFailures++
+                    if (consecutiveNetworkFailures < MAX_CONSECUTIVE_QR_POLL_NETWORK_FAILURES) {
+                        delay(intervalSeconds * 1_000L)
+                    } else {
+                        _uiState.update {
+                            it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.NETWORK))
+                        }
+                        return
                     }
-                    return
                 }
                 QrLoginPollResult.InsufficientScopes -> {
+                    activeQrSession = null
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.INSUFFICIENT_SCOPES))
                     }
                     return
                 }
                 QrLoginPollResult.VerificationFailure -> {
+                    activeQrSession = null
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.VERIFICATION))
                     }
                     return
                 }
                 QrLoginPollResult.TokenPersistenceFailure -> {
+                    activeQrSession = null
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.TOKEN_PERSISTENCE))
                     }
                     return
                 }
                 QrLoginPollResult.TokenVerificationFailure -> {
+                    activeQrSession = null
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.TOKEN_VERIFICATION))
                     }
                     return
                 }
                 QrLoginPollResult.DeviceIdentityPersistenceFailure -> {
+                    activeQrSession = null
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.DEVICE_IDENTITY_PERSISTENCE))
                     }
                     return
                 }
                 QrLoginPollResult.SessionPersistenceFailure -> {
+                    activeQrSession = null
                     _uiState.update {
                         it.copy(qrLoginState = QrLoginUiState.Error(QrLoginError.SESSION_PERSISTENCE))
                     }
                     return
                 }
                 is QrLoginPollResult.Success -> {
+                    activeQrSession = null
                     if (!completedEmitted) {
                         completedEmitted = true
                         _effects.emit(OnboardingEffect.Completed)

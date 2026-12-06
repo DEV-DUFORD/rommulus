@@ -1,21 +1,35 @@
 package com.romm.androidtv.library.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,13 +44,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.romm.androidtv.library.LibraryRom
 import com.romm.androidtv.library.RomGridViewModel
@@ -72,6 +92,7 @@ fun RomGridScreen(
     title: String,
     viewModel: RomGridViewModel,
     onOpenGameDetail: (Long) -> Unit,
+    onBack: (() -> Unit)? = null,
     restoreFocusRomId: Long? = null,
     onFocusRestored: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -86,17 +107,29 @@ fun RomGridScreen(
         modifier = modifier
             .fillMaxSize()
             .background(RommTvColors.NightHi)
+            .safeDrawingPadding()
             .padding(if (portraitTouchLayout) 16.dp else 24.dp),
     ) {
-        Text(text = title, style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
-        if (uiState.total > 0) {
-            Text(
-                text = "${uiState.total} games",
-                style = MaterialTheme.typography.bodySmall,
-                color = RommTvColors.TextSecondary,
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                RomGridBackButton(onClick = onBack)
+                Spacer(modifier = Modifier.width(12.dp))
+            }
+            Column {
+                Text(text = title, style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
+                if (uiState.total > 0) {
+                    Text(
+                        text = "${uiState.total} games",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RommTvColors.TextSecondary,
+                    )
+                }
+            }
         }
-        androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         when (val section = uiState.section) {
             is SectionState.Loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -206,6 +239,48 @@ fun RomGridScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RomGridBackButton(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+
+    Box(
+        modifier = Modifier
+            .testTag("rom_grid_back")
+            .size(48.dp)
+            .clip(shape)
+            .background(
+                color = if (isFocused) RommTvColors.Romm600.copy(alpha = 0.35f) else RommTvColors.NightLo,
+                shape = shape,
+            )
+            .border(
+                border = BorderStroke(
+                    width = if (isFocused) 2.dp else 1.dp,
+                    color = if (isFocused) RommTvColors.Romm500 else RommTvColors.TextSecondary.copy(alpha = 0.2f),
+                ),
+                shape = shape,
+            )
+            .scale(if (isFocused) 1.06f else 1f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Back"
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = null,
+            tint = if (isFocused) Color.White else RommTvColors.TextPrimary,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

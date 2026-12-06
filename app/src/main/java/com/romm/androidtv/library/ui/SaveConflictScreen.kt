@@ -53,6 +53,7 @@ fun SaveConflictScreen(
         modifier = modifier
             .fillMaxSize()
             .background(RommTvColors.NightHi)
+            .safeDrawingPadding()
             .padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
