@@ -893,6 +893,12 @@ class MainActivity : ComponentActivity() {
                                     Screen.NATIVE_PLATFORM_DETAIL -> {
                                         val platformId = selectedPlatformId
                                         if (platformId != null) {
+                                            val homeState by homeViewModel.uiState.collectAsState()
+                                            val platformTitle = (homeState.platforms as? com.romm.androidtv.library.SectionState.Loaded)
+                                                ?.data
+                                                ?.firstOrNull { it.id == platformId }
+                                                ?.displayName
+                                                ?: "Platform"
                                             val gridViewModel: com.romm.androidtv.library.RomGridViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                                                 key = "platform-detail-$platformId",
                                                 factory = com.romm.androidtv.library.RomGridViewModel.Factory(
@@ -906,7 +912,7 @@ class MainActivity : ComponentActivity() {
                                                 ),
                                             )
                                             com.romm.androidtv.library.ui.RomGridScreen(
-                                                title = "Platform",
+                                                title = platformTitle,
                                                 viewModel = gridViewModel,
                                                 onOpenGameDetail = { romId ->
                                                     pendingGameCardFocusId = null
@@ -916,6 +922,7 @@ class MainActivity : ComponentActivity() {
                                                     gameDetailParent = Screen.NATIVE_PLATFORM_DETAIL
                                                     currentScreen = Screen.NATIVE_GAME_DETAIL
                                                 },
+                                                onBack = { currentScreen = Screen.NATIVE_PLATFORMS },
                                                 restoreFocusRomId = pendingGameCardFocusId,
                                                 onFocusRestored = { pendingGameCardFocusId = null },
                                             )
@@ -924,6 +931,12 @@ class MainActivity : ComponentActivity() {
                                     Screen.NATIVE_COLLECTION_DETAIL -> {
                                         val collectionId = selectedCollectionId
                                         if (collectionId != null) {
+                                            val homeState by homeViewModel.uiState.collectAsState()
+                                            val collectionTitle = (homeState.collections as? com.romm.androidtv.library.SectionState.Loaded)
+                                                ?.data
+                                                ?.firstOrNull { it.id == collectionId }
+                                                ?.name
+                                                ?: "Collection"
                                             val gridViewModel: com.romm.androidtv.library.RomGridViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                                                 key = "collection-detail-$collectionId",
                                                 factory = com.romm.androidtv.library.RomGridViewModel.Factory(
@@ -937,7 +950,7 @@ class MainActivity : ComponentActivity() {
                                                 ),
                                             )
                                             com.romm.androidtv.library.ui.RomGridScreen(
-                                                title = "Collection",
+                                                title = collectionTitle,
                                                 viewModel = gridViewModel,
                                                 onOpenGameDetail = { romId ->
                                                     pendingGameCardFocusId = null
@@ -947,6 +960,7 @@ class MainActivity : ComponentActivity() {
                                                     gameDetailParent = Screen.NATIVE_COLLECTION_DETAIL
                                                     currentScreen = Screen.NATIVE_GAME_DETAIL
                                                 },
+                                                onBack = { currentScreen = Screen.NATIVE_COLLECTIONS },
                                                 restoreFocusRomId = pendingGameCardFocusId,
                                                 onFocusRestored = { pendingGameCardFocusId = null },
                                             )
@@ -1519,7 +1533,16 @@ class MainActivity : ComponentActivity() {
         )
 
         DisposableEffect(onboardingViewModel) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> onboardingViewModel.onQrPollingPaused()
+                    Lifecycle.Event.ON_START -> onboardingViewModel.onQrPollingResumed()
+                    else -> Unit
+                }
+            }
+            this@MainActivity.lifecycle.addObserver(observer)
             onDispose {
+                this@MainActivity.lifecycle.removeObserver(observer)
                 if (activeOnboardingViewModel === onboardingViewModel) {
                     activeOnboardingViewModel = null
                 }

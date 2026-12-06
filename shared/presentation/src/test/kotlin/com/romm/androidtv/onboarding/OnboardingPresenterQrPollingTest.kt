@@ -173,6 +173,108 @@ class OnboardingPresenterQrPollingTest {
         assertThat(h.vm.uiState.value.qrLoginState).isEqualTo(QrLoginUiState.Ready(qrSession()))
     }
 
+    @Test
+    fun `pausing while backgrounded and resuming polls the same session immediately`() = runTest {
+        val presenterJob = SupervisorJob()
+        val scope = CoroutineScope(presenterJob + StandardTestDispatcher(testScheduler))
+        val h = Harness(scope = scope)
+        h.beginQrLogin.result = QrLoginStartResult.Ready(qrSession())
+        h.pollQrLogin.enqueue(
+            QrLoginPollResult.Pending,
+            QrLoginPollResult.Success(verifiedUser()),
+        )
+
+        val collected = mutableListOf<OnboardingEffect>()
+        val collector = launch { h.vm.effects.collect { collected.add(it) } }
+        runCurrent()
+
+        assertThat(h.beginQrLogin.calls).isEqualTo(1)
+        assertThat(h.pollQrLogin.calls).isEqualTo(1)
+
+        // Simulate switching to Chrome on the same device (ON_STOP)
+        h.vm.onQrPollingPaused()
+        advanceTimeBy(30_000)
+        runCurrent()
+
+        // No background polls while paused; QR session stays Ready
+        assertThat(h.pollQrLogin.calls).isEqualTo(1)
+        assertThat(h.beginQrLogin.calls).isEqualTo(1)
+        assertThat(h.vm.uiState.value.qrLoginState).isEqualTo(QrLoginUiState.Ready(qrSession()))
+
+        // Simulate returning from Chrome after approving (ON_START)
+        h.vm.onQrPollingResumed()
+        runCurrent()
+
+        // Polls immediately with the same session (no new beginQrLogin) and completes
+        assertThat(h.beginQrLogin.calls).isEqualTo(1)
+        assertThat(h.pollQrLogin.calls).isEqualTo(2)
+        assertThat(collected).containsExactly(OnboardingEffect.Completed)
+        collector.cancel()
+    }
+
+    @Test
+    fun `transient network failures retry and recover when approval arrives`() = runTest {
+        val presenterJob = SupervisorJob()
+        val scope = CoroutineScope(presenterJob + StandardTestDispatcher(testScheduler))
+        val h = Harness(scope = scope)
+        h.beginQrLogin.result = QrLoginStartResult.Ready(qrSession())
+        h.pollQrLogin.enqueue(
+            QrLoginPollResult.NetworkFailure,
+            QrLoginPollResult.NetworkFailure,
+            QrLoginPollResult.Success(verifiedUser()),
+        )
+
+        val collected = mutableListOf<OnboardingEffect>()
+        val collector = launch { h.vm.effects.collect { collected.add(it) } }
+        runCurrent()
+
+        assertThat(h.pollQrLogin.calls).isEqualTo(1)
+        assertThat(h.vm.uiState.value.qrLoginState).isEqualTo(QrLoginUiState.Ready(qrSession()))
+
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertThat(h.pollQrLogin.calls).isEqualTo(2)
+        assertThat(h.vm.uiState.value.qrLoginState).isEqualTo(QrLoginUiState.Ready(qrSession()))
+
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertThat(h.pollQrLogin.calls).isEqualTo(3)
+        assertThat(collected).containsExactly(OnboardingEffect.Completed)
+        collector.cancel()
+    }
+
+    @Test
+    fun `three consecutive network failures surface error and resuming retries the same session`() = runTest {
+        val presenterJob = SupervisorJob()
+        val scope = CoroutineScope(presenterJob + StandardTestDispatcher(testScheduler))
+        val h = Harness(scope = scope)
+        h.beginQrLogin.result = QrLoginStartResult.Ready(qrSession())
+        h.pollQrLogin.enqueue(
+            QrLoginPollResult.NetworkFailure,
+            QrLoginPollResult.NetworkFailure,
+            QrLoginPollResult.NetworkFailure,
+            QrLoginPollResult.Success(verifiedUser()),
+        )
+
+        val collected = mutableListOf<OnboardingEffect>()
+        val collector = launch { h.vm.effects.collect { collected.add(it) } }
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertThat(h.pollQrLogin.calls).isEqualTo(3)
+        assertThat(h.vm.uiState.value.qrLoginState).isEqualTo(QrLoginUiState.Error(QrLoginError.NETWORK))
+
+        // Returning to foreground retries the preserved session instead of requiring a new code
+        h.vm.onQrPollingResumed()
+        runCurrent()
+
+        assertThat(h.beginQrLogin.calls).isEqualTo(1)
+        assertThat(h.pollQrLogin.calls).isEqualTo(4)
+        assertThat(collected).containsExactly(OnboardingEffect.Completed)
+        collector.cancel()
+    }
+
     private fun qrSession() = QrLoginSession(
         deviceCode = "device-code",
         userCode = "ABCD1234",

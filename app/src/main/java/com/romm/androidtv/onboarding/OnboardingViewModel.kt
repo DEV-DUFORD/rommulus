@@ -78,6 +78,14 @@ class OnboardingViewModel(
         presenter.onRetryQrLogin()
     }
 
+    fun onQrPollingPaused() {
+        presenter.onQrPollingPaused()
+    }
+
+    fun onQrPollingResumed() {
+        presenter.onQrPollingResumed()
+    }
+
     override fun onCleared() {
         presenter.onCleared()
         super.onCleared()
