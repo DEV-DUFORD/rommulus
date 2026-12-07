@@ -111,6 +111,14 @@ class SettingsViewModel(
         presenter.onLogin()
     }
 
+    fun onLogout() {
+        presenter.onLogout()
+    }
+
+    fun refresh() {
+        presenter.refresh()
+    }
+
     fun onOriginTextChanged(newText: String) {
         presenter.onOriginTextChanged(newText)
     }

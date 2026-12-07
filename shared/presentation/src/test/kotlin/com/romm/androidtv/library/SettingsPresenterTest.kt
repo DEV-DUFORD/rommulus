@@ -541,4 +541,48 @@ class SettingsPresenterTest {
         assertThat(presenter.uiState.value.onScreenGameControlsEnabled).isFalse()
         assertThat(presenter.uiState.value.touchControlHapticsEnabled).isTrue()
     }
+
+    // ---- Explicit logout & refresh ----
+
+    @Test
+    fun `onLogout clears session, resets credentials, preserves origin, and invalidates session`() {
+        val (presenter, mocks) = makePresenter(
+            initialOrigin = "https://romm.example.com",
+            initialSession = SessionStorage.Record("https://romm.example.com", "alice", System.currentTimeMillis()),
+        )
+        presenter.onUsernameTextChanged("bob")
+        presenter.onPasswordTextChanged("secret")
+
+        presenter.onLogout()
+
+        val state = presenter.uiState.value
+        assertThat(mocks.sessionRecord).isNull()
+        assertThat(mocks.storedOrigin).isEqualTo("https://romm.example.com")
+        assertThat(mocks.invalidated).isTrue()
+        assertThat(state.currentOrigin).isEqualTo("https://romm.example.com")
+        assertThat(state.currentUsername).isNull()
+        assertThat(state.usernameText).isEmpty()
+        assertThat(state.passwordText).isEmpty()
+        assertThat(state.loginState).isEqualTo(SettingsLoginState.Idle)
+    }
+
+    @Test
+    fun `refresh reloads updated session and origin after re-login`() {
+        val (presenter, mocks) = makePresenter(
+            initialOrigin = "https://romm.example.com",
+            initialSession = SessionStorage.Record("https://romm.example.com", "alice", System.currentTimeMillis()),
+        )
+
+        presenter.onLogout()
+        assertThat(presenter.uiState.value.currentUsername).isNull()
+
+        mocks.storedOrigin = "https://romm2.example.com"
+        mocks.sessionRecord = SessionStorage.Record("https://romm2.example.com", "bob", System.currentTimeMillis())
+        presenter.refresh()
+
+        val state = presenter.uiState.value
+        assertThat(state.currentOrigin).isEqualTo("https://romm2.example.com")
+        assertThat(state.originText).isEqualTo("https://romm2.example.com")
+        assertThat(state.currentUsername).isEqualTo("bob")
+    }
 }

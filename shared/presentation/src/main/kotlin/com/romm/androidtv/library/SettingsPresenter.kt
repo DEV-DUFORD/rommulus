@@ -91,6 +91,11 @@ class SettingsPresenter(
         }
     }
 
+    /** Refreshes persisted origin, session info, and preferences into UI state. */
+    fun refresh() {
+        loadCurrentState()
+    }
+
     /** Loads persisted origin and session info into UI state. */
     private fun loadCurrentState() {
         val profile = getCurrentProfile()
@@ -336,6 +341,24 @@ class SettingsPresenter(
                 }
             }
         }
+    }
+
+    /**
+     * Explicitly logs out of the active session: clears the durable session record
+     * (and client token via [clearSessionFn]), resets session UI fields without
+     * altering the configured server origin, and invokes [onSessionInvalidated] so
+     * the host routes back to onboarding.
+     */
+    fun onLogout() {
+        val state = _uiState.value
+        clearSessionFn()
+        _uiState.value = state.copy(
+            currentUsername = null,
+            usernameText = "",
+            passwordText = "",
+            loginState = SettingsLoginState.Idle,
+        )
+        onSessionInvalidated()
     }
 
     private fun formatAuthError(error: AuthError): String = when (error) {

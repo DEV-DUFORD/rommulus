@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -93,6 +94,7 @@ fun SettingsScreen(
     val usernameFieldFocusRequester = remember { FocusRequester() }
     val passwordFieldFocusRequester = remember { FocusRequester() }
     val loginFocusRequester = remember { FocusRequester() }
+    val logoutFocusRequester = remember { FocusRequester() }
     val filterToggleFocusRequester = remember { FocusRequester() }
     val streamableToggleFocusRequester = remember { FocusRequester() }
     val controllerSettingsFocusRequester = remember { FocusRequester() }
@@ -114,6 +116,7 @@ fun SettingsScreen(
     val profile = currentDeviceProfile()
 
     LaunchedEffect(Unit) {
+        viewModel.refresh()
         focusManager.clearFocus()
         runCatching { originFieldFocusRequester.requestFocus() }
     }
@@ -353,6 +356,8 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
+        val loggedIn = uiState.currentUsername != null
+
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -362,11 +367,15 @@ fun SettingsScreen(
                 focusRequester = loginFocusRequester,
                 isLoading = uiState.loginState is SettingsLoginState.Loading,
                 onClick = viewModel::onLogin,
-                modifier = Modifier.focusProperties { down = filterToggleFocusRequester },
+                modifier = Modifier.focusProperties {
+                    down = if (loggedIn) logoutFocusRequester else filterToggleFocusRequester
+                },
             )
             TvOutlinedButton(
                 onClick = onSignInWithQrOrOidc,
-                modifier = Modifier.focusProperties { down = filterToggleFocusRequester },
+                modifier = Modifier.focusProperties {
+                    down = if (loggedIn) logoutFocusRequester else filterToggleFocusRequester
+                },
             ) {
                 Text("Sign in with QR / OIDC")
             }
@@ -401,6 +410,22 @@ fun SettingsScreen(
             else -> {}
         }
 
+        if (loggedIn) {
+            Spacer(modifier = Modifier.height(8.dp))
+            TvOutlinedButton(
+                onClick = viewModel::onLogout,
+                modifier = Modifier
+                    .testTag("settings_logout")
+                    .focusRequester(logoutFocusRequester)
+                    .focusProperties {
+                        up = loginFocusRequester
+                        down = filterToggleFocusRequester
+                    },
+            ) {
+                Text("Log Out")
+            }
+        }
+
         Spacer(modifier = Modifier.height(24.dp))
 
         // ---- Library section ----
@@ -429,7 +454,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .focusRequester(filterToggleFocusRequester)
                     .focusProperties {
-                        up = loginFocusRequester
+                        up = if (loggedIn) logoutFocusRequester else loginFocusRequester
                         down = streamableToggleFocusRequester
                     },
             )
