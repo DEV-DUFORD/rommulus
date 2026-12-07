@@ -419,13 +419,24 @@ class DesktopAppCoordinatorTest {
     }
 
     /**
-     * Blocks until the exit watcher has reconciled [sessionId] (INTERRUPTED — no result file).
-     * Without this, the daemon watcher's journal writes race JUnit's @TempDir cleanup and the
-     * test fails intermittently with IOException during temp-dir deletion.
+     * Blocks until the exit watcher has reconciled [sessionId] (INTERRUPTED — no result file)
+     * AND [DesktopAppCoordinator.onPlayerProcessExited] has cleared [coordinator.activePlayerSessionId]
+     * and published [PlayerSessionEvent.Ended]. Waiting only on the journal file leaves a race
+     * window before `activePlayerSessionId` is cleared, causing a back-to-back `launchPlayer` call
+     * to fail with "Close the currently running game before launching another." (or letting the
+     * watcher race JUnit's `@TempDir` cleanup).
      */
-    private fun waitForReconciled(supervisor: LaunchJournalSupervisor, sessionId: String) {
+    private fun waitForReconciled(
+        coordinator: DesktopAppCoordinator,
+        supervisor: LaunchJournalSupervisor,
+        sessionId: String,
+    ) {
         val deadline = System.currentTimeMillis() + 5_000
-        while (supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED) {
+        while (
+            supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED ||
+            coordinator.activePlayerSessionId.value == sessionId ||
+            (coordinator.playerSessionEvents.value as? PlayerSessionEvent.Ended)?.sessionId != sessionId
+        ) {
             check(System.currentTimeMillis() < deadline) { "exit watcher did not reconcile $sessionId within 5s" }
             Thread.sleep(10)
         }
@@ -506,7 +517,7 @@ class DesktopAppCoordinatorTest {
         assertThat(request.coreId).isEqualTo("gambatte")
         assertThat(request.contentPath).isEqualTo(staged.path.toAbsolutePath().normalize().toString())
         assertThat(request.contentHash).isEqualTo(sha256Hex("fake-rom-content".toByteArray()))
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     @Test
@@ -541,7 +552,7 @@ class DesktopAppCoordinatorTest {
         assertThat(request.video).isEqualTo(
             VideoSettings(fullscreen = false, integerScaling = true, scanlines = true, sharpFilter = true),
         )
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     @Test
@@ -563,7 +574,7 @@ class DesktopAppCoordinatorTest {
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started // cast asserts Started
 
         assertThat(launcher.launches.single().video).isEqualTo(VideoSettings())
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     @Test
@@ -586,7 +597,7 @@ class DesktopAppCoordinatorTest {
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
 
         assertThat(launcher.launches.single().video).isEqualTo(VideoSettings(fullscreen = true))
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     // ---------------------------------------------------------------- controller bindings (Phase 9, §11.9)
@@ -677,7 +688,7 @@ class DesktopAppCoordinatorTest {
         val (c, supervisor) = bindingWiredCoordinator(paths, "gb", launcher)
 
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started // cast asserts Started
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
 
         // All 12 slots were stored for the session's core under player index 0 / PRIMARY.
         val records = c.controllerBindingStore.loadForCore("gambatte")
@@ -745,13 +756,13 @@ class DesktopAppCoordinatorTest {
         // First launch: nothing stored yet -> the v2 field is OMITTED (player uses defaults).
         val first = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
         assertThat(launcher.launches[0].controllerBindings).isNull()
-        waitForReconciled(supervisor, first.sessionId)
+        waitForReconciled(c, supervisor, first.sessionId)
 
         // Second launch: the ingested table is serialized into controllerBindings so the player
         // applies it from the first frame — one "all controllers" device (empty guid/identity)
         // carrying the stored table, expanded with the newer RetroPad slots.
         val second = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, second.sessionId)
+        waitForReconciled(c, supervisor, second.sessionId)
 
         val bindings = launcher.launches[1].controllerBindings
             ?: throw AssertionError("second launch must carry controllerBindings")
@@ -781,7 +792,7 @@ class DesktopAppCoordinatorTest {
         val (c, supervisor) = bindingWiredCoordinator(paths, "gb", launcher)
 
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
 
         // Nothing was ingested...
         assertThat(c.controllerBindingStore.loadForCore("gambatte")).isEmpty()
@@ -803,7 +814,7 @@ class DesktopAppCoordinatorTest {
         val (c, supervisor) = bindingWiredCoordinator(paths, "gb", launcher)
 
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
 
         assertThat(c.controllerBindingStore.loadForCore("gambatte")).isEmpty()
         val sessionDir = supervisor.store.sessionDir(started.sessionId)
@@ -1029,9 +1040,9 @@ class DesktopAppCoordinatorTest {
         val c = launchCoordinator(paths, platformSlug = "gb", supervisor = supervisor, stager = stager)
 
         val first = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, first.sessionId)
+        waitForReconciled(c, supervisor, first.sessionId)
         val second = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, second.sessionId)
+        waitForReconciled(c, supervisor, second.sessionId)
 
         val (firstSave, secondSave) = launcher.launches.map { it.savePath }
         // Same ROM → same stable save path (the player's restore-on-launch finds the previous SRAM).
@@ -1063,9 +1074,9 @@ class DesktopAppCoordinatorTest {
         )
 
         val first = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, first.sessionId)
+        waitForReconciled(c, supervisor, first.sessionId)
         val second = c.launchPlayer(romId = 8L) as PlayerLaunchResult.Started
-        waitForReconciled(supervisor, second.sessionId)
+        waitForReconciled(c, supervisor, second.sessionId)
 
         val (firstSave, secondSave) = launcher.launches.map { it.savePath }
         // Same staged bytes (same hash segment), but the romId segment differs.
@@ -1106,11 +1117,11 @@ class DesktopAppCoordinatorTest {
             c.settingsStore.write(mapOf(SettingsKeys.ORIGIN to server.origin))
 
             val first = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started // cast asserts Started
-            waitForReconciled(supervisor, first.sessionId)
+            waitForReconciled(c, supervisor, first.sessionId)
             val second = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-            waitForReconciled(supervisor, second.sessionId)
+            waitForReconciled(c, supervisor, second.sessionId)
             val other = c.launchPlayer(romId = 8L) as PlayerLaunchResult.Started
-            waitForReconciled(supervisor, other.sessionId)
+            waitForReconciled(c, supervisor, other.sessionId)
 
             val (firstSave, secondSave, otherSave) = launcher.launches.map { it.savePath }
             // Same Sega CD ROM + same staged CHD bytes → the identical stable save path across launches.
@@ -1166,12 +1177,12 @@ class DesktopAppCoordinatorTest {
 
             val first = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started // cast asserts Started
             val stagedFirst = stager.lastStaged!!
-            waitForReconciled(supervisor, first.sessionId)
+            waitForReconciled(c, supervisor, first.sessionId)
             val second = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
-            waitForReconciled(supervisor, second.sessionId)
+            waitForReconciled(c, supervisor, second.sessionId)
             val other = c.launchPlayer(romId = 8L) as PlayerLaunchResult.Started
             val stagedOther = stager.lastStaged!!
-            waitForReconciled(supervisor, other.sessionId)
+            waitForReconciled(c, supervisor, other.sessionId)
 
             // pcsx_rearmed is the approved core for psx on Linux.
             assertThat(launcher.launches.map { it.coreId }).containsOnly("pcsx_rearmed")
@@ -1219,7 +1230,7 @@ class DesktopAppCoordinatorTest {
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started // cast asserts Started
 
         assertThat(launcher.launches.single().coreId).isEqualTo("gambatte")
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     @Test
@@ -1251,7 +1262,7 @@ class DesktopAppCoordinatorTest {
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started // cast asserts Started
 
         assertThat(launcher.launches.single().coreId).isEqualTo("gambatte")
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     @Test
@@ -1268,7 +1279,7 @@ class DesktopAppCoordinatorTest {
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
 
         assertThat(launcher.launches.single().coreId).isEqualTo("mupen64plus_next")
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     @Test
@@ -1288,7 +1299,7 @@ class DesktopAppCoordinatorTest {
         val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
 
         assertThat(launcher.launches.single().coreId).isEqualTo("dolphin")
-        waitForReconciled(supervisor, started.sessionId)
+        waitForReconciled(c, supervisor, started.sessionId)
     }
 
     // ---------------------------------------------------------------- BIOS launch failures (Phase 11 work item 6)
@@ -1440,7 +1451,7 @@ class DesktopAppCoordinatorTest {
         // A new launch resets the flow to null (a stale Ended must not clear a fresh status).
         val second = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
         assertThat(c.playerSessionEvents.value).isNull()
-        waitForReconciled(supervisor, second.sessionId)
+        waitForReconciled(c, supervisor, second.sessionId)
     }
 
     @Test

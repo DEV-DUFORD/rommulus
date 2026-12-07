@@ -145,9 +145,13 @@ class DesktopPlaySessionWiringTest {
      * Without this, the daemon watcher's journal writes race JUnit's @TempDir cleanup and the
      * test fails with IOException during temp-dir deletion.
      */
-    private fun waitForReconciled(supervisor: LaunchJournalSupervisor, sessionId: String) {
+    private fun waitForReconciled(wired: Wired, sessionId: String) {
         val deadline = System.currentTimeMillis() + 5_000
-        while (supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED) {
+        while (
+            wired.supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED ||
+            wired.coordinator.activePlayerSessionId.value == sessionId ||
+            (wired.coordinator.playerSessionEvents.value as? PlayerSessionEvent.Ended)?.sessionId != sessionId
+        ) {
             check(System.currentTimeMillis() < deadline) { "exit watcher did not reconcile $sessionId within 5s" }
             Thread.sleep(10)
         }
@@ -178,7 +182,7 @@ class DesktopPlaySessionWiringTest {
             assertThat(session.endTime.toEpochMilli()).isBetween(launchedAt, System.currentTimeMillis() + 5_000)
         } finally {
             wired.close()
-            (started as? PlayerLaunchResult.Started)?.let { waitForReconciled(wired.supervisor, it.sessionId) }
+            (started as? PlayerLaunchResult.Started)?.let { waitForReconciled(wired, it.sessionId) }
         }
     }
 
@@ -212,7 +216,7 @@ class DesktopPlaySessionWiringTest {
             assertThat(gateway.ingestPlaySessionsCalls).isEmpty()
         } finally {
             wired.close()
-            (started as? PlayerLaunchResult.Started)?.let { waitForReconciled(wired.supervisor, it.sessionId) }
+            (started as? PlayerLaunchResult.Started)?.let { waitForReconciled(wired, it.sessionId) }
         }
     }
 

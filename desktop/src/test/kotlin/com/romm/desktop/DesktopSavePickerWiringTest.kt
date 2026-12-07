@@ -147,10 +147,14 @@ class DesktopSavePickerWiringTest {
         contentHash = contentHash,
     )
 
-    /** Blocks until the exit watcher has reconciled [sessionId] (INTERRUPTED — no result file). */
-    private fun waitForReconciled(supervisor: LaunchJournalSupervisor, sessionId: String) {
+    /** Blocks until the exit watcher has reconciled [sessionId] and cleared the active session. */
+    private fun waitForReconciled(wired: Wired, sessionId: String) {
         val deadline = System.currentTimeMillis() + 5_000
-        while (supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED) {
+        while (
+            wired.supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED ||
+            wired.coordinator.activePlayerSessionId.value == sessionId ||
+            (wired.coordinator.playerSessionEvents.value as? PlayerSessionEvent.Ended)?.sessionId != sessionId
+        ) {
             check(System.currentTimeMillis() < deadline) { "exit watcher did not reconcile $sessionId within 5s" }
             Thread.sleep(10)
         }
@@ -235,7 +239,7 @@ class DesktopSavePickerWiringTest {
 
         // One-shot: the selection was consumed by this launch.
         assertThat(wired.coordinator.chosenSaveForLaunch(ROM_ID)).isNull()
-        waitForReconciled(wired.supervisor, started.sessionId)
+        waitForReconciled(wired, started.sessionId)
     }
 
     @Test
@@ -249,7 +253,7 @@ class DesktopSavePickerWiringTest {
         assertThat(Path.of(wired.launcher.launches.single().savePath)).isEqualTo(expected)
         assertThat(Files.exists(expected)).isFalse() // the autosave file is only created on first play
         assertThat(wired.sync.downloadCalls).isEmpty()
-        waitForReconciled(wired.supervisor, started.sessionId)
+        waitForReconciled(wired, started.sessionId)
     }
 
     @Test
@@ -260,13 +264,13 @@ class DesktopSavePickerWiringTest {
         wired.coordinator.chooseSaveForLaunch(ROM_ID, chosenEntry())
 
         val first = wired.coordinator.launchPlayer(ROM_ID) as PlayerLaunchResult.Started // cast asserts Started
-        waitForReconciled(wired.supervisor, first.sessionId)
+        waitForReconciled(wired, first.sessionId)
 
         // A plain Play: no selection pending — the adopted bytes stay in place, no re-download.
         val second = wired.coordinator.launchPlayer(ROM_ID) as PlayerLaunchResult.Started // cast asserts Started
         assertThat(wired.sync.downloadCalls).hasSize(1)
         assertThat(Files.readAllBytes(expectedSavePath(wired.paths))).containsExactly(*CHOSEN_BYTES)
-        waitForReconciled(wired.supervisor, second.sessionId)
+        waitForReconciled(wired, second.sessionId)
     }
 
     @Test
