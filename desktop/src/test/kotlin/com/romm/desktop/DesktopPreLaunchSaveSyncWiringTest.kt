@@ -154,7 +154,11 @@ class DesktopPreLaunchSaveSyncWiringTest {
 
     private fun waitForReconciled(wired: Wired, sessionId: String) {
         val deadline = System.currentTimeMillis() + 5_000
-        while (wired.supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED) {
+        while (
+            wired.supervisor.store.read(sessionId).getOrNull()?.state != JournalState.INTERRUPTED ||
+            wired.coordinator.activePlayerSessionId.value == sessionId ||
+            (wired.coordinator.playerSessionEvents.value as? PlayerSessionEvent.Ended)?.sessionId != sessionId
+        ) {
             check(System.currentTimeMillis() < deadline) { "exit watcher did not reconcile $sessionId" }
             Thread.sleep(10)
         }

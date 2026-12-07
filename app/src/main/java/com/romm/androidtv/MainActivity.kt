@@ -1240,15 +1240,19 @@ class MainActivity : ComponentActivity() {
                                                     authRepository,
                                                     BuildConfig.ROMM_ORIGIN,
                                                     onSessionInvalidated = {
-                                                        // Phase 5a (spec section 5.3): a server-origin change invalidated
-                                                        // the session. Route to onboarding (Server step) with the newly
-                                                        // selected origin prefilled by the fresh OnboardingViewModel; do
-                                                        // NOT show Home. SettingsViewModel's clearSessionFn already cleared
-                                                        // the old username + client token.
+                                                        // Phase 5a (spec section 5.3): explicit logout or a server-origin
+                                                        // change invalidated the session. Clear residual cookies and
+                                                        // account-scoped UI state, then route to onboarding (Server step)
+                                                        // with the current origin prefilled; do NOT show Home.
                                                         verifiedUser = null
                                                         authResult = null
-                                                        // Route to onboarding at the SERVER step; the newly selected origin
-                                                        // is prefilled via initialServerInput (currentProfile().origin).
+                                                        onboardingReturnToSettings = false
+                                                        streamingConfig = null
+                                                        joinableSessions = emptyList()
+                                                        chosenStreamChoices = emptyMap()
+                                                        lifecycleScope.launch {
+                                                            runCatching { RommOkHttpClient.cookieSyncJar.clearAllSuspend() }
+                                                        }
                                                         enterOnboarding(startStep = OnboardingStep.SERVER)
                                                     },
                                                     onLoginSuccess = {
