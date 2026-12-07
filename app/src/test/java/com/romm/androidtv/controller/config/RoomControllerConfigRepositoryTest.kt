@@ -254,4 +254,29 @@ class RoomControllerConfigRepositoryTest {
         assertThat(config.players[player1]!![CoreControlId.BUTTON_A])
             .isEqualTo(snesProfile.defaults[player1]!![CoreControlId.BUTTON_A])
     }
+
+    @Test
+    fun `streaming profile defaults to L3 plus R3 and persists remap, disable, and reset`() = runTest {
+        val coreId = CoreControllerProfiles.STREAMING_CORE_ID
+        assertThat(StreamPauseShortcut.fromConfig(repository.loadCore(coreId)))
+            .isEqualTo(StreamPauseShortcut.DEFAULT)
+
+        val select = PhysicalBinding.Key(com.romm.androidtv.controller.model.NeutralKey.BUTTON_SELECT.platformCode)
+        val start = PhysicalBinding.Key(com.romm.androidtv.controller.model.NeutralKey.BUTTON_START.platformCode)
+        repository.setBinding(coreId, 0, CoreControlId.PAUSE_MENU, select, BindingSlot.PRIMARY)
+        repository.setBinding(coreId, 0, CoreControlId.PAUSE_MENU, start, BindingSlot.SECONDARY)
+        assertThat(StreamPauseShortcut.fromConfig(repository.loadCore(coreId)))
+            .isEqualTo(StreamPauseShortcut(select, start))
+
+        repository.clearBinding(coreId, 0, CoreControlId.PAUSE_MENU, BindingSlot.SECONDARY)
+        assertThat(StreamPauseShortcut.fromConfig(repository.loadCore(coreId)))
+            .isEqualTo(StreamPauseShortcut(select, null))
+
+        repository.clearPlayerMappings(coreId, 0)
+        assertThat(StreamPauseShortcut.fromConfig(repository.loadCore(coreId)).isDisabled).isTrue()
+
+        repository.resetCore(coreId)
+        assertThat(StreamPauseShortcut.fromConfig(repository.loadCore(coreId)))
+            .isEqualTo(StreamPauseShortcut.DEFAULT)
+    }
 }

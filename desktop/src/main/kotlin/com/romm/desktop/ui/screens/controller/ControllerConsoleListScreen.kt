@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -27,8 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.romm.androidtv.controller.config.CoreControllerConfig
 import com.romm.androidtv.controller.config.CoreControllerProfile
 import com.romm.androidtv.controller.config.CoreControllerProfiles
+import com.romm.androidtv.controller.config.StreamPauseShortcut
 import com.romm.desktop.DesktopAppCoordinator
 import com.romm.desktop.ui.components.LocalRommulusColors
 import com.romm.desktop.ui.components.tvFocusRing
@@ -55,6 +58,17 @@ fun ControllerConsoleListScreen(
     val navigator = LocalFocusNavigator.current
     val profiles = remember {
         CoreControllerProfiles.forApprovedCores(setOf(com.romm.desktop.player.LINUX_X86_64_ABI))
+    }
+    val streamingConfig by coordinator.controllerConfigRepository
+        .observeCore(CoreControllerProfiles.STREAMING_CORE_ID)
+        .collectAsState(
+            initial = CoreControllerConfig(
+                CoreControllerProfiles.STREAMING_CORE_ID,
+                CoreControllerProfiles.streamingProfile.defaults,
+            ),
+        )
+    val streamingShortcutLabel = remember(streamingConfig) {
+        StreamPauseShortcut.fromConfig(streamingConfig).summaryLabel(::desktopBindingLabel)
     }
 
     Column(
@@ -83,12 +97,65 @@ fun ControllerConsoleListScreen(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
+            item(key = "streaming") {
+                StreamingShortcutCard(
+                    shortcutLabel = streamingShortcutLabel,
+                    onClick = { coordinator.openStreamPauseShortcut() },
+                )
+            }
             items(profiles, key = { it.coreId }) { profile ->
                 ConsoleCard(
                     profile = profile,
                     onClick = { coordinator.openControllerConfig(profile.coreId) },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun StreamingShortcutCard(
+    shortcutLabel: String,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (focused) colors.romm600.copy(alpha = 0.3f) else colors.nightLo)
+            .tvFocusRing(shape = RoundedCornerShape(8.dp))
+            .focusableItem("controller-list:streaming", navigator, onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .semantics { contentDescription = "Streamed Games, Pause Menu shortcut $shortcutLabel" }
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Streamed Games",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (focused) colors.romm300 else colors.textPrimary,
+                    maxLines = 1,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Pause Menu shortcut for remote streaming",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = shortcutLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.romm300,
+            )
         }
     }
 }

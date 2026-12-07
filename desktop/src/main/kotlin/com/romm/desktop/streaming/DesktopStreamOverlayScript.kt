@@ -1,5 +1,7 @@
 package com.romm.desktop.streaming
 
+import com.romm.androidtv.controller.config.StreamPauseShortcut
+
 /**
  * Generates the self-contained JavaScript injected into proxied Webstation/Selkies
  * streaming pages (`/__rommulus/overlay.js`).
@@ -14,10 +16,12 @@ package com.romm.desktop.streaming
  *         `#dashboard-root`) and hides the remote OS cursor while playing.
  *  2. In the top window only (`window === window.top`):
  *       - Renders a full-featured RomMulus In-Stream Pause Menu directly over the live video
- *         (matching Android v0.4.0's `StreamingActivity`: Resume, Video Bitrate presets,
- *         4:3 & 16:9 Stream Resolution presets, Live Save States, Save & Exit, Disconnect).
- *       - Polls the raw physical Gamepad API directly for `L3 + R3` (buttons 10 + 11) to toggle
- *         the pause menu, and drives menu navigation with D-pad/stick/A/B (plus keyboard/mouse).
+ *         (matching Android's `StreamingActivity`: Resume, Video Bitrate presets,
+ *         4:3 & 16:9 Stream Resolution presets, Pause Menu Shortcut remapping, Live Save
+ *         States, Save & Exit, Disconnect).
+ *       - Polls the raw physical Gamepad API directly for the configured Pause Menu shortcut
+ *         (default `L3 + R3`, buttons 10 + 11) to toggle the pause menu, and drives menu
+ *         navigation with D-pad/stick/A/B (plus keyboard/mouse).
  *       - Talks back to `DesktopStreamProxy` (`/__rommulus/api/...`) using the per-session
  *         bearer header `X-Rommulus-Token`.
  */
@@ -33,6 +37,7 @@ internal object DesktopStreamOverlayScript {
         val supportsLiveStates: Boolean,
         val maxSlots: Int,
         val initialBitrateKbps: Int?,
+        val initialPauseShortcut: StreamPauseShortcut = StreamPauseShortcut.DEFAULT,
     )
 
     private fun jsString(value: String): String = buildString(value.length + 2) {
@@ -56,6 +61,12 @@ internal object DesktopStreamOverlayScript {
         val hasManualSlots = config.supportsLiveStates && config.maxSlots > 0
         val slotCount = if (hasManualSlots) config.maxSlots.coerceAtMost(5) else 0
         val bitrateVal = config.initialBitrateKbps?.toString() ?: "null"
+        val primaryJs = DesktopStreamPauseShortcutCodec.toJsLiteral(
+            DesktopStreamPauseShortcutCodec.toW3cInput(config.initialPauseShortcut.primary),
+        )
+        val secondaryJs = DesktopStreamPauseShortcutCodec.toJsLiteral(
+            DesktopStreamPauseShortcutCodec.toW3cInput(config.initialPauseShortcut.secondary),
+        )
 
         return """
 (function() {
@@ -71,7 +82,8 @@ internal object DesktopStreamOverlayScript {
     isJoiner: ${config.isJoiner},
     hostUsername: ${config.hostUsername?.let(::jsString) ?: "null"},
     slotCount: $slotCount,
-    initialBitrateKbps: $bitrateVal
+    initialBitrateKbps: $bitrateVal,
+    initialPauseShortcut: { primary: $primaryJs, secondary: $secondaryJs }
   };
 
   // ── 1. Hide Webstation / Selkies chrome & remote cursor (Android v0.4.0 parity) ──
@@ -283,12 +295,71 @@ internal object DesktopStreamOverlayScript {
     { label: '3840 × 2160 (16:9)', shortLabel: '3840×2160', width: 3840, height: 2160 }
   ];
 
+  var W3C_BUTTON_LABELS = [
+    'Button A', 'Button B', 'Button X', 'Button Y',
+    'L1', 'R1', 'L2', 'R2',
+    'Select', 'Start', 'L3', 'R3',
+    'D-Pad Up', 'D-Pad Down', 'D-Pad Left', 'D-Pad Right'
+  ];
+  var W3C_AXIS_LABELS = [
+    ['Left Stick Left', 'Left Stick Right'],
+    ['Left Stick Up', 'Left Stick Down'],
+    ['Right Stick Left', 'Right Stick Right'],
+    ['Right Stick Up', 'Right Stick Down']
+  ];
+  var DEFAULT_SHORTCUT = {
+    primary: { kind: 'button', index: 10, label: 'L3' },
+    secondary: { kind: 'button', index: 11, label: 'R3' }
+  };
+
+  function sameShortcutInput(a, b) {
+    if (!a || !b) return false;
+    return a.kind === b.kind && a.index === b.index && (a.polarity || 0) === (b.polarity || 0);
+  }
+
+  function distinctShortcutInputs(sc) {
+    var list = [];
+    if (sc && sc.primary) list.push(sc.primary);
+    if (sc && sc.secondary && !sameShortcutInput(sc.primary, sc.secondary)) list.push(sc.secondary);
+    return list;
+  }
+
+  function shortcutSummary(sc) {
+    var list = distinctShortcutInputs(sc);
+    if (list.length === 0) return 'Disabled';
+    if (list.length === 1) return list[0].label;
+    return list[0].label + ' + ' + list[1].label;
+  }
+
+  function shortcutActionDesc(sc) {
+    var list = distinctShortcutInputs(sc);
+    if (list.length === 0) return 'Disabled (use F9)';
+    if (list.length === 1) return 'Press ' + list[0].label;
+    return 'Hold ' + list[0].label + ' + ' + list[1].label;
+  }
+
+  function persistPauseShortcut() {
+    var p = state.pauseShortcut.primary
+      ? { kind: state.pauseShortcut.primary.kind, index: state.pauseShortcut.primary.index, polarity: state.pauseShortcut.primary.polarity }
+      : null;
+    var s = state.pauseShortcut.secondary
+      ? { kind: state.pauseShortcut.secondary.kind, index: state.pauseShortcut.secondary.index, polarity: state.pauseShortcut.secondary.polarity }
+      : null;
+    apiPost('/__rommulus/api/pause-shortcut', { primary: p, secondary: s }).catch(function() {});
+  }
+
   var state = {
     open: false,
-    view: 'main', // 'main' | 'ports' | 'assignPort' | 'bitrate' | 'resolution' | 'states' | 'disconnect'
+    view: 'main', // 'main' | 'ports' | 'assignPort' | 'bitrate' | 'resolution' | 'shortcut' | 'states' | 'disconnect'
     selectedIndex: 0,
     selectedBitrateKbps: CFG.initialBitrateKbps,
     selectedResolution: null,
+    pauseShortcut: {
+      primary: CFG.initialPauseShortcut ? CFG.initialPauseShortcut.primary : DEFAULT_SHORTCUT.primary,
+      secondary: CFG.initialPauseShortcut ? CFG.initialPauseShortcut.secondary : DEFAULT_SHORTCUT.secondary
+    },
+    captureSlot: null, // 'primary' | 'secondary' | null
+    captureAwaitingNeutral: false,
     participants: [],
     assignPortNumber: 1,
     notice: null,
@@ -352,7 +423,8 @@ internal object DesktopStreamOverlayScript {
       }
       list.push(
         { label: 'Video Bitrate: ' + brLabel, action: function() { switchView('bitrate'); } },
-        { label: 'Stream Resolution: ' + resLabel, action: function() { switchView('resolution'); } }
+        { label: 'Stream Resolution: ' + resLabel, action: function() { switchView('resolution'); } },
+        { label: 'Pause Menu Shortcut: ' + shortcutSummary(state.pauseShortcut), action: function() { switchView('shortcut'); } }
       );
       if (CFG.isJoiner) {
         list.push({ label: 'Leave Stream', danger: true, action: function() { triggerExit(false); } });
@@ -459,6 +531,65 @@ internal object DesktopStreamOverlayScript {
       rItems.push({ label: 'Back', action: function() { switchView('main'); } });
       return rItems;
     }
+    if (state.view === 'shortcut') {
+      if (state.captureSlot) {
+        return [
+          {
+            label: 'Clear Slot',
+            danger: true,
+            action: function() {
+              var slot = state.captureSlot;
+              state.captureSlot = null;
+              state.captureAwaitingNeutral = false;
+              state.pauseShortcut[slot] = null;
+              state.notice = (slot === 'primary' ? 'Primary' : 'Secondary') + ' button cleared';
+              persistPauseShortcut();
+              renderMenu();
+            }
+          },
+          {
+            label: 'Cancel Capture',
+            action: function() {
+              state.captureSlot = null;
+              state.captureAwaitingNeutral = false;
+              renderMenu();
+            }
+          }
+        ];
+      }
+      var pLabel = state.pauseShortcut.primary ? state.pauseShortcut.primary.label : 'Unmapped';
+      var sLabel = state.pauseShortcut.secondary ? state.pauseShortcut.secondary.label : 'Unmapped';
+      return [
+        {
+          label: 'Primary Button: ' + pLabel,
+          action: function() { beginShortcutCapture('primary'); }
+        },
+        {
+          label: 'Secondary Button: ' + sLabel,
+          action: function() { beginShortcutCapture('secondary'); }
+        },
+        {
+          label: 'Reset to Default (L3 + R3)',
+          action: function() {
+            state.pauseShortcut = { primary: DEFAULT_SHORTCUT.primary, secondary: DEFAULT_SHORTCUT.secondary };
+            state.notice = 'Pause shortcut reset to L3 + R3';
+            persistPauseShortcut();
+            renderMenu();
+          }
+        },
+        {
+          label: 'Disable Controller Shortcut',
+          danger: true,
+          action: function() {
+            state.pauseShortcut = { primary: null, secondary: null };
+            state.notice = 'Controller pause shortcut disabled (use F9)';
+            persistPauseShortcut();
+            renderMenu();
+          }
+        },
+        { label: 'Back', action: function() { switchView('main'); } }
+      ];
+    }
     if (state.view === 'states') {
       var sItems = [];
       for (var s = 1; s <= CFG.slotCount; s++) {
@@ -485,7 +616,16 @@ internal object DesktopStreamOverlayScript {
     return [];
   }
 
+  function beginShortcutCapture(slot) {
+    state.captureSlot = slot;
+    state.captureAwaitingNeutral = true;
+    state.selectedIndex = 0;
+    renderMenu();
+  }
+
   function switchView(v) {
+    state.captureSlot = null;
+    state.captureAwaitingNeutral = false;
     state.view = v;
     state.selectedIndex = 0;
     renderMenu();
@@ -564,7 +704,10 @@ internal object DesktopStreamOverlayScript {
 
     toastEl = document.createElement('div');
     toastEl.id = 'rommulus-toast';
-    toastEl.textContent = 'Press L3 + R3 (or F9) for RomMulus Pause Menu';
+    var initialSummary = shortcutSummary(state.pauseShortcut);
+    toastEl.textContent = (initialSummary === 'Disabled')
+      ? 'Press F9 for RomMulus Pause Menu'
+      : ('Press ' + initialSummary + ' (or F9) for RomMulus Pause Menu');
     document.body.appendChild(toastEl);
     setTimeout(function() { if (toastEl) toastEl.classList.add('hide'); }, 4500);
     setTimeout(function() { if (toastEl && toastEl.parentNode) toastEl.parentNode.removeChild(toastEl); }, 5300);
@@ -590,6 +733,7 @@ internal object DesktopStreamOverlayScript {
     else if (state.view === 'assignPort') viewTitle = 'Assign Port ' + (state.assignPortNumber || 1);
     else if (state.view === 'bitrate') viewTitle = 'Video Bitrate';
     else if (state.view === 'resolution') viewTitle = 'Stream Resolution';
+    else if (state.view === 'shortcut') viewTitle = 'Pause Menu Shortcut';
     else if (state.view === 'states') viewTitle = 'Live Save States';
     else if (state.view === 'disconnect') viewTitle = 'Exit Without Saving State?';
 
@@ -606,10 +750,27 @@ internal object DesktopStreamOverlayScript {
       subEl.textContent = state.participants.length > 0
         ? ('Choose who controls Player ' + (state.assignPortNumber || 1) + '.')
         : 'Waiting for players to connect to the room…';
+    } else if (state.view === 'shortcut') {
+      if (state.captureSlot) {
+        var slotName = state.captureSlot === 'primary' ? 'Primary' : 'Secondary';
+        subEl.textContent = state.captureAwaitingNeutral
+          ? ('Release all controller buttons to map ' + slotName + '… (Esc to cancel)')
+          : ('Press any controller button or stick direction for ' + slotName + '… (Esc to cancel)');
+      } else {
+        subEl.textContent = 'Active: ' + shortcutActionDesc(state.pauseShortcut);
+      }
     } else {
       subEl.textContent = state.view === 'disconnect'
         ? 'No exit save state will be created. In-game saves written during this session will still sync to RomM.'
         : streamSub;
+    }
+
+    var hintEl = document.getElementById('rommulus-pause-hint');
+    if (hintEl) {
+      var curSummary = shortcutSummary(state.pauseShortcut);
+      hintEl.textContent = (curSummary === 'Disabled')
+        ? 'D-Pad / Stick: Navigate • A: Select • B / F9: Resume'
+        : ('D-Pad / Stick: Navigate • A: Select • B / ' + curSummary + ': Resume');
     }
 
     if (state.notice) {
@@ -657,15 +818,23 @@ internal object DesktopStreamOverlayScript {
 
   function closeMenu() {
     if (!state.open || state.exiting) return;
+    state.captureSlot = null;
+    state.captureAwaitingNeutral = false;
     state.open = false;
     window.__rommulusPaused = false;
-    // Keep Selkies receiving neutral gamepad frames until A/B/L3/R3 are released.
+    // Keep Selkies receiving neutral gamepad frames until menu/shortcut buttons are released.
     window.__rommulusWaitRelease = true;
     renderMenu();
   }
 
   function handleBack() {
     if (!state.open || state.exiting) return;
+    if (state.captureSlot) {
+      state.captureSlot = null;
+      state.captureAwaitingNeutral = false;
+      renderMenu();
+      return;
+    }
     if (state.view === 'assignPort') {
       switchView('ports');
     } else if (state.view !== 'main') {
@@ -720,10 +889,93 @@ internal object DesktopStreamOverlayScript {
     return !!(gp && gp.buttons && gp.buttons[idx] && (gp.buttons[idx].pressed || gp.buttons[idx].value > 0.5));
   }
 
+  function isShortcutInputPressed(gp, input) {
+    if (!gp || !input) return false;
+    if (input.kind === 'button') return btnPressed(gp, input.index);
+    if (input.kind === 'axis') {
+      var val = (gp.axes && gp.axes.length > input.index) ? gp.axes[input.index] : 0;
+      return input.polarity > 0 ? val >= 0.55 : val <= -0.55;
+    }
+    return false;
+  }
+
+  function isShortcutPressed(gp, sc) {
+    var list = distinctShortcutInputs(sc);
+    if (list.length === 0) return false;
+    for (var i = 0; i < list.length; i++) {
+      if (!isShortcutInputPressed(gp, list[i])) return false;
+    }
+    return true;
+  }
+
+  function areAllGamepadsNeutral(pads) {
+    for (var i = 0; i < pads.length; i++) {
+      var gp = pads[i];
+      if (!gp || !gp.connected) continue;
+      for (var b = 0; b < Math.min(16, gp.buttons ? gp.buttons.length : 0); b++) {
+        if (btnPressed(gp, b)) return false;
+      }
+      for (var a = 0; a < Math.min(4, gp.axes ? gp.axes.length : 0); a++) {
+        if (Math.abs(gp.axes[a]) > 0.35) return false;
+      }
+    }
+    return true;
+  }
+
+  function findFirstCapturedInput(pads) {
+    for (var i = 0; i < pads.length; i++) {
+      var gp = pads[i];
+      if (!gp || !gp.connected) continue;
+      for (var b = 0; b < Math.min(16, gp.buttons ? gp.buttons.length : 0); b++) {
+        if (btnPressed(gp, b)) {
+          return { kind: 'button', index: b, label: W3C_BUTTON_LABELS[b] || ('Button ' + b) };
+        }
+      }
+      for (var a = 0; a < Math.min(4, gp.axes ? gp.axes.length : 0); a++) {
+        var val = gp.axes[a];
+        if (Math.abs(val) >= 0.65) {
+          var pol = val > 0 ? 1 : -1;
+          var pair = W3C_AXIS_LABELS[a];
+          var lbl = pair ? pair[pol > 0 ? 1 : 0] : ('Axis ' + a + (pol > 0 ? '+' : '-'));
+          return { kind: 'axis', index: a, polarity: pol, label: lbl };
+        }
+      }
+    }
+    return null;
+  }
+
   function processGamepads(pads) {
     var now = performance.now();
     if (now - lastProcessedAt < 8) return; // deduplicate rapid rAF + iframe calls within same frame
     lastProcessedAt = now;
+
+    // Live shortcut button capture takes precedence over pause toggle & menu navigation.
+    if (state.open && state.captureSlot && !state.exiting) {
+      if (state.captureAwaitingNeutral) {
+        if (areAllGamepadsNeutral(pads)) {
+          state.captureAwaitingNeutral = false;
+          renderMenu();
+        }
+      } else {
+        var captured = findFirstCapturedInput(pads);
+        if (captured) {
+          var slot = state.captureSlot;
+          state.captureSlot = null;
+          state.captureAwaitingNeutral = false;
+          state.pauseShortcut[slot] = captured;
+          state.notice = (slot === 'primary' ? 'Primary' : 'Secondary') + ' button set to ' + captured.label;
+          // Prevent the captured input from immediately acting as A/B/shortcut on the next frame.
+          prevA = true;
+          prevB = true;
+          prevCombo = true;
+          lastComboAt = now;
+          persistPauseShortcut();
+          renderMenu();
+        }
+      }
+      return;
+    }
+
     var anyCombo = false;
     var anyA = false;
     var anyB = false;
@@ -732,7 +984,7 @@ internal object DesktopStreamOverlayScript {
     for (var i = 0; i < pads.length; i++) {
       var gp = pads[i];
       if (!gp || !gp.connected) continue;
-      if (btnPressed(gp, 10) && btnPressed(gp, 11)) anyCombo = true;
+      if (isShortcutPressed(gp, state.pauseShortcut)) anyCombo = true;
       if (btnPressed(gp, 0)) anyA = true;
       if (btnPressed(gp, 1)) anyB = true;
       var up = btnPressed(gp, 12) || (gp.axes && gp.axes.length > 1 && gp.axes[1] < -0.55);
@@ -745,7 +997,7 @@ internal object DesktopStreamOverlayScript {
       window.__rommulusWaitRelease = false;
     }
 
-    // L3 + R3 rising edge toggles pause menu (400ms cooldown)
+    // Configured pause shortcut rising edge toggles pause menu (400ms cooldown)
     if (anyCombo && !prevCombo && (now - lastComboAt >= 400)) {
       lastComboAt = now;
       if (state.open) closeMenu(); else openMenu();

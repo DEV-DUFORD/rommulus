@@ -1,5 +1,6 @@
 package com.romm.desktop.streaming
 
+import com.romm.androidtv.controller.config.StreamPauseShortcut
 import com.romm.androidtv.romm.JoinStreamResult
 import com.romm.androidtv.romm.JoinableStreamSession
 import com.romm.androidtv.romm.RommStreamingApi
@@ -41,6 +42,8 @@ class DesktopStreamSessionManager(
     private val scope: CoroutineScope,
     private val client: OkHttpClient,
     private val originProvider: () -> String,
+    private val pauseShortcutProvider: () -> StreamPauseShortcut = { StreamPauseShortcut.DEFAULT },
+    private val onPauseShortcutChanged: (StreamPauseShortcut) -> Unit = {},
     private val launchWindow: (String) -> Result<Process?> = { url ->
         DesktopBrowserLauncher.openAppWindow(url, fullscreen = true)
     },
@@ -69,6 +72,7 @@ class DesktopStreamSessionManager(
             val claim: StreamingSessionClaim,
             val isJoiner: Boolean = false,
             val hostUsername: String? = null,
+            val pauseShortcutLabel: String = "L3 + R3",
             val statusNotice: String? = null,
             val exiting: Boolean = false,
         ) : UiState
@@ -207,6 +211,7 @@ class DesktopStreamSessionManager(
                         claim = claimStub,
                         isJoiner = true,
                         hostUsername = session.hostUsername,
+                        pauseShortcutLabel = currentPauseShortcutSummary(),
                         statusNotice = notice,
                     )
                 }
@@ -402,6 +407,7 @@ class DesktopStreamSessionManager(
                             multiplayer = multiplayer,
                             roomUrl = launchTargetUrl,
                             claim = claim,
+                            pauseShortcutLabel = currentPauseShortcutSummary(),
                             statusNotice = notice,
                         )
                         startHeartbeatLoop(origin, romId, romTitle, container, multiplayer, claim)
@@ -640,6 +646,12 @@ class DesktopStreamSessionManager(
         _uiState.value = UiState.Idle
     }
 
+    private fun currentPauseShortcutSummary(
+        shortcut: StreamPauseShortcut = pauseShortcutProvider(),
+    ): String = shortcut.summaryLabel(
+        labelFormatter = { com.romm.desktop.ui.screens.controller.desktopBindingLabel(it) },
+    )
+
     private fun startStreamProxy(
         origin: String,
         romTitle: String,
@@ -668,6 +680,7 @@ class DesktopStreamSessionManager(
                         supportsLiveStates = !isJoiner && container.supportsLiveStates,
                         maxSlots = if (isJoiner) 0 else container.capabilities.maxSlots,
                         initialBitrateKbps = preferredBitrateKbps,
+                        initialPauseShortcut = pauseShortcutProvider(),
                     )
                 },
                 onSlotControl = { isSave, slot ->
@@ -684,6 +697,15 @@ class DesktopStreamSessionManager(
                     }
                 },
                 onBitrateSelected = { kbps -> preferredBitrateKbps = kbps },
+                onPauseShortcutUpdated = { updated ->
+                    onPauseShortcutChanged(updated)
+                    val cur = _uiState.value as? UiState.Active
+                    if (cur != null) {
+                        _uiState.value = cur.copy(
+                            pauseShortcutLabel = currentPauseShortcutSummary(updated),
+                        )
+                    }
+                },
                 onExit = { save -> endStream(save = save) },
             )
             streamProxy = proxy

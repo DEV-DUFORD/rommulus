@@ -435,8 +435,13 @@ fun DesktopStreamOverlay(
                             }
                         }
                         Spacer(modifier = Modifier.height(12.dp))
+                        val shortcutHint = if (current.pauseShortcutLabel == "Disabled") {
+                            "Press F9 inside the game window for the in-stream Pause Menu"
+                        } else {
+                            "Press ${current.pauseShortcutLabel} (or F9) inside the game window for the in-stream Pause Menu"
+                        }
                         Text(
-                            text = "Press L3 + R3 (or F9) inside the game window for the in-stream Pause Menu",
+                            text = shortcutHint,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             textAlign = TextAlign.Center,

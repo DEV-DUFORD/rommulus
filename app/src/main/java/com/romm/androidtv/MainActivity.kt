@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
         NATIVE_HOME, NATIVE_PLATFORMS, NATIVE_COLLECTIONS, NATIVE_DOWNLOADED, NATIVE_SEARCH,
         NATIVE_SETTINGS, NATIVE_PLATFORM_DETAIL, NATIVE_COLLECTION_DETAIL, NATIVE_GAME_DETAIL,
         NATIVE_CONFLICT, NATIVE_QUARANTINE, NATIVE_SAVE_PICKER, NATIVE_VERSION_PICKER, NATIVE_BIOS_CONFIGURATION,
-        NATIVE_CONTROLLER_LIST, NATIVE_CONTROLLER_CONFIG,
+        NATIVE_CONTROLLER_LIST, NATIVE_CONTROLLER_CONFIG, NATIVE_STREAM_PAUSE_SHORTCUT,
         NATIVE_TOUCH_CONTROLLER_LIST, NATIVE_TOUCH_CONTROLLER_EDITOR,
         NATIVE_SCREENSHOT_VIEWER
     }
@@ -734,7 +734,8 @@ class MainActivity : ComponentActivity() {
                         currentScreen = Screen.NATIVE_HOME
                     Screen.NATIVE_BIOS_CONFIGURATION -> currentScreen = Screen.NATIVE_SETTINGS
                     Screen.NATIVE_CONTROLLER_LIST -> currentScreen = Screen.NATIVE_SETTINGS
-                    Screen.NATIVE_CONTROLLER_CONFIG -> currentScreen = Screen.NATIVE_CONTROLLER_LIST
+                    Screen.NATIVE_CONTROLLER_CONFIG, Screen.NATIVE_STREAM_PAUSE_SHORTCUT ->
+                        currentScreen = Screen.NATIVE_CONTROLLER_LIST
                     Screen.NATIVE_TOUCH_CONTROLLER_LIST -> currentScreen = Screen.NATIVE_SETTINGS
                     Screen.NATIVE_TOUCH_CONTROLLER_EDITOR ->
                         currentScreen = Screen.NATIVE_TOUCH_CONTROLLER_LIST
@@ -866,7 +867,7 @@ class MainActivity : ComponentActivity() {
                         Screen.NATIVE_SETTINGS, Screen.NATIVE_PLATFORM_DETAIL, Screen.NATIVE_COLLECTION_DETAIL,
                         Screen.NATIVE_GAME_DETAIL, Screen.NATIVE_CONFLICT, Screen.NATIVE_QUARANTINE,
                         Screen.NATIVE_SAVE_PICKER, Screen.NATIVE_VERSION_PICKER, Screen.NATIVE_BIOS_CONFIGURATION,
-                        Screen.NATIVE_CONTROLLER_LIST, Screen.NATIVE_CONTROLLER_CONFIG,
+                        Screen.NATIVE_CONTROLLER_LIST, Screen.NATIVE_CONTROLLER_CONFIG, Screen.NATIVE_STREAM_PAUSE_SHORTCUT,
                         Screen.NATIVE_TOUCH_CONTROLLER_LIST, Screen.NATIVE_TOUCH_CONTROLLER_EDITOR,
                         Screen.NATIVE_SCREENSHOT_VIEWER -> {
                             val homeViewModel: com.romm.androidtv.library.HomeViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
@@ -1281,13 +1282,47 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Screen.NATIVE_CONTROLLER_LIST -> {
+                                        val streamingConfigState by controllerConfigRepository
+                                            .observeCore(com.romm.androidtv.controller.config.CoreControllerProfiles.STREAMING_CORE_ID)
+                                            .collectAsState(
+                                                initial = com.romm.androidtv.controller.config.CoreControllerConfig(
+                                                    com.romm.androidtv.controller.config.CoreControllerProfiles.STREAMING_CORE_ID,
+                                                    com.romm.androidtv.controller.config.CoreControllerProfiles.streamingProfile.defaults,
+                                                ),
+                                            )
+                                        val streamingShortcutLabel = remember(streamingConfigState) {
+                                            com.romm.androidtv.controller.config.StreamPauseShortcut
+                                                .fromConfig(streamingConfigState)
+                                                .summaryLabel(com.romm.androidtv.controller.config.BindingLabelFormatter::label)
+                                        }
                                         com.romm.androidtv.controller.ui.ControllerConsoleListScreen(
                                             profiles = com.romm.androidtv.controller.config.CoreControllerProfiles.forApprovedCores(),
+                                            streamingShortcutLabel = streamingShortcutLabel,
+                                            onSelectStreaming = {
+                                                currentScreen = Screen.NATIVE_STREAM_PAUSE_SHORTCUT
+                                            },
                                             onSelectCore = { coreId ->
                                                 selectedControllerCoreId = coreId
                                                 currentScreen = Screen.NATIVE_CONTROLLER_CONFIG
                                             },
                                             onBack = { currentScreen = Screen.NATIVE_SETTINGS },
+                                        )
+                                    }
+                                    Screen.NATIVE_STREAM_PAUSE_SHORTCUT -> {
+                                        com.romm.androidtv.controller.ui.StreamPauseShortcutScreen(
+                                            repository = controllerConfigRepository,
+                                            captureCoordinator = captureCoordinator,
+                                            connectedDevicesProvider = {
+                                                controllerRouter.connectedPhysicalDeviceAssignments().map { (deviceId, slotIndex) ->
+                                                    val device = InputDevice.getDevice(deviceId)
+                                                    com.romm.androidtv.controller.ui.ConnectedControllerInfo(
+                                                        deviceId = deviceId,
+                                                        name = device?.name,
+                                                        slotIndex = slotIndex,
+                                                    )
+                                                }
+                                            },
+                                            onBack = { currentScreen = Screen.NATIVE_CONTROLLER_LIST },
                                         )
                                     }
                                     Screen.NATIVE_CONTROLLER_CONFIG -> {

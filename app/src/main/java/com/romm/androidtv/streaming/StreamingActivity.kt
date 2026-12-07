@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.hardware.input.InputManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -12,6 +13,7 @@ import android.os.Bundle
 import android.os.Process
 import android.util.Base64
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -30,24 +32,33 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,14 +84,19 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.romm.androidtv.auth.SessionStore
+import com.romm.androidtv.controller.capture.CaptureTarget
+import com.romm.androidtv.controller.capture.ControllerBindingCaptureCoordinator
+import com.romm.androidtv.controller.capture.ControllerBindingCaptureState
+import com.romm.androidtv.controller.config.BindingLabelFormatter
+import com.romm.androidtv.controller.config.BindingSlot
 import com.romm.androidtv.controller.config.ControllerConfigDatabase
+import com.romm.androidtv.controller.config.ControllerConfigRepository
+import com.romm.androidtv.controller.config.CoreControlId
 import com.romm.androidtv.controller.config.CoreControllerProfiles
 import com.romm.androidtv.controller.config.RoomControllerConfigRepository
-import com.romm.androidtv.controller.config.toRouterMappings
-import com.romm.androidtv.controller.model.PauseMenuCombination
+import com.romm.androidtv.controller.config.StreamPauseShortcut
 import com.romm.androidtv.controller.model.PhysicalControl
-import com.romm.androidtv.controller.router.isPauseMenuCombinationPressed
-import com.romm.androidtv.emulation.model.CoreManifest
+import com.romm.androidtv.controller.ui.ControllerCaptureDialog
 import com.romm.androidtv.library.ui.RommTvColors
 import com.romm.androidtv.library.ui.TvButton
 import com.romm.androidtv.library.ui.TvOutlinedButton
@@ -338,10 +354,7 @@ internal val STREAM_RESOLUTION_OPTIONS: List<StreamResolutionOption> = listOf(
     StreamResolutionOption("3840 × 2160 (16:9)", "3840×2160", 3840, 2160),
 )
 
-internal val DEFAULT_STREAM_PAUSE_COMBINATION = PauseMenuCombination(
-    first = PhysicalControl.Key(KeyEvent.KEYCODE_BUTTON_THUMBL),
-    second = PhysicalControl.Key(KeyEvent.KEYCODE_BUTTON_THUMBR),
-)
+internal val DEFAULT_STREAM_PAUSE_SHORTCUT = StreamPauseShortcut.DEFAULT
 
 /**
  * Full-screen remote container streaming client for RomM 5.1+ / 5.4+ (`/api/streaming/...`).
@@ -366,6 +379,7 @@ class StreamingActivity : ComponentActivity() {
         ASSIGN_PORT_PLAYER,
         BITRATE,
         RESOLUTION,
+        PAUSE_SHORTCUT,
         SAVE_STATES,
         DISCONNECT_CONFIRM,
     }
@@ -381,6 +395,9 @@ class StreamingActivity : ComponentActivity() {
             val selectedBitrateKbps: Int? = null,
             val selectedResolution: StreamResolutionOption? = null,
             val rumbleEnabled: Boolean = StreamRumbleSafeguard.defaultEnabledForSdk(),
+            val pauseShortcut: StreamPauseShortcut = DEFAULT_STREAM_PAUSE_SHORTCUT,
+            val capturingShortcutSlot: BindingSlot? = null,
+            val captureConnectedDeviceName: String? = null,
             val roomParticipants: List<StreamRoomParticipant> = emptyList(),
             val selectedPortForAssignment: Int? = null,
             val statusNotice: String? = null,
@@ -425,12 +442,19 @@ class StreamingActivity : ComponentActivity() {
         }
     }
 
-    // Controller "Open Menu" shortcut state (mirrors EmulationActivity / ControllerEventRouter)
+    // Controller "Open Menu" shortcut state (persisted under CoreControllerProfiles.STREAMING_CORE_ID)
     @Volatile
-    private var pauseMenuCombination: PauseMenuCombination = DEFAULT_STREAM_PAUSE_COMBINATION
+    private var pauseMenuShortcut: StreamPauseShortcut = DEFAULT_STREAM_PAUSE_SHORTCUT
     private val pressedKeysPerDevice = mutableMapOf<Int, MutableSet<Int>>()
     private val axisValuesPerDevice = mutableMapOf<Int, MutableMap<Int, Float>>()
     private val pauseChordActivePerDevice = mutableMapOf<Int, Boolean>()
+
+    private val controllerConfigRepository: ControllerConfigRepository by lazy {
+        RoomControllerConfigRepository.create(ControllerConfigDatabase.database(applicationContext))
+    }
+    private val captureCoordinator: ControllerBindingCaptureCoordinator by lazy {
+        ControllerBindingCaptureCoordinator(lifecycleScope)
+    }
 
     private val streamingPrefs by lazy {
         getSharedPreferences(PREFS_STREAMING, MODE_PRIVATE)
@@ -479,14 +503,19 @@ class StreamingActivity : ComponentActivity() {
             return
         }
 
-        loadConfiguredPauseMenuShortcut()
+        val inputManager = getSystemService(INPUT_SERVICE) as InputManager
+        inputManager.registerInputDeviceListener(captureCoordinator, null)
+        observeConfiguredPauseMenuShortcut()
+        observeShortcutCaptureResults()
 
         applyImmersiveMode(true)
         setContent {
             com.romm.androidtv.platform.ProvideDeviceProfile {
                 val state by uiState.collectAsState()
+                val captureState by captureCoordinator.state.collectAsState()
                 StreamingRoot(
                     state = state,
+                    captureState = captureState,
                     romTitle = romTitle,
                     containerLabel = containerLabel.ifBlank { platformSlug.uppercase() },
                     multiplayer = multiplayer,
@@ -510,6 +539,11 @@ class StreamingActivity : ComponentActivity() {
                     onSelectBitrate = { kbps -> performSelectBitrate(kbps) },
                     onSelectResolution = { res -> performSelectResolution(res) },
                     onToggleRumble = { performToggleRumble() },
+                    onStartShortcutCapture = { slot -> beginShortcutCapture(slot) },
+                    onDismissShortcutCapture = { cancelShortcutCapture() },
+                    onClearShortcutCapture = { clearCapturingShortcutSlot() },
+                    onResetShortcutDefault = { resetStreamPauseShortcut() },
+                    onDisableShortcut = { disableStreamPauseShortcut() },
                     onSaveState = { slot -> performSlotControl(isSave = true, slot = slot) },
                     onLoadState = { slot -> performSlotControl(isSave = false, slot = slot) },
                     onSaveAndExit = { performExit(save = true) },
@@ -526,42 +560,154 @@ class StreamingActivity : ComponentActivity() {
         }
     }
 
-    private fun loadConfiguredPauseMenuShortcut() {
-        lifecycleScope.launch(Dispatchers.IO) {
+    private fun observeConfiguredPauseMenuShortcut() {
+        lifecycleScope.launch {
             runCatching {
-                val repo = RoomControllerConfigRepository.create(
-                    ControllerConfigDatabase.database(applicationContext),
-                )
-                val coreId = CoreManifest.entries
-                    .firstOrNull { finding ->
-                        finding.supportedSystems.any { it.equals(platformSlug, ignoreCase = true) }
+                controllerConfigRepository
+                    .observeCore(CoreControllerProfiles.STREAMING_CORE_ID)
+                    .collect { config ->
+                        val shortcut = StreamPauseShortcut.fromConfig(config)
+                        pauseMenuShortcut = shortcut
+                        val current = uiState.value as? UiState.Active
+                        if (current != null && current.pauseShortcut != shortcut) {
+                            uiState.value = current.copy(pauseShortcut = shortcut)
+                        }
                     }
-                    ?.coreId
-                val profile = coreId?.let { CoreControllerProfiles.byCoreId(it) }
-                if (coreId != null && profile != null) {
-                    val config = repo.loadCore(coreId)
-                    val combo = config.toRouterMappings(profile)[0]?.pauseMenuCombination
-                    if (combo != null) {
-                        pauseMenuCombination = combo
-                    }
-                }
             }.onFailure { e ->
                 Log.w(TAG, "Falling back to default L3+R3 pause menu shortcut", e)
             }
         }
     }
 
+    private fun observeShortcutCaptureResults() {
+        lifecycleScope.launch {
+            captureCoordinator.state.collect { captureState ->
+                val current = uiState.value as? UiState.Active ?: return@collect
+                val activeSlot = current.capturingShortcutSlot ?: return@collect
+                when (captureState) {
+                    is ControllerBindingCaptureState.Result -> {
+                        uiState.value = current.copy(
+                            capturingShortcutSlot = null,
+                            captureConnectedDeviceName = null,
+                            statusNotice = "${activeSlot.displayName} button set to ${BindingLabelFormatter.label(captureState.binding)}",
+                        )
+                        withContext(Dispatchers.IO) {
+                            controllerConfigRepository.setBinding(
+                                coreId = CoreControllerProfiles.STREAMING_CORE_ID,
+                                playerIndex = 0,
+                                controlId = CoreControlId.PAUSE_MENU,
+                                binding = captureState.binding,
+                                bindingSlot = activeSlot,
+                            )
+                        }
+                    }
+                    ControllerBindingCaptureState.Cancelled -> {
+                        uiState.value = current.copy(
+                            capturingShortcutSlot = null,
+                            captureConnectedDeviceName = null,
+                        )
+                    }
+                    ControllerBindingCaptureState.Idle,
+                    ControllerBindingCaptureState.AwaitingNeutral,
+                    ControllerBindingCaptureState.Capturing,
+                    ControllerBindingCaptureState.TimedOut,
+                    ControllerBindingCaptureState.NoDeviceAssigned -> Unit
+                }
+            }
+        }
+    }
+
+    private fun connectedPhysicalGamepads(): List<InputDevice> =
+        InputDevice.getDeviceIds().toList().mapNotNull { id ->
+            val device = InputDevice.getDevice(id) ?: return@mapNotNull null
+            if (device.isVirtual) return@mapNotNull null
+            val sources = device.sources
+            val isGamepad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            if (isGamepad) device else null
+        }
+
+    private fun beginShortcutCapture(slot: BindingSlot) {
+        val current = uiState.value as? UiState.Active ?: return
+        if (current.capturingShortcutSlot != null) return
+        val devices = connectedPhysicalGamepads()
+        uiState.value = current.copy(
+            capturingShortcutSlot = slot,
+            captureConnectedDeviceName = devices.firstOrNull()?.name,
+        )
+        captureCoordinator.beginCapture(
+            slotIndex = 0,
+            deviceIds = devices.mapTo(mutableSetOf()) { it.id },
+            target = CaptureTarget.Digital,
+        )
+    }
+
+    private fun cancelShortcutCapture() {
+        captureCoordinator.cancel()
+        val current = uiState.value as? UiState.Active ?: return
+        uiState.value = current.copy(
+            capturingShortcutSlot = null,
+            captureConnectedDeviceName = null,
+        )
+    }
+
+    private fun clearCapturingShortcutSlot() {
+        val current = uiState.value as? UiState.Active ?: return
+        val activeSlot = current.capturingShortcutSlot ?: return
+        captureCoordinator.cancel()
+        uiState.value = current.copy(
+            capturingShortcutSlot = null,
+            captureConnectedDeviceName = null,
+            statusNotice = "${activeSlot.displayName} button cleared",
+        )
+        lifecycleScope.launch(Dispatchers.IO) {
+            controllerConfigRepository.clearBinding(
+                coreId = CoreControllerProfiles.STREAMING_CORE_ID,
+                playerIndex = 0,
+                controlId = CoreControlId.PAUSE_MENU,
+                bindingSlot = activeSlot,
+            )
+        }
+    }
+
+    private fun resetStreamPauseShortcut() {
+        val current = uiState.value as? UiState.Active ?: return
+        uiState.value = current.copy(statusNotice = "Pause shortcut reset to L3 + R3")
+        lifecycleScope.launch(Dispatchers.IO) {
+            controllerConfigRepository.resetCore(CoreControllerProfiles.STREAMING_CORE_ID)
+        }
+    }
+
+    private fun disableStreamPauseShortcut() {
+        val current = uiState.value as? UiState.Active ?: return
+        uiState.value = current.copy(statusNotice = "Controller pause shortcut disabled")
+        lifecycleScope.launch(Dispatchers.IO) {
+            controllerConfigRepository.clearPlayerMappings(CoreControllerProfiles.STREAMING_CORE_ID, 0)
+        }
+    }
+
     override fun onPause() {
+        cancelShortcutCapture()
         clearTrackedPauseInputs()
         super.onPause()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val current = uiState.value
+        val isCapturingShortcut = current is UiState.Active && current.capturingShortcutSlot != null
+        if (isCapturingShortcut) {
+            // Back is reserved for ControllerCaptureDialog (quick Back cancels, hold Back clears).
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                return super.dispatchKeyEvent(event)
+            }
+            captureCoordinator.onKeyEvent(event)?.let { return it }
+            return super.dispatchKeyEvent(event)
+        }
+
         if (event.action == KeyEvent.ACTION_DOWN &&
             event.repeatCount == 0 &&
             (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_MENU)
         ) {
-            val current = uiState.value
             if (current is UiState.Active && !current.exiting) {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK &&
                     current.overlayOpen &&
@@ -583,7 +729,6 @@ class StreamingActivity : ComponentActivity() {
             }
         }
 
-        val current = uiState.value
         if (current is UiState.Active && !current.exiting) {
             val deviceId = event.deviceId
             val keys = pressedKeysPerDevice.getOrPut(deviceId) { mutableSetOf() }
@@ -607,21 +752,20 @@ class StreamingActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        captureCoordinator.onMotionEvent(event)?.let { return it }
+
         val current = uiState.value
         if (current is UiState.Active && !current.exiting &&
+            current.capturingShortcutSlot == null &&
             event.action == MotionEvent.ACTION_MOVE
         ) {
-            val combo = pauseMenuCombination
-            val tracksAxes = combo.first is PhysicalControl.AxisDirection ||
-                combo.second is PhysicalControl.AxisDirection
-            if (tracksAxes) {
+            val axisControls = pauseMenuShortcut.requiredControls
+                .filterIsInstance<PhysicalControl.AxisDirection>()
+            if (axisControls.isNotEmpty()) {
                 val deviceId = event.deviceId
                 val axes = axisValuesPerDevice.getOrPut(deviceId) { mutableMapOf() }
-                (combo.first as? PhysicalControl.AxisDirection)?.let {
-                    axes[it.axis] = event.getAxisValue(it.axis)
-                }
-                (combo.second as? PhysicalControl.AxisDirection)?.let {
-                    axes[it.axis] = event.getAxisValue(it.axis)
+                for (axisControl in axisControls) {
+                    axes[axisControl.axis] = event.getAxisValue(axisControl.axis)
                 }
                 if (evaluatePauseShortcut(deviceId, current)) {
                     return true
@@ -634,7 +778,7 @@ class StreamingActivity : ComponentActivity() {
     private fun evaluatePauseShortcut(deviceId: Int, current: UiState.Active): Boolean {
         val keys = pressedKeysPerDevice[deviceId].orEmpty()
         val axes = axisValuesPerDevice[deviceId].orEmpty()
-        val pressed = isPauseMenuCombinationPressed(pauseMenuCombination, keys, axes)
+        val pressed = pauseMenuShortcut.isPressed(keys, axes)
         val wasPressed = pauseChordActivePerDevice[deviceId] == true
         pauseChordActivePerDevice[deviceId] = pressed
         if (pressed && !wasPressed) {
@@ -651,6 +795,9 @@ class StreamingActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        captureCoordinator.cancel()
+        val inputManager = getSystemService(INPUT_SERVICE) as InputManager
+        runCatching { inputManager.unregisterInputDeviceListener(captureCoordinator) }
         heartbeatJob?.cancel()
         nativeAudioBridge.release()
         streamWebView?.let { wv ->
@@ -725,6 +872,7 @@ class StreamingActivity : ComponentActivity() {
                         ),
                         selectedBitrateKbps = savedBitrate,
                         rumbleEnabled = readSavedRumbleEnabled(),
+                        pauseShortcut = pauseMenuShortcut,
                     )
                 }
                 is JoinStreamResult.Failure -> {
@@ -849,6 +997,7 @@ class StreamingActivity : ComponentActivity() {
                             claim = claim,
                             selectedBitrateKbps = savedBitrate,
                             rumbleEnabled = readSavedRumbleEnabled(),
+                            pauseShortcut = pauseMenuShortcut,
                         )
                         startHeartbeatLoop(claim)
                         return
@@ -900,9 +1049,14 @@ class StreamingActivity : ComponentActivity() {
 
     private fun toggleOverlay(open: Boolean) {
         val current = uiState.value as? UiState.Active ?: return
+        if (!open && current.capturingShortcutSlot != null) {
+            captureCoordinator.cancel()
+        }
         uiState.value = current.copy(
             overlayOpen = open,
             subMenu = StreamSubMenu.NONE,
+            capturingShortcutSlot = if (!open) null else current.capturingShortcutSlot,
+            captureConnectedDeviceName = if (!open) null else current.captureConnectedDeviceName,
             statusNotice = if (!open) null else current.statusNotice,
         )
         if (!open) {
@@ -913,8 +1067,13 @@ class StreamingActivity : ComponentActivity() {
 
     private fun openSubMenu(subMenu: StreamSubMenu) {
         val current = uiState.value as? UiState.Active ?: return
+        if (current.capturingShortcutSlot != null) {
+            captureCoordinator.cancel()
+        }
         uiState.value = current.copy(
             subMenu = subMenu,
+            capturingShortcutSlot = null,
+            captureConnectedDeviceName = null,
             selectedPortForAssignment = if (subMenu == StreamSubMenu.ASSIGN_PORT_PLAYER) {
                 current.selectedPortForAssignment
             } else {
@@ -1247,6 +1406,7 @@ class StreamingActivity : ComponentActivity() {
 @Composable
 private fun StreamingRoot(
     state: StreamingActivity.UiState,
+    captureState: ControllerBindingCaptureState,
     romTitle: String,
     containerLabel: String,
     multiplayer: Boolean,
@@ -1268,6 +1428,11 @@ private fun StreamingRoot(
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
     onToggleRumble: () -> Unit,
+    onStartShortcutCapture: (BindingSlot) -> Unit,
+    onDismissShortcutCapture: () -> Unit,
+    onClearShortcutCapture: () -> Unit,
+    onResetShortcutDefault: () -> Unit,
+    onDisableShortcut: () -> Unit,
     onSaveState: (Int) -> Unit,
     onLoadState: (Int) -> Unit,
     onSaveAndExit: () -> Unit,
@@ -1402,15 +1567,31 @@ private fun StreamingRoot(
                     onStreamPageReady = onStreamPageReady,
                 )
 
-                // On touchscreens, offer a subtle corner button to open the stream overlay.
-                if (profile.hasTouchscreen && !state.overlayOpen) {
+                // On phones and tablets (not TV), offer a compact translucent menu icon button.
+                if (profile.hasTouchscreen && !profile.isTv && !state.overlayOpen) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(16.dp),
+                            .displayCutoutPadding()
+                            .padding(12.dp),
                     ) {
-                        TvOutlinedButton(onClick = { onToggleOverlay(true) }) {
-                            Text("Stream Menu")
+                        Surface(
+                            shape = CircleShape,
+                            color = RommTvColors.NightHi.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, RommTvColors.TextPrimary.copy(alpha = 0.35f)),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            IconButton(
+                                onClick = { onToggleOverlay(true) },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Menu,
+                                    contentDescription = "Stream Menu",
+                                    tint = RommTvColors.TextPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1418,6 +1599,7 @@ private fun StreamingRoot(
                 if (state.overlayOpen) {
                     StreamPauseMenuOverlay(
                         state = state,
+                        captureState = captureState,
                         romTitle = romTitle,
                         containerLabel = containerLabel,
                         multiplayer = multiplayer,
@@ -1432,6 +1614,11 @@ private fun StreamingRoot(
                         onSelectBitrate = onSelectBitrate,
                         onSelectResolution = onSelectResolution,
                         onToggleRumble = onToggleRumble,
+                        onStartShortcutCapture = onStartShortcutCapture,
+                        onDismissShortcutCapture = onDismissShortcutCapture,
+                        onClearShortcutCapture = onClearShortcutCapture,
+                        onResetShortcutDefault = onResetShortcutDefault,
+                        onDisableShortcut = onDisableShortcut,
                         onSaveState = onSaveState,
                         onLoadState = onLoadState,
                         onSaveAndExit = onSaveAndExit,
@@ -1447,6 +1634,7 @@ private fun StreamingRoot(
 @Composable
 private fun StreamPauseMenuOverlay(
     state: StreamingActivity.UiState.Active,
+    captureState: ControllerBindingCaptureState,
     romTitle: String,
     containerLabel: String,
     multiplayer: Boolean,
@@ -1461,6 +1649,11 @@ private fun StreamPauseMenuOverlay(
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
     onToggleRumble: () -> Unit,
+    onStartShortcutCapture: (BindingSlot) -> Unit,
+    onDismissShortcutCapture: () -> Unit,
+    onClearShortcutCapture: () -> Unit,
+    onResetShortcutDefault: () -> Unit,
+    onDisableShortcut: () -> Unit,
     onSaveState: (Int) -> Unit,
     onLoadState: (Int) -> Unit,
     onSaveAndExit: () -> Unit,
@@ -1475,6 +1668,7 @@ private fun StreamPauseMenuOverlay(
     val controllerPortsFocus = remember { FocusRequester() }
     val bitrateFocus = remember { FocusRequester() }
     val resolutionFocus = remember { FocusRequester() }
+    val pauseShortcutFocus = remember { FocusRequester() }
     val saveStatesFocus = remember { FocusRequester() }
     val disconnectFocus = remember { FocusRequester() }
 
@@ -1485,6 +1679,7 @@ private fun StreamPauseMenuOverlay(
             StreamingActivity.StreamSubMenu.ASSIGN_PORT_PLAYER -> controllerPortsFocus
             StreamingActivity.StreamSubMenu.BITRATE -> bitrateFocus
             StreamingActivity.StreamSubMenu.RESOLUTION -> resolutionFocus
+            StreamingActivity.StreamSubMenu.PAUSE_SHORTCUT -> pauseShortcutFocus
             StreamingActivity.StreamSubMenu.SAVE_STATES -> saveStatesFocus
             StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM -> disconnectFocus
             StreamingActivity.StreamSubMenu.NONE -> resumeFocus
@@ -1499,6 +1694,9 @@ private fun StreamPauseMenuOverlay(
             ?: "Auto (Default)"
     }
     val currentResolutionLabel = state.selectedResolution?.shortLabel ?: "Default (1280×720)"
+    val currentShortcutLabel = remember(state.pauseShortcut) {
+        state.pauseShortcut.summaryLabel(BindingLabelFormatter::label)
+    }
 
     Box(
         modifier = Modifier
@@ -1623,6 +1821,20 @@ private fun StreamPauseMenuOverlay(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
+                TvOutlinedButton(
+                    onClick = {
+                        lastFocusedSubMenu = StreamingActivity.StreamSubMenu.PAUSE_SHORTCUT
+                        onOpenSubMenu(StreamingActivity.StreamSubMenu.PAUSE_SHORTCUT)
+                    },
+                    enabled = mainMenuEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(pauseShortcutFocus),
+                ) {
+                    Text("Pause Menu Shortcut: $currentShortcutLabel")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+
                 if (isJoiner) {
                     TvOutlinedButton(
                         onClick = onLeaveJoinedStream,
@@ -1709,6 +1921,21 @@ private fun StreamPauseMenuOverlay(
                 StreamResolutionPickerOverlay(
                     selectedResolution = state.selectedResolution,
                     onSelect = onSelectResolution,
+                    onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
+                )
+            }
+            StreamingActivity.StreamSubMenu.PAUSE_SHORTCUT -> {
+                StreamPauseShortcutOverlay(
+                    shortcut = state.pauseShortcut,
+                    capturingSlot = state.capturingShortcutSlot,
+                    captureState = captureState,
+                    connectedDeviceName = state.captureConnectedDeviceName,
+                    statusNotice = state.statusNotice,
+                    onSelectSlot = onStartShortcutCapture,
+                    onDismissCapture = onDismissShortcutCapture,
+                    onClearCapture = onClearShortcutCapture,
+                    onResetDefault = onResetShortcutDefault,
+                    onDisableShortcut = onDisableShortcut,
                     onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
                 )
             }
@@ -2046,6 +2273,151 @@ private fun StreamResolutionPickerOverlay(
             TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                 Text("Back")
             }
+        }
+    }
+}
+
+@Composable
+private fun StreamPauseShortcutOverlay(
+    shortcut: StreamPauseShortcut,
+    capturingSlot: BindingSlot?,
+    captureState: ControllerBindingCaptureState,
+    connectedDeviceName: String?,
+    statusNotice: String?,
+    onSelectSlot: (BindingSlot) -> Unit,
+    onDismissCapture: () -> Unit,
+    onClearCapture: () -> Unit,
+    onResetDefault: () -> Unit,
+    onDisableShortcut: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val primaryFocus = remember { FocusRequester() }
+    val secondaryFocus = remember { FocusRequester() }
+    var lastSelectedSlot by remember { mutableStateOf(BindingSlot.PRIMARY) }
+    var wasCapturing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        runCatching { primaryFocus.requestFocus() }
+    }
+
+    LaunchedEffect(capturingSlot) {
+        if (capturingSlot == null && wasCapturing) {
+            val target = if (lastSelectedSlot == BindingSlot.PRIMARY) primaryFocus else secondaryFocus
+            runCatching { target.requestFocus() }
+        }
+        wasCapturing = capturingSlot != null
+    }
+
+    val primaryLabel = shortcut.primary?.let(BindingLabelFormatter::label) ?: "Unmapped"
+    val secondaryLabel = shortcut.secondary?.let(BindingLabelFormatter::label) ?: "Unmapped"
+    val activeDescription = shortcut.actionDescription(BindingLabelFormatter::label)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(32.dp)
+                .width(440.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightHi)
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "Pause Menu Shortcut",
+                style = MaterialTheme.typography.headlineSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = "Active: $activeDescription",
+                style = MaterialTheme.typography.labelLarge,
+                color = RommTvColors.Romm300,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Text(
+                text = "Set both buttons to require holding two inputs, clear one for a single button, or disable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            statusNotice?.let { notice ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.Romm300,
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+
+            TvOutlinedButton(
+                onClick = {
+                    lastSelectedSlot = BindingSlot.PRIMARY
+                    onSelectSlot(BindingSlot.PRIMARY)
+                },
+                enabled = capturingSlot == null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(primaryFocus),
+            ) {
+                Text("Primary Button: $primaryLabel")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            TvOutlinedButton(
+                onClick = {
+                    lastSelectedSlot = BindingSlot.SECONDARY
+                    onSelectSlot(BindingSlot.SECONDARY)
+                },
+                enabled = capturingSlot == null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(secondaryFocus),
+            ) {
+                Text("Secondary Button: $secondaryLabel")
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            TvOutlinedButton(
+                onClick = onResetDefault,
+                enabled = capturingSlot == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Reset to Default (L3 + R3)")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            TvOutlinedButton(
+                onClick = onDisableShortcut,
+                enabled = capturingSlot == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Disable Controller Shortcut")
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            TvOutlinedButton(
+                onClick = onBack,
+                enabled = capturingSlot == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Back")
+            }
+        }
+
+        capturingSlot?.let { slot ->
+            ControllerCaptureDialog(
+                controlLabel = "Pause Menu (${slot.displayName})",
+                playerLabel = "Any Controller",
+                captureState = captureState,
+                connectedDeviceName = connectedDeviceName,
+                onDismiss = onDismissCapture,
+                onClear = onClearCapture,
+            )
         }
     }
 }

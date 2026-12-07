@@ -47,6 +47,7 @@ import com.romm.desktop.ui.screens.controller.ControllerConfigScreen
 import com.romm.desktop.ui.screens.controller.ControllerConsoleListScreen
 import com.romm.desktop.ui.screens.controller.KeyboardConfigScreen
 import com.romm.desktop.ui.screens.controller.KeyboardConsoleListScreen
+import com.romm.desktop.ui.screens.controller.StreamPauseShortcutScreen
 import com.romm.desktop.ui.screens.detail.SettingsScreen
 import com.romm.desktop.ui.screens.library.HomeScreen
 import com.romm.desktop.ui.screens.library.CollectionsScreen
@@ -329,6 +330,13 @@ fun RommulusDesktopApp(
 
                             Screen.CONTROLLER_LIST -> ControllerConsoleListScreen(coordinator)
                             Screen.CONTROLLER_CONFIG -> ControllerConfigScreen(
+                                coordinator = coordinator,
+                                controllerRouter = router,
+                                onCaptureActiveChanged = { active ->
+                                    router.setFocusActionsEnabled(!active)
+                                },
+                            )
+                            Screen.STREAM_PAUSE_SHORTCUT -> StreamPauseShortcutScreen(
                                 coordinator = coordinator,
                                 controllerRouter = router,
                                 onCaptureActiveChanged = { active ->

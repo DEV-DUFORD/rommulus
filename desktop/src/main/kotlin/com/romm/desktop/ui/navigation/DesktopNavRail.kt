@@ -72,7 +72,7 @@ internal fun libraryNavDestination(
     Screen.DOWNLOADED -> DesktopNavDestination.DOWNLOADED
     Screen.SEARCH -> DesktopNavDestination.SEARCH
     Screen.SETTINGS, Screen.BIOS_CONFIGURATION, Screen.LICENSE,
-    Screen.CONTROLLER_LIST, Screen.CONTROLLER_CONFIG,
+    Screen.CONTROLLER_LIST, Screen.CONTROLLER_CONFIG, Screen.STREAM_PAUSE_SHORTCUT,
     Screen.KEYBOARD_LIST, Screen.KEYBOARD_CONFIG -> DesktopNavDestination.SETTINGS
     Screen.GAME_DETAIL -> when (gameDetailParent) {
         Screen.GAME_DETAIL, Screen.ONBOARDING -> DesktopNavDestination.HOME

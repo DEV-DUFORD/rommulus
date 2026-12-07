@@ -65,25 +65,29 @@ fun ControllerConsoleListScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     title: String? = null,
+    streamingShortcutLabel: String? = null,
+    onSelectStreaming: (() -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
     val firstItemFocusRequester = remember { FocusRequester() }
     var firstCardReady by remember { mutableStateOf(false) }
     var initialFocusRequested by remember { mutableStateOf(false) }
+    val hasItems = onSelectStreaming != null || profiles.isNotEmpty()
 
     // Request initial focus on the first list item only once it has actually been
     // laid out, so its FocusRequester node is attached before requestFocus() runs.
-    LaunchedEffect(firstCardReady, profiles.isNotEmpty()) {
-        if (firstCardReady && profiles.isNotEmpty() && !initialFocusRequested) {
+    LaunchedEffect(firstCardReady, hasItems) {
+        if (firstCardReady && hasItems && !initialFocusRequested) {
             initialFocusRequested = true
             focusManager.clearFocus()
             firstItemFocusRequester.requestFocus()
         }
     }
 
-    // Stable reference to the latest onSelectCore lambda.
+    // Stable references to latest click lambdas.
     val currentOnSelectCore by rememberUpdatedState(onSelectCore)
+    val currentOnSelectStreaming by rememberUpdatedState(onSelectStreaming)
 
     Column(
         modifier = modifier
@@ -118,16 +122,88 @@ fun ControllerConsoleListScreen(
                 .padding(horizontal = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (onSelectStreaming != null) {
+                item(key = "streaming") {
+                    StreamingShortcutCard(
+                        shortcutLabel = streamingShortcutLabel ?: "L3 + R3",
+                        firstItemFocusRequester = firstItemFocusRequester,
+                        onFirstCardLaidOut = { firstCardReady = true },
+                        onClick = { currentOnSelectStreaming?.invoke() },
+                    )
+                }
+            }
             items(profiles, key = { it.coreId }) { profile ->
                 ConsoleCard(
                     profile = profile,
-                    isFirst = profile == profiles.firstOrNull(),
+                    isFirst = onSelectStreaming == null && profile == profiles.firstOrNull(),
                     firstItemFocusRequester = firstItemFocusRequester,
                     onFirstCardLaidOut = { firstCardReady = true },
                     onClick = { currentOnSelectCore(profile.coreId) },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StreamingShortcutCard(
+    shortcutLabel: String,
+    firstItemFocusRequester: FocusRequester,
+    onFirstCardLaidOut: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { onFirstCardLaidOut() }
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (isFocused) RommTvColors.Romm500.copy(alpha = 0.15f)
+                else RommTvColors.NightLo
+            )
+            .then(
+                if (isFocused) {
+                    Modifier.border(3.dp, RommTvColors.Romm500, RoundedCornerShape(8.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .focusRequester(firstItemFocusRequester)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .testTag("console_card_streaming")
+            .semantics { contentDescription = "Streamed Games, Pause Menu shortcut $shortcutLabel" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Streamed Games",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextPrimary,
+                maxLines = 1,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Pause Menu shortcut for remote streaming",
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.TextSecondary,
+                maxLines = 1,
+            )
+        }
+
+        Text(
+            text = shortcutLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = RommTvColors.Romm300,
+        )
     }
 }
 
