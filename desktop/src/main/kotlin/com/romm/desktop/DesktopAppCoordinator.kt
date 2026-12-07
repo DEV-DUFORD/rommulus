@@ -521,6 +521,55 @@ class DesktopAppCoordinator(
             scope = scope,
             client = network.okHttpClient,
             originProvider = { settingsAdapter.currentProfile().origin },
+            pauseShortcutProvider = {
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        com.romm.androidtv.controller.config.StreamPauseShortcut.fromConfig(
+                            controllerConfigRepository.loadCore(CoreControllerProfiles.STREAMING_CORE_ID),
+                        )
+                    }
+                }.getOrDefault(com.romm.androidtv.controller.config.StreamPauseShortcut.DEFAULT)
+            },
+            onPauseShortcutChanged = { shortcut ->
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val primary = shortcut.primary
+                        if (primary != null) {
+                            controllerConfigRepository.setBinding(
+                                CoreControllerProfiles.STREAMING_CORE_ID,
+                                0,
+                                com.romm.androidtv.controller.config.CoreControlId.PAUSE_MENU,
+                                primary,
+                                com.romm.androidtv.controller.config.BindingSlot.PRIMARY,
+                            )
+                        } else {
+                            controllerConfigRepository.clearBinding(
+                                CoreControllerProfiles.STREAMING_CORE_ID,
+                                0,
+                                com.romm.androidtv.controller.config.CoreControlId.PAUSE_MENU,
+                                com.romm.androidtv.controller.config.BindingSlot.PRIMARY,
+                            )
+                        }
+                        val secondary = shortcut.secondary
+                        if (secondary != null) {
+                            controllerConfigRepository.setBinding(
+                                CoreControllerProfiles.STREAMING_CORE_ID,
+                                0,
+                                com.romm.androidtv.controller.config.CoreControlId.PAUSE_MENU,
+                                secondary,
+                                com.romm.androidtv.controller.config.BindingSlot.SECONDARY,
+                            )
+                        } else {
+                            controllerConfigRepository.clearBinding(
+                                CoreControllerProfiles.STREAMING_CORE_ID,
+                                0,
+                                com.romm.androidtv.controller.config.CoreControlId.PAUSE_MENU,
+                                com.romm.androidtv.controller.config.BindingSlot.SECONDARY,
+                            )
+                        }
+                    }
+                }
+            },
         )
     }
 
@@ -1895,6 +1944,11 @@ class DesktopAppCoordinator(
         currentScreen = Screen.CONTROLLER_CONFIG
     }
 
+    /** Opens the global streamed-games Pause Menu shortcut configuration screen. */
+    fun openStreamPauseShortcut() {
+        currentScreen = Screen.STREAM_PAUSE_SHORTCUT
+    }
+
     fun openKeyboardSettings() {
         playerSupervisor.syncControllerBindingSidecars()
         currentScreen = Screen.KEYBOARD_LIST
@@ -2580,7 +2634,7 @@ class DesktopAppCoordinator(
 enum class Screen {
     ONBOARDING, HOME, PLATFORMS, COLLECTIONS, DOWNLOADED, SEARCH, SETTINGS,
     PLATFORM_DETAIL, COLLECTION_DETAIL, GAME_DETAIL, BIOS_CONFIGURATION, LICENSE,
-    CONTROLLER_LIST, CONTROLLER_CONFIG, KEYBOARD_LIST, KEYBOARD_CONFIG;
+    CONTROLLER_LIST, CONTROLLER_CONFIG, STREAM_PAUSE_SHORTCUT, KEYBOARD_LIST, KEYBOARD_CONFIG;
 
     /** The screen Back returns to (root returns nothing; GAME_DETAIL uses its remembered parent). */
     fun parent(): Screen = when (this) {
@@ -2589,7 +2643,7 @@ enum class Screen {
         PLATFORM_DETAIL -> PLATFORMS
         COLLECTION_DETAIL -> COLLECTIONS
         BIOS_CONFIGURATION -> SETTINGS
-        CONTROLLER_CONFIG -> CONTROLLER_LIST
+        CONTROLLER_CONFIG, STREAM_PAUSE_SHORTCUT -> CONTROLLER_LIST
         CONTROLLER_LIST -> SETTINGS
         KEYBOARD_CONFIG -> KEYBOARD_LIST
         KEYBOARD_LIST -> SETTINGS

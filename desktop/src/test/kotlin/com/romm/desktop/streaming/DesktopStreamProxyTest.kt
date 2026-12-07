@@ -1,5 +1,8 @@
 package com.romm.desktop.streaming
 
+import com.romm.androidtv.controller.config.PhysicalBinding
+import com.romm.androidtv.controller.config.StreamPauseShortcut
+import com.romm.androidtv.controller.model.NeutralKey
 import com.sun.net.httpserver.HttpServer
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -94,18 +97,24 @@ class DesktopStreamProxyTest {
         val client = OkHttpClient()
         val slotCall = AtomicReference<Pair<Boolean, Int>>()
         val bitrateCall = AtomicReference<Int?>()
+        val shortcutCall = AtomicReference<StreamPauseShortcut>()
         val exitLatch = CountDownLatch(1)
         val exitSave = AtomicReference<Boolean>()
 
         val proxy = DesktopStreamProxy(
             upstreamOrigin = "http://127.0.0.1:1",
             client = client,
-            overlayConfigBuilder = ::defaultConfig,
+            overlayConfigBuilder = { token ->
+                defaultConfig(token).copy(
+                    initialPauseShortcut = shortcutCall.get() ?: StreamPauseShortcut.DEFAULT,
+                )
+            },
             onSlotControl = { isSave, slot ->
                 slotCall.set(isSave to slot)
                 true to "Saved state to slot #$slot"
             },
             onBitrateSelected = { kbps -> bitrateCall.set(kbps) },
+            onPauseShortcutUpdated = { shortcut -> shortcutCall.set(shortcut) },
             onExit = { save ->
                 exitSave.set(save)
                 exitLatch.countDown()
@@ -145,6 +154,30 @@ class DesktopStreamProxyTest {
                 assertThat(resp.code).isEqualTo(200)
             }
             assertThat(bitrateCall.get()).isEqualTo(12_000)
+
+            client.newCall(
+                Request.Builder()
+                    .url("${proxy.localOrigin}/__rommulus/api/pause-shortcut")
+                    .header("X-Rommulus-Token", proxy.sessionControlToken)
+                    .post("""{"primary":{"kind":"button","index":8},"secondary":{"kind":"button","index":9}}""".toRequestBody(json))
+                    .build(),
+            ).execute().use { resp ->
+                assertThat(resp.code).isEqualTo(200)
+            }
+            assertThat(shortcutCall.get()).isEqualTo(
+                StreamPauseShortcut(
+                    primary = PhysicalBinding.Key(NeutralKey.BUTTON_SELECT.platformCode),
+                    secondary = PhysicalBinding.Key(NeutralKey.BUTTON_START.platformCode),
+                ),
+            )
+
+            // Re-fetching overlay.js picks up the updated shortcut dynamically.
+            client.newCall(Request.Builder().url("${proxy.localOrigin}/__rommulus/overlay.js").get().build()).execute().use { resp ->
+                assertThat(resp.code).isEqualTo(200)
+                val js = resp.body!!.string()
+                assertThat(js).contains(""""index":8,"label":"Select"""")
+                assertThat(js).contains(""""index":9,"label":"Start"""")
+            }
 
             client.newCall(
                 Request.Builder()

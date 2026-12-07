@@ -45,6 +45,9 @@ import com.romm.androidtv.emulation.model.ANDROID_CORE_ABIS
  */
 object CoreControllerProfiles {
 
+    /** Synthetic profile id used to persist the global remote-streaming Pause Menu shortcut. */
+    const val STREAMING_CORE_ID: String = "streaming"
+
     /** One profile per approved core, in stable [CoreManifest] order. */
     val all: List<CoreControllerProfile> = listOf(
         genesisPlusGx(),
@@ -64,9 +67,23 @@ object CoreControllerProfiles {
         lrps2(),
     )
 
-    /** Look up a profile by its core id. */
+    /**
+     * Global profile for streamed games. Intentionally excluded from [all] and
+     * [forApprovedCores] because streamed games do not map per-console emulator
+     * buttons locally — only the in-stream Pause Menu shortcut (`PAUSE_MENU`).
+     */
+    val streamingProfile: CoreControllerProfile = profile(
+        coreId = STREAMING_CORE_ID,
+        consoleName = "Streamed Games",
+        consoleSubtitle = "Pause Menu shortcut for remote streaming",
+        playerCount = 1,
+        artwork = artistProvidedArt("controller_outline_psx"),
+        controls = emptyList(),
+    )
+
+    /** Look up a profile by its core id (including [STREAMING_CORE_ID]). */
     fun byCoreId(coreId: String): CoreControllerProfile? =
-        all.find { it.coreId == coreId }
+        if (coreId == STREAMING_CORE_ID) streamingProfile else all.find { it.coreId == coreId }
 
     /** Profiles whose core id is in [CoreManifest.approvedEntries]. */
     fun forApprovedCores(supportedAbis: Set<String> = ANDROID_CORE_ABIS): List<CoreControllerProfile> {

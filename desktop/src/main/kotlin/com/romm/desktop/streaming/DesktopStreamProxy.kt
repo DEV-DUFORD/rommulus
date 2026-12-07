@@ -47,13 +47,12 @@ internal class DesktopStreamProxy(
     private val overlayConfigBuilder: (controlToken: String) -> DesktopStreamOverlayScript.Config,
     private val onSlotControl: (isSave: Boolean, slot: Int) -> Pair<Boolean, String>,
     private val onBitrateSelected: (kbps: Int?) -> Unit,
+    private val onPauseShortcutUpdated: (com.romm.androidtv.controller.config.StreamPauseShortcut) -> Unit = {},
     private val onExit: (save: Boolean) -> Unit,
 ) : Closeable {
 
     private val upstreamBaseUrl: HttpUrl = upstreamOrigin.trimEnd('/').toHttpUrl()
     private val controlToken: String = generateToken()
-    private val overlayScriptBytes: ByteArray =
-        DesktopStreamOverlayScript.render(overlayConfigBuilder(controlToken)).toByteArray(Charsets.UTF_8)
 
     private val closed = AtomicBoolean(false)
     private val serverSocket: ServerSocket = ServerSocket(0, 64, InetAddress.getLoopbackAddress())
@@ -141,13 +140,16 @@ internal class DesktopStreamProxy(
         val pathOnly = rawTarget.substringBefore('?')
         when {
             method.equals("GET", ignoreCase = true) && pathOnly == "/__rommulus/overlay.js" -> {
+                val scriptBytes = DesktopStreamOverlayScript
+                    .render(overlayConfigBuilder(controlToken))
+                    .toByteArray(Charsets.UTF_8)
                 writeResponse(
                     output = output,
                     statusCode = 200,
                     statusMessage = "OK",
                     contentType = "application/javascript; charset=utf-8",
                     extraHeaders = listOf("Cache-Control" to "no-store"),
-                    body = overlayScriptBytes,
+                    body = scriptBytes,
                 )
             }
             pathOnly.startsWith("/__rommulus/api/") -> {
@@ -188,6 +190,15 @@ internal class DesktopStreamProxy(
                 val kbps = Regex(""""kbps"\s*:\s*(\d+)""").find(body)?.groupValues?.get(1)?.toIntOrNull()
                 runCatching { onBitrateSelected(kbps) }
                 writeJson(output, 200, """{"ok":true}""")
+            }
+            "/__rommulus/api/pause-shortcut" -> {
+                val parsed = DesktopStreamPauseShortcutCodec.parseShortcutUpdateJson(body)
+                if (parsed == null) {
+                    writeJson(output, 400, """{"ok":false,"message":"Invalid shortcut payload"}""")
+                } else {
+                    runCatching { onPauseShortcutUpdated(parsed) }
+                    writeJson(output, 200, """{"ok":true}""")
+                }
             }
             "/__rommulus/api/exit" -> {
                 val save = Regex(""""save"\s*:\s*true""").containsMatchIn(body)
