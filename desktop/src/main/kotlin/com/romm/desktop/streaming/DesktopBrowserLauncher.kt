@@ -33,17 +33,23 @@ object DesktopBrowserLauncher {
         "chromium-browser",
         "google-chrome",
         "google-chrome-stable",
+        "google-chrome-beta",
+        "google-chrome-unstable",
         "brave-browser",
         "microsoft-edge",
         "microsoft-edge-stable",
+        "microsoft-edge-beta",
+        "microsoft-edge-dev",
         "vivaldi",
     )
 
     private val FLATPAK_CHROMIUM_CANDIDATES = listOf(
         "com.google.Chrome",
+        "com.google.ChromeDev",
         "org.chromium.Chromium",
         "com.brave.Browser",
         "com.microsoft.Edge",
+        "com.microsoft.EdgeDev",
         "com.vivaldi.Vivaldi",
         "io.github.ungoogled_software.ungoogled_chromium",
         "com.opera.Opera",

@@ -105,6 +105,75 @@ class DesktopBrowserLauncherTest {
     }
 
     @Test
+    fun `uses Flatpak Chrome Dev over Flatpak Firefox when stable Chrome is not installed`() {
+        val binDir = tempDir.resolve("bin").toFile()
+        val flatpakExports = tempDir.resolve("flatpak-exports-bin").toFile()
+        val homeDir = tempDir.resolve("home").toFile().apply { mkdirs() }
+
+        createExecutable(binDir, "flatpak")
+        createExecutable(flatpakExports, "com.google.ChromeDev")
+        createExecutable(flatpakExports, "org.mozilla.firefox")
+
+        val uri = URI("http://127.0.0.1:41234/streaming-1/?token=abc")
+        val plan = DesktopBrowserLauncher.resolveAppWindowLaunchPlan(
+            safeUri = uri,
+            fullscreen = true,
+            env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "gamescope"),
+            screenSize = 1280 to 800,
+            pathDirs = listOf(binDir),
+            flatpakBinDirs = listOf(flatpakExports),
+        )
+
+        assertThat(plan).isNotNull
+        assertThat(plan!!.kind).isEqualTo(DesktopBrowserLauncher.BrowserLaunchKind.FLATPAK_CHROMIUM)
+        assertThat(plan.target).isEqualTo("com.google.ChromeDev")
+        assertThat(plan.isChromiumProfile).isTrue()
+        assertThat(plan.profileDir).isEqualTo(File(homeDir, ".var/app/com.google.ChromeDev/config/rommulus-stream"))
+    }
+
+    @Test
+    fun `prefers stable Flatpak Chrome over Chrome Dev when both are installed`() {
+        val binDir = tempDir.resolve("bin").toFile()
+        val flatpakExports = tempDir.resolve("flatpak-exports-bin").toFile()
+        val homeDir = tempDir.resolve("home").toFile().apply { mkdirs() }
+
+        createExecutable(binDir, "flatpak")
+        createExecutable(flatpakExports, "com.google.Chrome")
+        createExecutable(flatpakExports, "com.google.ChromeDev")
+
+        val plan = DesktopBrowserLauncher.resolveAppWindowLaunchPlan(
+            safeUri = URI("http://127.0.0.1:41234/streaming-1/"),
+            fullscreen = true,
+            env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "gamescope"),
+            pathDirs = listOf(binDir),
+            flatpakBinDirs = listOf(flatpakExports),
+        )
+
+        assertThat(plan).isNotNull
+        assertThat(plan!!.kind).isEqualTo(DesktopBrowserLauncher.BrowserLaunchKind.FLATPAK_CHROMIUM)
+        assertThat(plan.target).isEqualTo("com.google.Chrome")
+    }
+
+    @Test
+    fun `detects unstable native Chrome channel over native Firefox`() {
+        val binDir = tempDir.resolve("bin").toFile()
+        val chromeUnstable = createExecutable(binDir, "google-chrome-unstable")
+        createExecutable(binDir, "firefox")
+
+        val plan = DesktopBrowserLauncher.resolveAppWindowLaunchPlan(
+            safeUri = URI("http://127.0.0.1:50000/room"),
+            fullscreen = true,
+            env = mapOf("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
+            pathDirs = listOf(binDir),
+            flatpakBinDirs = emptyList(),
+        )
+
+        assertThat(plan).isNotNull
+        assertThat(plan!!.kind).isEqualTo(DesktopBrowserLauncher.BrowserLaunchKind.NATIVE_CHROMIUM)
+        assertThat(plan.target).isEqualTo(chromeUnstable.absolutePath)
+    }
+
+    @Test
     fun `falls back to Flatpak Firefox kiosk mode when no Chromium browser is installed`() {
         val binDir = tempDir.resolve("bin").toFile()
         val flatpakExports = tempDir.resolve("flatpak-exports-bin").toFile()
