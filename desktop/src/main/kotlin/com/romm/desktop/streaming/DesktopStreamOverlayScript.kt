@@ -187,6 +187,32 @@ internal object DesktopStreamOverlayScript {
   // Capture Webstation's room WebSocket (Worker or direct WS) so hosts can assign
   // multiplayer controller ports 1-4 right from the Pause Menu with a controller.
   var roomSocket = null;
+  function parseSlots(raw) {
+    var list = Array.isArray(raw) ? raw : [raw];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var v = list[i];
+      if (typeof v === 'number' && isFinite(v) && Math.floor(v) === v && v >= 1 && v <= 4) {
+        if (out.indexOf(v) === -1) out.push(v);
+      }
+    }
+    out.sort(function(a, b) { return a - b; });
+    return out;
+  }
+  function formatSlotBadge(slots, currentPort) {
+    if (!slots || slots.length === 0) return '';
+    if (slots.length === 1 && slots[0] === currentPort) return '';
+    if (slots.length === 1) return ' • Port ' + slots[0];
+    return ' • Ports ' + slots.join(', ');
+  }
+  function countConnectedLocalGamepads() {
+    var raw = origGetGamepads();
+    var count = 0;
+    for (var i = 0; i < raw.length; i++) {
+      if (raw[i] && raw[i].connected !== false) count++;
+    }
+    return Math.min(count, 4);
+  }
   function filterParticipants(viewers) {
     if (!Array.isArray(viewers)) return [];
     return viewers.filter(function(v) {
@@ -196,7 +222,7 @@ internal object DesktopStreamOverlayScript {
         publicId: String(v.publicId),
         username: v.username ? String(v.username) : 'Player',
         permission: v.permission ? String(v.permission) : 'participant',
-        slot: (typeof v.slot === 'number' && v.slot >= 1 && v.slot <= 4) ? v.slot : null
+        slots: parseSlots(v.slot)
       };
     });
   }
@@ -251,13 +277,8 @@ internal object DesktopStreamOverlayScript {
     WrappedWS.CLOSED = OrigWS.CLOSED;
     window.WebSocket = WrappedWS;
   }
-  function assignRoomSlot(publicId, slot) {
-    if (!roomSocket || !roomSocket.target || !publicId) return false;
-    var payload = JSON.stringify({
-      action: 'assign_slot',
-      viewer_public_id: String(publicId),
-      slot: (slot === null || slot === undefined) ? null : Number(slot)
-    });
+  function sendRoomPayload(payload) {
+    if (!roomSocket || !roomSocket.target) return false;
     try {
       if (roomSocket.kind === 'worker') {
         roomSocket.target.postMessage({ type: 'send', data: payload });
@@ -269,6 +290,31 @@ internal object DesktopStreamOverlayScript {
       }
     } catch (e) {}
     return false;
+  }
+  function assignRoomSlot(publicId, slot) {
+    if (!publicId) return false;
+    var payload = JSON.stringify({
+      action: 'assign_slot',
+      viewer_public_id: String(publicId),
+      slot: (slot === null || slot === undefined) ? null : Number(slot)
+    });
+    return sendRoomPayload(payload);
+  }
+  function releaseRoomSlot(slot) {
+    var n = Number(slot);
+    if (!isFinite(n) || Math.floor(n) !== n || n < 1 || n > 4) return false;
+    var payload = JSON.stringify({
+      action: 'release_slot',
+      slot: n
+    });
+    return sendRoomPayload(payload);
+  }
+  function unassignRoomPort(holder, port) {
+    if (!holder) return false;
+    if (holder.slots && holder.slots.length > 1) {
+      return releaseRoomSlot(port);
+    }
+    return assignRoomSlot(holder.publicId, null);
   }
 
   var BITRATE_OPTIONS = [
@@ -415,7 +461,7 @@ internal object DesktopStreamOverlayScript {
         { label: 'Resume', primary: true, action: function() { closeMenu(); } }
       ];
       if (!CFG.isJoiner && (CFG.multiplayer || state.participants.length > 1)) {
-        var waiting = state.participants.filter(function(p) { return p.slot == null; }).length;
+        var waiting = state.participants.filter(function(p) { return p.slots.length === 0; }).length;
         var portsLabel = waiting > 0
           ? ('Controller Ports (' + waiting + ' waiting)')
           : (state.participants.length > 0 ? ('Controller Ports (' + state.participants.length + ' online)') : 'Controller Ports');
@@ -443,7 +489,7 @@ internal object DesktopStreamOverlayScript {
         (function(port) {
           var holder = null;
           for (var j = 0; j < state.participants.length; j++) {
-            if (state.participants[j].slot === port) { holder = state.participants[j]; break; }
+            if (state.participants[j].slots.indexOf(port) !== -1) { holder = state.participants[j]; break; }
           }
           var pLabel = holder
             ? ('Port ' + port + ': ' + holder.username + (holder.permission === 'controller' ? ' (Host)' : ''))
@@ -458,6 +504,31 @@ internal object DesktopStreamOverlayScript {
           });
         })(p);
       }
+      var hostPart = null;
+      for (var h = 0; h < state.participants.length; h++) {
+        if (state.participants[h].permission === 'controller') { hostPart = state.participants[h]; break; }
+      }
+      var localPadCount = countConnectedLocalGamepads();
+      if (hostPart && localPadCount >= 2) {
+        (function(host, count) {
+          var allAssigned = true;
+          for (var cp = 1; cp <= count; cp++) {
+            if (host.slots.indexOf(cp) === -1) { allAssigned = false; break; }
+          }
+          pItems.push({
+            label: allAssigned
+              ? ('✓ Ports 1–' + count + ' Assigned to Host')
+              : ('Assign Ports 1–' + count + ' to Host (' + count + ' controllers)'),
+            action: function() {
+              for (var ap = 1; ap <= count; ap++) {
+                if (host.slots.indexOf(ap) === -1) assignRoomSlot(host.publicId, ap);
+              }
+              state.notice = 'Assigned Ports 1–' + count + ' to ' + host.username;
+              renderMenu();
+            }
+          });
+        })(hostPart, localPadCount);
+      }
       pItems.push({ label: 'Back', action: function() { switchView('main'); } });
       return pItems;
     }
@@ -466,12 +537,12 @@ internal object DesktopStreamOverlayScript {
       var aItems = [];
       var currentHolder = null;
       state.participants.forEach(function(pt) {
-        var isCur = pt.slot === portNum;
+        var isCur = pt.slots.indexOf(portNum) !== -1;
         if (isCur) currentHolder = pt;
         var hostTag = pt.permission === 'controller' ? ' (Host)' : '';
-        var otherTag = (!isCur && pt.slot != null) ? (' • Port ' + pt.slot) : '';
+        var slotTag = formatSlotBadge(pt.slots, portNum);
         aItems.push({
-          label: (isCur ? '✓ ' : '') + pt.username + hostTag + otherTag,
+          label: (isCur ? '✓ ' : '') + pt.username + hostTag + slotTag,
           primary: isCur,
           action: function() {
             assignRoomSlot(pt.publicId, portNum);
@@ -486,8 +557,8 @@ internal object DesktopStreamOverlayScript {
             label: 'Unassign Port ' + portNum,
             danger: true,
             action: function() {
-              assignRoomSlot(holder.publicId, null);
-              state.notice = 'Unassigned Port ' + portNum;
+              unassignRoomPort(holder, portNum);
+              state.notice = 'Unassigned Port ' + portNum + ' from ' + holder.username;
               switchView('ports');
             }
           });
@@ -742,7 +813,7 @@ internal object DesktopStreamOverlayScript {
       ? (CFG.hostUsername ? ('Joined ' + CFG.hostUsername + "'s stream (" + CFG.containerLabel + ')') : ('Joined multiplayer stream (' + CFG.containerLabel + ')'))
       : ('Streaming via ' + CFG.containerLabel + (CFG.multiplayer ? ' • Multiplayer' : ''));
     if (state.view === 'ports') {
-      var waitingNames = state.participants.filter(function(p) { return p.slot == null; }).map(function(p) { return p.username; });
+      var waitingNames = state.participants.filter(function(p) { return p.slots.length === 0; }).map(function(p) { return p.username; });
       subEl.textContent = waitingNames.length > 0
         ? ('Unassigned players: ' + waitingNames.join(', '))
         : 'Select a port (1–4) to assign it to a connected player.';
