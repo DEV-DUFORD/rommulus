@@ -269,6 +269,21 @@ internal fun buildAssignHostLocalPortsJs(
     return missing to script
 }
 
+/**
+ * Returns true if an Android [android.view.InputDevice] is a real physical gamepad rather than a
+ * virtual system helper (e.g. Android TV's `virtual-search` / `virtual-remote` uinput devices,
+ * which have `isVirtual == false` and advertise `SOURCE_GAMEPAD` via `Generic.kl`) or a TV remote.
+ */
+internal fun isExcludedLocalGamepad(
+    isVirtual: Boolean,
+    name: String?,
+): Boolean {
+    if (isVirtual) return true
+    if (name?.startsWith("virtual-", ignoreCase = true) == true) return true
+    if (com.romm.androidtv.controller.router.isLikelyTvRemoteName(name)) return true
+    return false
+}
+
 private fun jsQuote(value: String): String = buildString(value.length + 2) {
     append('"')
     for (ch in value) {

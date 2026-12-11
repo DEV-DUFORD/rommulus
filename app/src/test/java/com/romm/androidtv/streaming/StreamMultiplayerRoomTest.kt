@@ -94,4 +94,13 @@ class StreamMultiplayerRoomTest {
         assertThat(MULTIPLAYER_ROOM_HOOK_JS).contains("window.__rommReleaseSlot")
         assertThat(MULTIPLAYER_ROOM_HOOK_JS).contains("action: 'release_slot'")
     }
+
+    @Test
+    fun `excludes Android TV virtual helpers and remotes from local gamepad count`() {
+        assertThat(isExcludedLocalGamepad(isVirtual = false, name = "virtual-search")).isTrue()
+        assertThat(isExcludedLocalGamepad(isVirtual = false, name = "virtual-remote")).isTrue()
+        assertThat(isExcludedLocalGamepad(isVirtual = true, name = "Virtual")).isTrue()
+        assertThat(isExcludedLocalGamepad(isVirtual = false, name = "SHIELD Remote")).isTrue()
+        assertThat(isExcludedLocalGamepad(isVirtual = false, name = "Xbox Wireless Controller")).isFalse()
+    }
 }

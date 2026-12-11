@@ -496,13 +496,13 @@ class StreamingActivity : ComponentActivity() {
         }
 
     /**
-     * Returns connected physical gamepads excluding TV remotes (which on Android TV devices
-     * such as NVIDIA SHIELD often advertise SOURCE_GAMEPAD without real joystick axes or
-     * gamepad action buttons).
+     * Returns connected physical gamepads excluding virtual helpers (such as Android TV's
+     * `virtual-search` / `virtual-remote`, which advertise SOURCE_GAMEPAD via Generic.kl with
+     * `isVirtual == false`) and TV remotes (such as NVIDIA SHIELD Remote).
      */
     private fun connectedRealGamepads(): List<InputDevice> =
         connectedPhysicalGamepads().filter { device ->
-            if (com.romm.androidtv.controller.router.isLikelyTvRemoteName(device.name)) {
+            if (isExcludedLocalGamepad(isVirtual = device.isVirtual, name = device.name)) {
                 return@filter false
             }
             val hasJoystickAxes = device.motionRanges?.any { range ->
