@@ -145,6 +145,10 @@ class DesktopStreamSessionManagerTest {
 
         assertThat(script).contains("Controller Ports")
         assertThat(script).contains("assign_slot")
+        assertThat(script).contains("release_slot")
+        assertThat(script).contains("parseSlots")
+        assertThat(script).contains("unassignRoomPort")
+        assertThat(script).contains("Assign Ports 1–")
         assertThat(script).contains("/ws/room")
         assertThat(script).contains("Unassign Port ")
     }

@@ -124,7 +124,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "RommStreamingActivity"
@@ -174,140 +173,6 @@ private val HIDE_SELKIES_UI_JS = """
         hideInFrames();
     })();
 """.trimIndent()
-
-/**
- * Injected at document start into Webstation's top-level multiplayer room page before
- * Webstation's module initializes its `ws/room` collaboration socket.
- *
- * Captures the live room socket (Worker or direct WebSocket) to observe `state_update`
- * participant lists (`window.RommMultiplayerBridge.onRoomState(...)`) and lets the host
- * assign or unassign controller ports 1–4 (`window.__rommAssignSlot(publicId, slot)`)
- * directly from the native TV/phone Pause Menu without needing drag-and-drop.
- */
-internal val MULTIPLAYER_ROOM_HOOK_JS = """
-    (function() {
-        if (window !== window.top || window.__rommRoomHookInstalled) return;
-        window.__rommRoomHookInstalled = true;
-        window.__rommRoomSocket = null;
-        window.__rommRoomViewers = [];
-
-        function handleRoomJson(raw) {
-            if (typeof raw !== 'string') return;
-            try {
-                var d = JSON.parse(raw);
-                if (d && d.type === 'state_update' && Array.isArray(d.viewers)) {
-                    window.__rommRoomViewers = d.viewers;
-                    if (window.RommMultiplayerBridge && typeof window.RommMultiplayerBridge.onRoomState === 'function') {
-                        window.RommMultiplayerBridge.onRoomState(JSON.stringify(d.viewers));
-                    }
-                }
-            } catch (e) {}
-        }
-
-        if (typeof Worker !== 'undefined' && Worker.prototype && Worker.prototype.postMessage) {
-            var origWorkerPost = Worker.prototype.postMessage;
-            Worker.prototype.postMessage = function(msg) {
-                try {
-                    if (msg && msg.type === 'open' && typeof msg.url === 'string' && msg.url.indexOf('/ws/room') !== -1) {
-                        if (!this.__rommHooked) {
-                            this.__rommHooked = true;
-                            window.__rommRoomSocket = { kind: 'worker', target: this };
-                            this.addEventListener('message', function(ev) {
-                                var payload = ev && ev.data;
-                                if (payload && payload.type === 'message' && typeof payload.data === 'string') {
-                                    handleRoomJson(payload.data);
-                                }
-                            });
-                        }
-                    }
-                } catch (e) {}
-                return origWorkerPost.apply(this, arguments);
-            };
-        }
-
-        if (typeof WebSocket !== 'undefined') {
-            var OrigWS = window.WebSocket;
-            function WrappedWS(url, protocols) {
-                var ws = arguments.length > 1 ? new OrigWS(url, protocols) : new OrigWS(url);
-                try {
-                    if (String(url).indexOf('/ws/room') !== -1) {
-                        window.__rommRoomSocket = { kind: 'ws', target: ws };
-                        ws.addEventListener('message', function(ev) {
-                            if (ev && typeof ev.data === 'string') {
-                                handleRoomJson(ev.data);
-                            }
-                        });
-                    }
-                } catch (e) {}
-                return ws;
-            }
-            WrappedWS.prototype = OrigWS.prototype;
-            WrappedWS.CONNECTING = OrigWS.CONNECTING;
-            WrappedWS.OPEN = OrigWS.OPEN;
-            WrappedWS.CLOSING = OrigWS.CLOSING;
-            WrappedWS.CLOSED = OrigWS.CLOSED;
-            window.WebSocket = WrappedWS;
-        }
-
-        window.__rommAssignSlot = function(viewerPublicId, slot) {
-            var sock = window.__rommRoomSocket;
-            if (!sock || !sock.target || !viewerPublicId) return false;
-            var payload = JSON.stringify({
-                action: 'assign_slot',
-                viewer_public_id: String(viewerPublicId),
-                slot: (slot === null || slot === undefined) ? null : Number(slot)
-            });
-            try {
-                if (sock.kind === 'worker') {
-                    sock.target.postMessage({ type: 'send', data: payload });
-                    return true;
-                }
-                if (sock.kind === 'ws' && sock.target.readyState === 1) {
-                    sock.target.send(payload);
-                    return true;
-                }
-            } catch (e) {}
-            return false;
-        };
-    })();
-""".trimIndent()
-
-internal data class StreamRoomParticipant(
-    val publicId: String,
-    val username: String,
-    val permission: String,
-    val online: Boolean,
-    val slot: Int?,
-) {
-    val isHost: Boolean get() = permission == "controller"
-}
-
-internal fun parseStreamRoomParticipants(json: String): List<StreamRoomParticipant> {
-    return runCatching {
-        val array = JSONArray(json)
-        buildList {
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val publicId = obj.optString("publicId", "").trim()
-                if (publicId.isEmpty()) continue
-                val permission = obj.optString("permission", "participant")
-                val online = obj.optBoolean("online", false)
-                if (!online || permission == "readonly") continue
-                val username = obj.optString("username", "").ifBlank { "Player" }
-                val slot = if (obj.isNull("slot")) null else obj.optInt("slot", 0).takeIf { it in 1..4 }
-                add(
-                    StreamRoomParticipant(
-                        publicId = publicId,
-                        username = username,
-                        permission = permission,
-                        online = online,
-                        slot = slot,
-                    ),
-                )
-            }
-        }
-    }.getOrDefault(emptyList())
-}
 
 /**
  * Video bitrate presets offered in the streaming pause menu.
@@ -399,6 +264,7 @@ class StreamingActivity : ComponentActivity() {
             val capturingShortcutSlot: BindingSlot? = null,
             val captureConnectedDeviceName: String? = null,
             val roomParticipants: List<StreamRoomParticipant> = emptyList(),
+            val connectedLocalGamepadCount: Int = 0,
             val selectedPortForAssignment: Int? = null,
             val statusNotice: String? = null,
             val exiting: Boolean = false,
@@ -535,7 +401,9 @@ class StreamingActivity : ComponentActivity() {
                     onToggleOverlay = { open -> toggleOverlay(open) },
                     onOpenSubMenu = { sub -> openSubMenu(sub) },
                     onOpenAssignPort = { port -> openAssignPortMenu(port) },
-                    onAssignPort = { publicId, username, port -> performAssignPort(publicId, username, port) },
+                    onAssignPort = { participant, port -> performAssignPort(participant, port) },
+                    onUnassignPort = { holder, port -> performUnassignPort(holder, port) },
+                    onAssignHostLocalPorts = { host -> performAssignHostLocalPorts(host) },
                     onSelectBitrate = { kbps -> performSelectBitrate(kbps) },
                     onSelectResolution = { res -> performSelectResolution(res) },
                     onToggleRumble = { performToggleRumble() },
@@ -625,6 +493,43 @@ class StreamingActivity : ComponentActivity() {
             val isGamepad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
                 (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
             if (isGamepad) device else null
+        }
+
+    /**
+     * Returns connected physical gamepads excluding virtual helpers (such as Android TV's
+     * `virtual-search` / `virtual-remote`, which advertise SOURCE_GAMEPAD via Generic.kl with
+     * `isVirtual == false`) and TV remotes (such as NVIDIA SHIELD Remote).
+     */
+    private fun connectedRealGamepads(): List<InputDevice> =
+        connectedPhysicalGamepads().filter { device ->
+            if (isExcludedLocalGamepad(isVirtual = device.isVirtual, name = device.name)) {
+                return@filter false
+            }
+            val hasJoystickAxes = device.motionRanges?.any { range ->
+                when (range.axis) {
+                    MotionEvent.AXIS_X,
+                    MotionEvent.AXIS_Y,
+                    MotionEvent.AXIS_Z,
+                    MotionEvent.AXIS_RZ,
+                    MotionEvent.AXIS_HAT_X,
+                    MotionEvent.AXIS_HAT_Y,
+                    -> true
+                    else -> false
+                }
+            } == true
+            if (hasJoystickAxes) return@filter true
+            try {
+                device.hasKeys(
+                    KeyEvent.KEYCODE_BUTTON_A,
+                    KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_X,
+                    KeyEvent.KEYCODE_BUTTON_Y,
+                    KeyEvent.KEYCODE_BUTTON_L1,
+                    KeyEvent.KEYCODE_BUTTON_R1,
+                ).any { it }
+            } catch (_: Exception) {
+                true
+            }
         }
 
     private fun beginShortcutCapture(slot: BindingSlot) {
@@ -1057,6 +962,11 @@ class StreamingActivity : ComponentActivity() {
             subMenu = StreamSubMenu.NONE,
             capturingShortcutSlot = if (!open) null else current.capturingShortcutSlot,
             captureConnectedDeviceName = if (!open) null else current.captureConnectedDeviceName,
+            connectedLocalGamepadCount = if (open) {
+                connectedRealGamepads().size.coerceAtMost(4)
+            } else {
+                current.connectedLocalGamepadCount
+            },
             statusNotice = if (!open) null else current.statusNotice,
         )
         if (!open) {
@@ -1074,6 +984,11 @@ class StreamingActivity : ComponentActivity() {
             subMenu = subMenu,
             capturingShortcutSlot = null,
             captureConnectedDeviceName = null,
+            connectedLocalGamepadCount = if (subMenu == StreamSubMenu.CONTROLLER_PORTS) {
+                connectedRealGamepads().size.coerceAtMost(4)
+            } else {
+                current.connectedLocalGamepadCount
+            },
             selectedPortForAssignment = if (subMenu == StreamSubMenu.ASSIGN_PORT_PLAYER) {
                 current.selectedPortForAssignment
             } else {
@@ -1090,22 +1005,40 @@ class StreamingActivity : ComponentActivity() {
         )
     }
 
-    private fun performAssignPort(publicId: String, username: String, port: Int?) {
+    private fun performAssignPort(participant: StreamRoomParticipant, port: Int) {
         val current = uiState.value as? UiState.Active ?: return
-        val quotedId = org.json.JSONObject.quote(publicId)
-        val slotExpr = port?.toString() ?: "null"
-        streamWebView?.evaluateJavascript(
-            "window.__rommAssignSlot && window.__rommAssignSlot($quotedId, $slotExpr);",
-            null,
-        )
-        val notice = if (port != null) {
-            "Assigned Port $port to $username"
-        } else {
-            "Unassigned controller from $username"
-        }
+        streamWebView?.evaluateJavascript(buildAssignSlotJs(participant.publicId, port), null)
         uiState.value = current.copy(
             subMenu = StreamSubMenu.CONTROLLER_PORTS,
             selectedPortForAssignment = null,
+            statusNotice = "Assigned Port $port to ${participant.username}",
+        )
+    }
+
+    private fun performUnassignPort(holder: StreamRoomParticipant, port: Int) {
+        val current = uiState.value as? UiState.Active ?: return
+        streamWebView?.evaluateJavascript(buildUnassignPortJs(holder, port), null)
+        uiState.value = current.copy(
+            subMenu = StreamSubMenu.CONTROLLER_PORTS,
+            selectedPortForAssignment = null,
+            statusNotice = "Unassigned Port $port from ${holder.username}",
+        )
+    }
+
+    private fun performAssignHostLocalPorts(host: StreamRoomParticipant) {
+        val current = uiState.value as? UiState.Active ?: return
+        val localCount = connectedRealGamepads().size.coerceIn(1, 4)
+        val (missing, script) = buildAssignHostLocalPortsJs(host, localCount)
+        if (script.isNotEmpty()) {
+            streamWebView?.evaluateJavascript(script, null)
+        }
+        val notice = if (missing.isEmpty()) {
+            "Ports 1–$localCount already assigned to ${host.username}"
+        } else {
+            "Assigned Ports 1–$localCount to ${host.username}"
+        }
+        uiState.value = current.copy(
+            connectedLocalGamepadCount = localCount,
             statusNotice = notice,
         )
     }
@@ -1424,7 +1357,9 @@ private fun StreamingRoot(
     onToggleOverlay: (Boolean) -> Unit,
     onOpenSubMenu: (StreamingActivity.StreamSubMenu) -> Unit,
     onOpenAssignPort: (Int) -> Unit,
-    onAssignPort: (publicId: String, username: String, port: Int?) -> Unit,
+    onAssignPort: (participant: StreamRoomParticipant, port: Int) -> Unit,
+    onUnassignPort: (holder: StreamRoomParticipant, port: Int) -> Unit,
+    onAssignHostLocalPorts: (host: StreamRoomParticipant) -> Unit,
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
     onToggleRumble: () -> Unit,
@@ -1611,6 +1546,8 @@ private fun StreamingRoot(
                         onOpenSubMenu = onOpenSubMenu,
                         onOpenAssignPort = onOpenAssignPort,
                         onAssignPort = onAssignPort,
+                        onUnassignPort = onUnassignPort,
+                        onAssignHostLocalPorts = onAssignHostLocalPorts,
                         onSelectBitrate = onSelectBitrate,
                         onSelectResolution = onSelectResolution,
                         onToggleRumble = onToggleRumble,
@@ -1645,7 +1582,9 @@ private fun StreamPauseMenuOverlay(
     onResume: () -> Unit,
     onOpenSubMenu: (StreamingActivity.StreamSubMenu) -> Unit,
     onOpenAssignPort: (Int) -> Unit,
-    onAssignPort: (publicId: String, username: String, port: Int?) -> Unit,
+    onAssignPort: (participant: StreamRoomParticipant, port: Int) -> Unit,
+    onUnassignPort: (holder: StreamRoomParticipant, port: Int) -> Unit,
+    onAssignHostLocalPorts: (host: StreamRoomParticipant) -> Unit,
     onSelectBitrate: (Int?) -> Unit,
     onSelectResolution: (StreamResolutionOption) -> Unit,
     onToggleRumble: () -> Unit,
@@ -1763,7 +1702,7 @@ private fun StreamPauseMenuOverlay(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 if (!isJoiner && (multiplayer || state.roomParticipants.size > 1)) {
-                    val waitingCount = state.roomParticipants.count { it.slot == null }
+                    val waitingCount = state.roomParticipants.count { it.isWaiting }
                     val portsLabel = when {
                         waitingCount > 0 -> "Controller Ports ($waitingCount waiting)"
                         state.roomParticipants.isNotEmpty() -> "Controller Ports (${state.roomParticipants.size} online)"
@@ -1889,8 +1828,10 @@ private fun StreamPauseMenuOverlay(
             StreamingActivity.StreamSubMenu.CONTROLLER_PORTS -> {
                 StreamControllerPortsOverlay(
                     participants = state.roomParticipants,
+                    connectedLocalGamepadCount = state.connectedLocalGamepadCount,
                     statusNotice = state.statusNotice,
                     onSelectPort = onOpenAssignPort,
+                    onAssignHostLocalPorts = onAssignHostLocalPorts,
                     onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
                 )
             }
@@ -1901,10 +1842,10 @@ private fun StreamPauseMenuOverlay(
                         port = port,
                         participants = state.roomParticipants,
                         onAssign = { participant ->
-                            onAssignPort(participant.publicId, participant.username, port)
+                            onAssignPort(participant, port)
                         },
                         onUnassign = { holder ->
-                            onAssignPort(holder.publicId, holder.username, null)
+                            onUnassignPort(holder, port)
                         },
                         onBack = { onOpenSubMenu(StreamingActivity.StreamSubMenu.CONTROLLER_PORTS) },
                     )
@@ -1982,13 +1923,16 @@ private fun StreamPauseMenuOverlay(
 @Composable
 private fun StreamControllerPortsOverlay(
     participants: List<StreamRoomParticipant>,
+    connectedLocalGamepadCount: Int,
     statusNotice: String?,
     onSelectPort: (Int) -> Unit,
+    onAssignHostLocalPorts: (StreamRoomParticipant) -> Unit,
     onBack: () -> Unit,
 ) {
     val firstPortFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstPortFocus.requestFocus() } }
-    val waitingPlayers = remember(participants) { participants.filter { it.slot == null } }
+    val waitingPlayers = remember(participants) { participants.filter { it.isWaiting } }
+    val hostParticipant = remember(participants) { participants.firstOrNull { it.isHost } }
 
     Box(
         modifier = Modifier
@@ -2035,7 +1979,7 @@ private fun StreamControllerPortsOverlay(
             Spacer(modifier = Modifier.height(16.dp))
 
             (1..4).forEach { port ->
-                val holder = participants.firstOrNull { it.slot == port }
+                val holder = findPortHolder(participants, port)
                 val label = if (holder != null) {
                     val hostTag = if (holder.isHost) " (Host)" else ""
                     "Port $port: ${holder.username}$hostTag"
@@ -2053,6 +1997,24 @@ private fun StreamControllerPortsOverlay(
                     TvOutlinedButton(onClick = { onSelectPort(port) }, modifier = modifier) {
                         Text(label)
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (hostParticipant != null && connectedLocalGamepadCount >= 2) {
+                val targetCount = connectedLocalGamepadCount.coerceAtMost(4)
+                val allAssigned = (1..targetCount).all { hostParticipant.holdsPort(it) }
+                val shortcutLabel = if (allAssigned) {
+                    "✓ Ports 1–$targetCount Assigned to Host"
+                } else {
+                    "Assign Ports 1–$targetCount to Host ($targetCount controllers)"
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                TvOutlinedButton(
+                    onClick = { onAssignHostLocalPorts(hostParticipant) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(shortcutLabel)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -2075,7 +2037,7 @@ private fun StreamAssignPortOverlay(
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
-    val currentHolder = remember(participants, port) { participants.firstOrNull { it.slot == port } }
+    val currentHolder = remember(participants, port) { findPortHolder(participants, port) }
 
     Box(
         modifier = Modifier
@@ -2110,10 +2072,10 @@ private fun StreamAssignPortOverlay(
             Spacer(modifier = Modifier.height(16.dp))
 
             participants.forEachIndexed { idx, participant ->
-                val isCurrent = participant.slot == port
+                val isCurrent = participant.holdsPort(port)
                 val hostTag = if (participant.isHost) " (Host)" else ""
-                val otherSlotTag = if (!isCurrent && participant.slot != null) " • Port ${participant.slot}" else ""
-                val label = "${participant.username}$hostTag$otherSlotTag" + if (isCurrent) "  ✓" else ""
+                val slotTag = formatParticipantSlotBadge(participant.slots, port)
+                val label = "${participant.username}$hostTag$slotTag" + if (isCurrent) "  ✓" else ""
                 val modifier = Modifier
                     .fillMaxWidth()
                     .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier)
