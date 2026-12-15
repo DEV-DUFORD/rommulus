@@ -1,48 +1,121 @@
-# RomMulus — RomM Client for Android & Linux / Steam Deck
+<p align="center">
+  <img src="docs/images/hero-banner.webp" alt="RomMulus — Your RomM Library, Playable Anywhere" width="100%" />
+</p>
 
-RomMulus is an open-source companion app for [RomM](https://github.com/rommapp/romm), a
-self-hosted game library and ROM manager. It browses your RomM library, plays supported systems
-locally on-device through vendored libretro emulator cores, and streams games directly from
-RomM 5.1+ / 5.4+ remote containers (single-player and live multiplayer).
+<h1 align="center">RomMulus</h1>
+
+<p align="center">
+  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on Android TV, phones, tablets, Linux, and Steam Deck.</strong>
+</p>
+
+<p align="center">
+  <a href="https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus">
+    <img src="https://img.shields.io/badge/Google_Play-RomMulus-414141?style=flat-square&logo=google-play&logoColor=white" alt="Get it on Google Play" />
+  </a>
+  <a href="https://github.com/DEV-DUFORD/rommulus/releases">
+    <img src="https://img.shields.io/github/v/release/DEV-DUFORD/rommulus?style=flat-square&color=4FA3B0&label=Release" alt="Latest GitHub Release" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/DEV-DUFORD/rommulus?style=flat-square&color=2E6F7A" alt="GPL-3.0 License" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#supported-systems">Supported Systems</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#building">Building</a> ·
+  <a href="#security">Security</a>
+</p>
+
+---
+
+**RomMulus** is an open-source companion app for [RomM](https://github.com/rommapp/romm), the
+self-hosted game library and ROM manager. Browse your library by platform or collection, watch
+gameplay video previews, play classic retro consoles and handhelds **natively on-device** through
+vendored libretro cores, or **stream modern consoles** (PS2, GameCube, Wii, Dreamcast, PSP, and
+more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Multiplayer**.
 
 > [!NOTE]
-> RomMulus supports ARM-based Android TV devices, Android phones/foldables (`armeabi-v7a` and
-> `arm64-v8a`), and x86_64 Linux desktop / Steam Deck (Desktop Mode and Steam Game Mode via a
+> RomMulus supports ARM-based Android TV devices, Android phones/tablets/foldables (`armeabi-v7a`
+> and `arm64-v8a`), and x86_64 Linux desktop / Steam Deck (Desktop Mode and Steam Game Mode via a
 > self-contained AppImage). See [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md)
 > for Linux distribution and GPU notes.
 
-![RomMulus home screen](docs/images/home-page.png)
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/home-library.webp" alt="RomMulus Home Library" /><br />
+      <strong>Home Library</strong> — Continue Playing, Recently Added, and Live Multiplayer shelves
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/game-detail.webp" alt="Game Details with Play, Stream, Choose Save, and Video Preview" /><br />
+      <strong>Play or Stream</strong> — Native Play, remote Stream, Save picker, and Video Previews
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/platforms.webp" alt="Platforms Browser" /><br />
+      <strong>Platforms Browser</strong> — Browse every console and handheld in your RomM library
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/cloud-saves.webp" alt="Choose Stream State and Cloud Saves" /><br />
+      <strong>Cloud Save States &amp; Slots</strong> — Pick Latest Save, Start Fresh, or individual RomM 5.4+ saves &amp; states
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary>More screenshots — Full-art platform library grid</summary>
+  <p align="center">
+    <img src="docs/images/game-grid.webp" alt="Nintendo 64 Full-Art Game Grid" width="90%" />
+  </p>
+</details>
 
 ## Features
 
-- **Library browsing & previews**: Browse your RomM library by **Platforms**, **Collections**,
-  **Search**, and **Downloaded Games**, with cover art, platform icons, and full-screen **Gameplay
-  Video Previews** (YouTube and direct video) on Game Detail.
-- **Play natively on-device**: Download, extract (including `.7z` and disc archives), and play
-  supported systems locally via vendored libretro cores (see [Supported systems](#supported-systems))
-  with **BIOS management** for systems that require it (e.g. Sega CD, PlayStation, PlayStation 2).
+### Play Natively &amp; Stream Modern Consoles
+- **Native on-device emulation**: Download, extract (including `.7z` and multi-disc archives), and
+  play supported systems locally via vendored libretro cores (see
+  [Supported systems](#supported-systems)) with customizable on-screen touch controls on mobile,
+  physical gamepad support, and **BIOS management** for systems that require it (e.g. Sega CD,
+  PlayStation, PlayStation 2).
 - **Remote Container Streaming (RomM 5.1+ / 5.4+)**: Stream games directly from RomM containers on
-  Android TV, Android phones/foldables, Linux desktop, and Steam Deck Game Mode (`gamescope` with
-  Flatpak browser support). Includes a controller-driven in-stream **Pause Menu** (default
-  `L3 + R3`, or `F9` on desktop) with live **Video Bitrate**, `4:3` & `16:9` **Stream Resolution**
-  presets, **Live Save States**, an Android **Controller Rumble** toggle (with an Android 14
-  safeguard), **Save & Exit**, and **Exit Without Save State**, plus a **Show streamable games**
-  toggle in Settings.
+  Android TV, Android phones/tablets/foldables, Linux desktop, and Steam Deck Game Mode
+  (`gamescope` with Flatpak browser support). Includes a controller-driven in-stream **Pause Menu**
+  (customizable controller shortcut — default `L3 + R3`, compact mobile menu icon, or `F9` on
+  desktop) with live **Video Bitrate**, `4:3` &amp; `16:9` **Stream Resolution** presets, **Live
+  Save States**, an Android **Controller Rumble** toggle (with an Android 14 safeguard), **Save
+  &amp; Exit**, and **Exit Without Save State**, plus a **Show streamable games** toggle in
+  Settings.
 - **Live Multiplayer Streaming**: Automatically surfaces joinable multiplayer sessions hosted on
   your RomM server in a **Live Multiplayer** shelf on Home, with one-click / D-pad joining and host
-  **Controller Ports 1–4** assignment right from the in-stream Pause Menu.
-- **Save Slots, Stream States & Sync**: Durable, retryable save and autosave sync back to your RomM
-  server with RomM 5.4+ **Save Slots** (`All`, `autosave`, server slots, `slot-1`–`slot-3`), a
-  unified **Choose Save / Stream States** picker (**Latest Save**, **Start Fresh**, or individual
-  save files and states), MD5 deduplication, and backward-compatible sync for older RomM servers.
-- **Controllers & Multi-Player**: Per-console controller remapping with a D-pad-first capture flow,
-  persisted multi-controller port assignments across sessions, and Android TV remote protection so
-  remotes do not steal Controller 1.
+  **Controller Ports 1–4** assignment (including multi-slot controller ports on
+  `romm-broker >= 0.16`) right from the in-stream Pause Menu — no drag-and-drop required.
+
+### Cloud Saves, Controllers &amp; Library Browsing
+- **RomM 5.4+ Save Slots, Stream States &amp; Sync**: Durable, retryable save and autosave sync
+  back to your RomM server with RomM 5.4+ **Save Slots** (`All`, `autosave`, server slots,
+  `slot-1`–`slot-3`), a unified **Choose Save / Stream States** picker (**Latest Save**, **Start
+  Fresh**, or individual save files and states), MD5 deduplication, and backward-compatible sync
+  for older RomM servers.
+- **Controllers &amp; Local Multi-Player**: Per-console controller remapping with a D-pad-first
+  capture flow, persisted multi-controller port assignments across sessions, and Android TV remote
+  protection so remotes do not steal Controller 1.
+- **Rich library browsing &amp; previews**: Browse your RomM library by **Platforms**,
+  **Collections**, **Search**, and **Downloaded Games**, with cover art, platform icons, and
+  full-screen **Gameplay Video Previews** (YouTube and direct video) on Game Detail.
+- **Cache management**: View total cached ROM size and **Clear Cache** in **Downloaded Games**
+  while preserving all game saves and BIOS files.
+
+### Self-Hosted Auth &amp; Privacy
 - **Flexible Sign-In**: Phone-assisted QR / OIDC sign-in with device-bound tokens on RomM 5.1+
   (including **Open in Browser** / QR support for OIDC-only servers), username/password sign-in for
-  older servers, and user-installed HTTPS CA certificate support for self-hosted servers.
-- **Cache management**: View total cached ROM size and **Clear Cache** in **Downloaded Games** while
-  preserving all game saves and BIOS files.
+  older servers, user-installed HTTPS CA certificate trust for self-hosted servers, and explicit
+  in-app Log Out.
 - **Minimal Android permissions**: Only `INTERNET` and `ACCESS_NETWORK_STATE`.
 
 ## Supported systems
@@ -50,27 +123,44 @@ RomM 5.1+ / 5.4+ remote containers (single-player and live multiplayer).
 Local emulation is handled by the vendored cores under [`third_party/cores/`](third_party/cores),
 each with its own `VENDORING.md` and license record in
 [`CoreManifest.kt`](shared/domain/src/main/kotlin/com/romm/androidtv/emulation/model/CoreManifest.kt)
-(and Linux enablement details in [`docs/linux-support-manifest.md`](docs/linux-support-manifest.md)):
+(and Linux enablement details in
+[`docs/linux-support-manifest.md`](docs/linux-support-manifest.md)):
 
-- **Android (`armeabi-v7a`, `arm64-v8a`) & Linux x86_64 / Steam Deck**:
-  Game Boy / Game Boy Color (Gambatte) · Game Boy Advance (mGBA) · NES/Famicom (FCEUmm) · SNES
-  (Snes9x) · Master System / Game Gear / Mega Drive / Genesis / Sega CD (Genesis Plus GX) · Atari
-  2600 (Stella) · Atari 7800 (ProSystem) · Atari Lynx (Handy) · TurboGrafx-16/PC Engine (Beetle PCE
-  Fast) · Neo Geo Pocket·Color (Beetle NeoPop) · WonderSwan·Color (Beetle WonderSwan) · Nintendo 64
-  (Mupen64Plus-Next) · PlayStation (PCSX-ReARMed).
-- **Linux x86_64 / Steam Deck (additional hardware-accelerated cores)**:
-  GameCube (Dolphin) · PlayStation 2 (LRPS2 — requires user-supplied PS2 BIOS).
-- **Additional systems via Remote Container Streaming**:
-  Any system configured for container streaming on your RomM 5.1+ / 5.4+ server can be streamed
-  directly inside RomMulus (enable **Show streamable games** in Settings).
+| System | Vendored Core | Android (`armeabi-v7a`, `arm64-v8a`) | Linux x86_64 / Steam Deck |
+| :--- | :--- | :---: | :---: |
+| Atari 2600 | Stella | ✅ | ✅ |
+| Atari 7800 | ProSystem | ✅ | ✅ |
+| Atari Lynx | Handy | ✅ | ✅ |
+| Game Boy / Game Boy Color | Gambatte | ✅ | ✅ |
+| Game Boy Advance | mGBA | ✅ | ✅ |
+| NES / Famicom | FCEUmm | ✅ | ✅ |
+| Super Nintendo (SNES) | Snes9x | ✅ | ✅ |
+| Nintendo 64 | Mupen64Plus-Next | ✅ | ✅ |
+| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX | ✅ | ✅ |
+| PlayStation | PCSX-ReARMed | ✅ | ✅ |
+| TurboGrafx-16 / PC Engine | Beetle PCE Fast | ✅ | ✅ |
+| Neo Geo Pocket / Color | Beetle NeoPop | ✅ | ✅ |
+| WonderSwan / Color | Beetle WonderSwan | ✅ | ✅ |
+| GameCube | Dolphin | Stream | ✅ (Native + Stream) |
+| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | ✅ (Native + Stream) |
+| **Wii, Dreamcast, PSP, 3DS &amp; more** | **RomM Container Streaming** | **Stream** | **Stream** |
+
+> [!TIP]
+> Any system configured for remote container streaming on your RomM 5.1+ / 5.4+ server can be
+> streamed directly inside RomMulus — enable **Show streamable games** in Settings to browse and
+> launch streamable titles alongside your native library.
 
 ## Installation
 
-Pre-built binaries are published on [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases):
+Pre-built binaries are published on
+[Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) and
+[GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases):
 
-- **Android TV / Android**: Install `rommulus-X.Y.Z-arm.apk` directly (or install via Google Play).
-- **Linux x86_64**: Download `rommulus-X.Y.Z-linux-x86_64.AppImage`, make it executable (`chmod +x`),
-  and run it.
+- **Android TV, Phones &amp; Tablets**: Install from
+  [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
+  `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
+- **Linux x86_64**: Download `rommulus-X.Y.Z-linux-x86_64.AppImage`, make it executable
+  (`chmod +x`), and run it.
 - **Steam Deck**: Use the one-line installer below (recommended) or add the AppImage as a Non-Steam
   Game manually.
 
@@ -95,9 +185,9 @@ as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
 
 > [!NOTE]
 > **Remote Container Streaming on Linux / Steam Deck requires a Chromium-based browser** (such as
-> **Google Chrome**, Chromium, Brave, Microsoft Edge, or Vivaldi — native or Flatpak). On Steam
-> Deck, install **Google Chrome** from the **Discover** store in Desktop Mode (or run
-> `flatpak install flathub com.google.Chrome`). Without a Chromium-based browser installed,
+> **Google Chrome**, Chrome Dev, Chromium, Brave, Microsoft Edge / Edge Dev, or Vivaldi — native or
+> Flatpak). On Steam Deck, install **Google Chrome** from the **Discover** store in Desktop Mode
+> (or run `flatpak install flathub com.google.Chrome`). Without a Chromium-based browser installed,
 > RomMulus falls back to Firefox, which may get stuck on a **"Play Stream"** screen with audio
 > but no video.
 
@@ -172,15 +262,17 @@ Several vendored cores carry their own copyleft or non-commercial terms; see the
 
 ## Project structure
 
-- `app/` — Android application (Compose + Leanback), including Android remote streaming and native libretro host.
-- `desktop/` — Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming and Steam Deck support.
-- `shared/` — Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and Linux desktop.
-- `native/` — Shared native CMake configuration and Linux SDL3 player (`native/player/`).
-- `packaging/` — Linux tarball/AppImage packaging scripts, Steam Deck installer (`install-steamdeck.sh`), and Linux support docs.
-- `third_party/cores/` — Vendored libretro emulator cores (each with `VENDORING.md`).
-- `third_party/libretro/` — Canonical `libretro.h` API header.
-- `third_party/oboe/` — Oboe C++ audio backend for low-latency Android emulator audio.
-- `artwork/` & `tools/` — Android TV banner, Steam Game Mode grid/hero/logo artwork, and artwork generation scripts.
+| Path | Description |
+| :--- | :--- |
+| [`app/`](app) | Android application (Compose + Leanback), including Android remote streaming and native libretro host |
+| [`desktop/`](desktop) | Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming and Steam Deck support |
+| [`shared/`](shared) | Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and Linux desktop |
+| [`native/`](native) | Shared native CMake configuration and Linux SDL3 player (`native/player/`) |
+| [`packaging/`](packaging) | Linux tarball/AppImage packaging scripts, Steam Deck installer (`install-steamdeck.sh`), and Linux support docs |
+| [`third_party/cores/`](third_party/cores) | Vendored libretro emulator cores (each with `VENDORING.md`) |
+| [`third_party/libretro/`](third_party/libretro) | Canonical `libretro.h` API header |
+| [`third_party/oboe/`](third_party/oboe) | Oboe C++ audio backend for low-latency Android emulator audio |
+| [`artwork/`](artwork) &amp; [`tools/`](tools) | Android TV banner, Steam Game Mode grid/hero/logo artwork, and artwork generation scripts |
 
 ## Disclaimer
 
