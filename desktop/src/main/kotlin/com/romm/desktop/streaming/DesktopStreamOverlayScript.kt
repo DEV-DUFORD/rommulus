@@ -333,6 +333,7 @@ internal object DesktopStreamOverlayScript {
 
   var RESOLUTION_OPTIONS = [
     { label: '1280 × 720 (16:9 — Default)', shortLabel: '1280×720', width: 1280, height: 720 },
+    { label: '1280 × 800 (16:10)', shortLabel: '1280×800', width: 1280, height: 800 },
     { label: '1920 × 1080 (16:9)', shortLabel: '1920×1080', width: 1920, height: 1080 },
     { label: '1440 × 1080 (4:3)', shortLabel: '1440×1080 (4:3)', width: 1440, height: 1080 },
     { label: '1280 × 960 (4:3)', shortLabel: '1280×960 (4:3)', width: 1280, height: 960 },

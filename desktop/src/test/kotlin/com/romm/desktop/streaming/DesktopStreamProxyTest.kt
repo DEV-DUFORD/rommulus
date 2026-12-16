@@ -187,6 +187,8 @@ class DesktopStreamProxyTest {
                 assertThat(js).contains(""""index":9,"label":"Start"""")
                 assertThat(js).contains("Display Mode:")
                 assertThat(js).contains("/__rommulus/api/display-mode")
+                assertThat(js).contains("1280 × 800 (16:10)")
+                assertThat(js).contains("width: 1280, height: 800")
             }
 
             // Display mode API enforces token, queries live state, and toggles fullscreen <-> windowed.

@@ -44,16 +44,19 @@ public:
     // to a texture and composites them over the retained game framebuffer.
     // `pitch` is the staged buffer's row stride in bytes, which may exceed
     // width * 4 (e.g. an SDL_Surface's row alignment). Thread-safe: guarded
-    // by mutex_ against a concurrent swapBuffers() call.
+    // by overlayMutex_ (never held across SDL_GL_SwapWindow) so main-thread
+    // menu repaints cannot starve behind vsync.
     void setOverlayFrame(const void* rgba, unsigned width, unsigned height, size_t pitch);
 
     // Disables overlay compositing so the next swapBuffers() presents the
     // retained game framebuffer alone (called on resume, before gameplay
-    // presentation resumes). Safe to call from any thread.
+    // presentation resumes). Safe to call from any thread without waiting on
+    // swapBuffers() / vsync.
     void clearOverlay();
 
 private:
     mutable std::mutex mutex_;
+    mutable std::mutex overlayMutex_;
     SDL_Window* window_ = nullptr;
     SDL_Window* pendingWindow_ = nullptr;
     SDL_GLContext context_ = nullptr;
@@ -74,13 +77,16 @@ private:
     std::atomic<bool> sharpFilterEnabled_{false};
 
     // Overlay compositing state (see setOverlayFrame()/clearOverlay()).
-    // overlayStaging_/overlayWidth_/overlayHeight_ are written by the main
-    // thread and consumed (uploaded to overlayTexture_) by the emulation
-    // thread in swapBuffers(), both under mutex_.
+    // overlayTexture_/overlayFramebuffer_/overlayUploadBuffer_ are owned by
+    // the emulation thread under mutex_. The CPU staging fields below are
+    // guarded by overlayMutex_ so setOverlayFrame()/clearOverlay() never
+    // block behind SDL_GL_SwapWindow(). Lock order when both are taken:
+    // mutex_ -> overlayMutex_.
     unsigned overlayTexture_ = 0;
     unsigned overlayFramebuffer_ = 0;
     unsigned overlayTextureWidth_ = 0;
     unsigned overlayTextureHeight_ = 0;
+    std::vector<uint8_t> overlayUploadBuffer_;
     unsigned overlayWidth_ = 0;
     unsigned overlayHeight_ = 0;
     bool overlayEnabled_ = false;
@@ -91,9 +97,9 @@ private:
     void destroyFramebufferLocked();
     bool createScanlineProgramLocked();
     void drawScanlinesLocked(int outputWidth, int outputHeight);
-    bool createOverlayResourcesLocked();
+    bool createOverlayResourcesLocked(unsigned width, unsigned height);
     void destroyOverlayResourcesLocked();
-    void uploadOverlayTextureLocked();
+    void uploadOverlayTextureLocked(unsigned width, unsigned height);
 };
 
 }  // namespace romm::player

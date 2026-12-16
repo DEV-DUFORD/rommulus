@@ -373,22 +373,38 @@ bool SdlHardwareContext::swapBuffers() {
             g_diagLastLogFrame = g_diagFrameCount;
         }
     }
-    if (overlayEnabled_) {
+    bool showOverlay = false;
+    bool overlayNeedsUpload = false;
+    unsigned stagedOverlayWidth = 0;
+    unsigned stagedOverlayHeight = 0;
+    {
+        std::lock_guard<std::mutex> overlayLock(overlayMutex_);
+        showOverlay = overlayEnabled_;
+        if (showOverlay && overlayDirty_) {
+            overlayUploadBuffer_.swap(overlayStaging_);
+            stagedOverlayWidth = overlayWidth_;
+            stagedOverlayHeight = overlayHeight_;
+            overlayDirty_ = false;
+            overlayNeedsUpload = true;
+        }
+    }
+    if (showOverlay) {
         // Pause-menu overlay: opaque and sized to the window's output
         // pixels, so it is composited alone (no need to also blit the game
-        // FBO underneath). uploadOverlayTextureLocked() is a no-op unless
-        // the main thread staged a new frame via setOverlayFrame().
-        uploadOverlayTextureLocked();
-        if (overlayFramebuffer_ != 0 && overlayWidth_ > 0 && overlayHeight_ > 0 &&
-            outputWidth > 0 && outputHeight > 0) {
+        // FBO underneath). Only upload when the main thread staged a new frame.
+        if (overlayNeedsUpload) {
+            uploadOverlayTextureLocked(stagedOverlayWidth, stagedOverlayHeight);
+        }
+        if (overlayFramebuffer_ != 0 && overlayTextureWidth_ > 0 &&
+            overlayTextureHeight_ > 0 && outputWidth > 0 && outputHeight > 0) {
             glDisable(GL_SCISSOR_TEST);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glViewport(0, 0, outputWidth, outputHeight);
             glBindFramebuffer(GL_READ_FRAMEBUFFER, overlayFramebuffer_);
             glBlitFramebuffer(
-                0, static_cast<GLint>(overlayHeight_),
-                static_cast<GLint>(overlayWidth_), 0,
+                0, static_cast<GLint>(overlayTextureHeight_),
+                static_cast<GLint>(overlayTextureWidth_), 0,
                 0, 0, outputWidth, outputHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         }
     } else if (framebuffer_ != 0 && bufferWidth_ > 0 && bufferHeight_ > 0 &&
@@ -476,7 +492,7 @@ bool SdlHardwareContext::swapBuffers() {
                 kPresentDiagTag, nonBlack, srcW, srcH);
         }
     }
-    if (!overlayEnabled_ && scanlinesEnabled_.load() && outputWidth > 0 && outputHeight > 0) {
+    if (!showOverlay && scanlinesEnabled_.load() && outputWidth > 0 && outputHeight > 0) {
         drawScanlinesLocked(outputWidth, outputHeight);
     }
     if (!SDL_GL_SwapWindow(window_)) {
@@ -511,10 +527,17 @@ void SdlHardwareContext::destroyContext() {
     pendingWindow_ = nullptr;
     windowUpdatePending_ = false;
     surfaceAttached_ = false;
-    overlayEnabled_ = false;
-    overlayDirty_ = false;
-    overlayStaging_.clear();
-    overlayStaging_.shrink_to_fit();
+    overlayUploadBuffer_.clear();
+    overlayUploadBuffer_.shrink_to_fit();
+    {
+        std::lock_guard<std::mutex> overlayLock(overlayMutex_);
+        overlayWidth_ = 0;
+        overlayHeight_ = 0;
+        overlayEnabled_ = false;
+        overlayDirty_ = false;
+        overlayStaging_.clear();
+        overlayStaging_.shrink_to_fit();
+    }
 }
 
 void* SdlHardwareContext::currentContext() const {
@@ -586,12 +609,12 @@ void SdlHardwareContext::destroyFramebufferLocked() {
 void SdlHardwareContext::setOverlayFrame(
     const void* rgba, unsigned width, unsigned height, size_t pitch) {
     if (rgba == nullptr || width == 0 || height == 0) return;
-    std::lock_guard<std::mutex> lock(mutex_);
-    overlayStaging_.resize(static_cast<size_t>(width) * 4 * height);
-    // Row-by-row copy: `pitch` is the source buffer's stride (e.g. an
-    // SDL_Surface's row alignment) and may exceed width * 4, while
-    // overlayStaging_ is always tightly packed for glTexSubImage2D.
-    copyPackedRgbaRows(overlayStaging_.data(), rgba, width, height, pitch);
+    // Pack rows before taking overlayMutex_ so the lock is held only for an
+    // O(1) vector swap.
+    std::vector<uint8_t> staged(static_cast<size_t>(width) * 4 * height);
+    copyPackedRgbaRows(staged.data(), rgba, width, height, pitch);
+    std::lock_guard<std::mutex> overlayLock(overlayMutex_);
+    overlayStaging_.swap(staged);
     overlayWidth_ = width;
     overlayHeight_ = height;
     overlayEnabled_ = true;
@@ -599,13 +622,13 @@ void SdlHardwareContext::setOverlayFrame(
 }
 
 void SdlHardwareContext::clearOverlay() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> overlayLock(overlayMutex_);
     overlayEnabled_ = false;
 }
 
-bool SdlHardwareContext::createOverlayResourcesLocked() {
+bool SdlHardwareContext::createOverlayResourcesLocked(unsigned width, unsigned height) {
     destroyOverlayResourcesLocked();
-    if (overlayWidth_ == 0 || overlayHeight_ == 0) return false;
+    if (width == 0 || height == 0) return false;
 
     glGenTextures(1, &overlayTexture_);
     glBindTexture(GL_TEXTURE_2D, overlayTexture_);
@@ -614,8 +637,8 @@ bool SdlHardwareContext::createOverlayResourcesLocked() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(
-        GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(overlayWidth_),
-        static_cast<GLsizei>(overlayHeight_), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(width),
+        static_cast<GLsizei>(height), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
     glGenFramebuffers(1, &overlayFramebuffer_);
     glBindFramebuffer(GL_FRAMEBUFFER, overlayFramebuffer_);
@@ -627,8 +650,8 @@ bool SdlHardwareContext::createOverlayResourcesLocked() {
         destroyOverlayResourcesLocked();
         return false;
     }
-    overlayTextureWidth_ = overlayWidth_;
-    overlayTextureHeight_ = overlayHeight_;
+    overlayTextureWidth_ = width;
+    overlayTextureHeight_ = height;
     return true;
 }
 
@@ -641,12 +664,14 @@ void SdlHardwareContext::destroyOverlayResourcesLocked() {
     overlayTextureHeight_ = 0;
 }
 
-void SdlHardwareContext::uploadOverlayTextureLocked() {
-    if (!overlayDirty_) return;
-    if (overlayTexture_ == 0 || overlayTextureWidth_ != overlayWidth_ ||
-        overlayTextureHeight_ != overlayHeight_) {
-        if (!createOverlayResourcesLocked()) {
-            overlayDirty_ = false;
+void SdlHardwareContext::uploadOverlayTextureLocked(unsigned width, unsigned height) {
+    if (width == 0 || height == 0 ||
+        overlayUploadBuffer_.size() < static_cast<size_t>(width) * 4 * height) {
+        return;
+    }
+    if (overlayTexture_ == 0 || overlayTextureWidth_ != width ||
+        overlayTextureHeight_ != height) {
+        if (!createOverlayResourcesLocked(width, height)) {
             return;
         }
     }
@@ -656,11 +681,10 @@ void SdlHardwareContext::uploadOverlayTextureLocked() {
     // correct and required for arbitrary widths.
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexSubImage2D(
-        GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(overlayWidth_),
-        static_cast<GLsizei>(overlayHeight_), GL_RGBA, GL_UNSIGNED_BYTE,
-        overlayStaging_.data());
+        GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width),
+        static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE,
+        overlayUploadBuffer_.data());
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    overlayDirty_ = false;
 }
 
 bool SdlHardwareContext::createScanlineProgramLocked() {
