@@ -7,13 +7,17 @@
 
 #include "romm_test.h"
 
+#ifndef _WIN32
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#endif
 
+#include <chrono>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -28,25 +32,21 @@ using romm::player::validateRequestFile;
 namespace {
 
 std::string makeTempDir() {
-    char templatePath[] = "/tmp/romm_player_test_XXXXXX";
-    if (mkdtemp(templatePath) == nullptr) {
-        std::fprintf(stderr, "fatal: mkdtemp failed\n");
+    const auto base = std::filesystem::temp_directory_path();
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir = base / ("romm_player_test_" + std::to_string(stamp));
+    std::error_code ec;
+    if (!std::filesystem::create_directories(dir, ec) || ec) {
+        std::fprintf(stderr, "fatal: failed to create temp dir\n");
         std::exit(2);
     }
-    return templatePath;
+    return dir.generic_string();
 }
 
 bool makeDirs(const std::string& path) {
-    if (path.empty() || path == "/") return true;
-    std::string parent;
-    auto slash = path.find_last_of('/');
-    parent = (slash == std::string::npos) ? "" : path.substr(0, slash);
-    if (!parent.empty() && parent != "/" && !makeDirs(parent)) return false;
-    if (mkdir(path.c_str(), 0755) != 0) {
-        struct stat st {};
-        if (stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
-    }
-    return true;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path), ec);
+    return !ec;
 }
 
 bool writeFile(const std::string& path, const std::string& contents) {
@@ -57,8 +57,16 @@ bool writeFile(const std::string& path, const std::string& contents) {
 }
 
 bool makeSymlink(const std::string& target, const std::string& link) {
-    ::unlink(link.c_str());
-    return symlink(target.c_str(), link.c_str()) == 0;
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(link), ec);
+    ec.clear();
+    if (std::filesystem::is_directory(std::filesystem::path(link).parent_path() / target, ec) && !ec) {
+        std::filesystem::create_directory_symlink(target, link, ec);
+    } else {
+        ec.clear();
+        std::filesystem::create_symlink(target, link, ec);
+    }
+    return !ec;
 }
 
 struct Fixture {
@@ -69,6 +77,7 @@ struct Fixture {
     std::string state;
     std::string outside;
     std::string requestFile;
+    bool symlinksSupported = false;
     PlayerConfig config;
     PlayerRequest request;
 };
@@ -95,10 +104,15 @@ Fixture makeFixture() {
     writeFile(f.outside + "/evil.rom", "evil bytes");
 
     // Escape vectors: symlinked file, symlinked directory, absolute
-    // symlink.
-    makeSymlink("../outside/evil.rom", f.cache + "/link_outside");
-    makeSymlink("../outside", f.cache + "/linkdir");
-    makeSymlink("/etc/hosts", f.cores + "/link_etc");
+    // symlink (requires SeCreateSymbolicLinkPrivilege on Windows).
+    const bool s1 = makeSymlink("../outside/evil.rom", f.cache + "/link_outside");
+    const bool s2 = makeSymlink("../outside", f.cache + "/linkdir");
+#ifdef _WIN32
+    const bool s3 = makeSymlink("C:/Windows/System32/drivers/etc/hosts", f.cores + "/link_etc");
+#else
+    const bool s3 = makeSymlink("/etc/hosts", f.cores + "/link_etc");
+#endif
+    f.symlinksSupported = s1 && s2 && s3;
 
     f.request.sessionId = "11111111-2222-3333-4444-555555555555";
     f.request.coreId = "testcore";
@@ -128,7 +142,9 @@ Fixture makeFixture() {
 ValidationOutcome writeAndValidate(const Fixture& f,
                                    const PlayerRequest& request) {
     writeFile(f.requestFile, romm::player::serializeRequest(request));
+#ifndef _WIN32
     chmod(f.requestFile.c_str(), 0644);
+#endif
     return validateRequestFile(f.requestFile, f.config);
 }
 
@@ -209,13 +225,15 @@ int main() {
 
     // Relative paths resolve against the working directory.
     {
-        char cwd[PATH_MAX];
-        if (getcwd(cwd, sizeof(cwd)) == nullptr) {
-            std::fprintf(stderr, "fatal: getcwd\n");
+        std::error_code ec;
+        const auto savedCwd = std::filesystem::current_path(ec);
+        if (ec) {
+            std::fprintf(stderr, "fatal: current_path\n");
             return 2;
         }
-        if (chdir(f.root.c_str()) != 0) {
-            std::fprintf(stderr, "fatal: chdir\n");
+        std::filesystem::current_path(std::filesystem::path(f.root), ec);
+        if (ec) {
+            std::fprintf(stderr, "fatal: current_path(root)\n");
             return 2;
         }
         PlayerRequest r = f.request;
@@ -223,7 +241,7 @@ int main() {
         expectOk(validateRequest(r, f.config), "relative path in root");
         r.contentPath = "outside/evil.rom";
         expectRejected(validateRequest(r, f.config), "relative path escape");
-        chdir(cwd);
+        std::filesystem::current_path(savedCwd, ec);
     }
 
     // --- Path escapes --------------------------------------------------
@@ -234,7 +252,11 @@ int main() {
     }
     {
         PlayerRequest r = f.request;
+#ifdef _WIN32
+        r.contentPath = "C:/Windows/System32/drivers/etc/hosts";
+#else
         r.contentPath = "/etc/hosts";
+#endif
         expectRejected(writeAndValidate(f, r), "absolute path escape");
     }
     {
@@ -259,23 +281,26 @@ int main() {
     }
 
     // --- Symlink rejection ---------------------------------------------
-    {
-        PlayerRequest r = f.request;
-        r.contentPath = f.cache + "/link_outside";
-        expectRejected(writeAndValidate(f, r), "symlinked file escape");
-    }
-    {
-        PlayerRequest r = f.request;
-        r.contentPath = f.cache + "/linkdir/evil.rom";
-        expectRejected(writeAndValidate(f, r), "symlinked dir escape");
-    }
-    {
-        PlayerRequest r = f.request;
-        r.corePath = f.cores + "/link_etc";
-        expectRejected(writeAndValidate(f, r), "absolute symlink core");
+    if (f.symlinksSupported) {
+        {
+            PlayerRequest r = f.request;
+            r.contentPath = f.cache + "/link_outside";
+            expectRejected(writeAndValidate(f, r), "symlinked file escape");
+        }
+        {
+            PlayerRequest r = f.request;
+            r.contentPath = f.cache + "/linkdir/evil.rom";
+            expectRejected(writeAndValidate(f, r), "symlinked dir escape");
+        }
+        {
+            PlayerRequest r = f.request;
+            r.corePath = f.cores + "/link_etc";
+            expectRejected(writeAndValidate(f, r), "absolute symlink core");
+        }
     }
 
     // --- Request file checks -------------------------------------------
+#ifndef _WIN32
     {
         writeFile(f.requestFile, romm::player::serializeRequest(f.request));
         chmod(f.requestFile.c_str(), 0666);  // world-writable
@@ -283,14 +308,19 @@ int main() {
                        "world-writable request file");
         chmod(f.requestFile.c_str(), 0644);
     }
-    {
+#endif
+    if (f.symlinksSupported) {
         writeFile(f.requestFile, romm::player::serializeRequest(f.request));
+#ifndef _WIN32
         chmod(f.requestFile.c_str(), 0644);
+#endif
         std::string link = f.state + "/journals/request_link.json";
-        makeSymlink(f.requestFile, link);
-        expectRejected(validateRequestFile(link, f.config),
-                       "symlinked request file");
-        ::unlink(link.c_str());
+        if (makeSymlink(f.requestFile, link)) {
+            expectRejected(validateRequestFile(link, f.config),
+                           "symlinked request file");
+            std::error_code ec;
+            std::filesystem::remove(link, ec);
+        }
     }
     {
         PlayerRequest r = f.request;
@@ -344,16 +374,27 @@ int main() {
         if (canon && rootCanon)
             CHECK_EQ(*canon, *rootCanon + "/cache/roms/test.rom");
 
-        // A symlink canonicalizes to its target.
-        auto linkCanon = canonicalPath(f.cache + "/link_outside", &err);
-        CHECK(linkCanon.has_value());
-        auto outsideCanon = canonicalPath(f.outside + "/evil.rom", &err);
-        CHECK(outsideCanon.has_value());
-        if (linkCanon && outsideCanon) CHECK_EQ(*linkCanon, *outsideCanon);
+        if (f.symlinksSupported) {
+            // A symlink canonicalizes to its target.
+            auto linkCanon = canonicalPath(f.cache + "/link_outside", &err);
+            CHECK(linkCanon.has_value());
+            auto outsideCanon = canonicalPath(f.outside + "/evil.rom", &err);
+            CHECK(outsideCanon.has_value());
+            if (linkCanon && outsideCanon) CHECK_EQ(*linkCanon, *outsideCanon);
+        }
 
-        // Leading ".." cannot escape the root: /../etc/hosts must
-        // canonicalize exactly like /etc/hosts (which itself may be a
-        // symlink, e.g. to /private/etc/hosts on macOS).
+        // Leading ".." cannot escape the root.
+#ifdef _WIN32
+        auto above = canonicalPath("C:/../Windows/System32/drivers/etc/hosts", &err);
+        auto etcCanon = canonicalPath("C:/Windows/System32/drivers/etc/hosts", &err);
+        CHECK(above.has_value());
+        CHECK(etcCanon.has_value());
+        if (above && etcCanon) CHECK_EQ(*above, *etcCanon);
+
+        auto missing = canonicalPath("C:/definitely/not/here/x/y", &err);
+        CHECK(missing.has_value());
+        if (missing) CHECK_EQ(*missing, "C:/definitely/not/here/x/y");
+#else
         auto above = canonicalPath("/../etc/hosts", &err);
         auto etcCanon = canonicalPath("/etc/hosts", &err);
         CHECK(above.has_value());
@@ -363,6 +404,7 @@ int main() {
         auto missing = canonicalPath("/definitely/not/here/x/y", &err);
         CHECK(missing.has_value());
         if (missing) CHECK_EQ(*missing, "/definitely/not/here/x/y");
+#endif
     }
 
     // --- SessionId validation -----------------------------------------------

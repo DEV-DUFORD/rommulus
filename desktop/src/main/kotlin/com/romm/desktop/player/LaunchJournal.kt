@@ -46,11 +46,35 @@ internal object AtomicFileIo {
                 channel.force(true) // fsync BEFORE the rename so the content is durable
             }
             if (permissions != null) setPosixPermissionsQuietly(temp, permissions)
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            moveWithWindowsRetry(temp, target)
         } catch (e: Exception) {
             runCatching { Files.deleteIfExists(temp) }
             throw e
         }
+    }
+
+    private fun moveWithWindowsRetry(temp: Path, target: Path) {
+        var lastError: IOException? = null
+        for (attempt in 0 until 6) {
+            try {
+                try {
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+                }
+                return
+            } catch (e: java.nio.file.AccessDeniedException) {
+                lastError = e
+                if (attempt == 5) break
+                try {
+                    Thread.sleep(15L * (attempt + 1))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+        throw lastError ?: IOException("Failed to move $temp to $target")
     }
 
     fun setPosixPermissionsQuietly(path: Path, permissions: Set<PosixFilePermission>) {

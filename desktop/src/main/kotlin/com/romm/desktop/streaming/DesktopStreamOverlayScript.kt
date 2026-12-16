@@ -38,6 +38,8 @@ internal object DesktopStreamOverlayScript {
         val maxSlots: Int,
         val initialBitrateKbps: Int?,
         val initialPauseShortcut: StreamPauseShortcut = StreamPauseShortcut.DEFAULT,
+        val initialFullscreen: Boolean = true,
+        val allowDisplayModeToggle: Boolean = true,
     )
 
     private fun jsString(value: String): String = buildString(value.length + 2) {
@@ -83,7 +85,9 @@ internal object DesktopStreamOverlayScript {
     hostUsername: ${config.hostUsername?.let(::jsString) ?: "null"},
     slotCount: $slotCount,
     initialBitrateKbps: $bitrateVal,
-    initialPauseShortcut: { primary: $primaryJs, secondary: $secondaryJs }
+    initialPauseShortcut: { primary: $primaryJs, secondary: $secondaryJs },
+    initialFullscreen: ${config.initialFullscreen},
+    allowDisplayModeToggle: ${config.allowDisplayModeToggle}
   };
 
   // ── 1. Hide Webstation / Selkies chrome & remote cursor (Android v0.4.0 parity) ──
@@ -329,6 +333,7 @@ internal object DesktopStreamOverlayScript {
 
   var RESOLUTION_OPTIONS = [
     { label: '1280 × 720 (16:9 — Default)', shortLabel: '1280×720', width: 1280, height: 720 },
+    { label: '1280 × 800 (16:10)', shortLabel: '1280×800', width: 1280, height: 800 },
     { label: '1920 × 1080 (16:9)', shortLabel: '1920×1080', width: 1920, height: 1080 },
     { label: '1440 × 1080 (4:3)', shortLabel: '1440×1080 (4:3)', width: 1440, height: 1080 },
     { label: '1280 × 960 (4:3)', shortLabel: '1280×960 (4:3)', width: 1280, height: 960 },
@@ -400,6 +405,8 @@ internal object DesktopStreamOverlayScript {
     selectedIndex: 0,
     selectedBitrateKbps: CFG.initialBitrateKbps,
     selectedResolution: null,
+    fullscreen: !!CFG.initialFullscreen,
+    displayModeBusy: false,
     pauseShortcut: {
       primary: CFG.initialPauseShortcut ? CFG.initialPauseShortcut.primary : DEFAULT_SHORTCUT.primary,
       secondary: CFG.initialPauseShortcut ? CFG.initialPauseShortcut.secondary : DEFAULT_SHORTCUT.secondary
@@ -435,6 +442,15 @@ internal object DesktopStreamOverlayScript {
     postToSelkies({ type: 'setManualResolution', width: opt.width, height: opt.height });
   }
 
+  function apiGet(path) {
+    return fetch(path, {
+      method: 'GET',
+      headers: {
+        'X-Rommulus-Token': CFG.token
+      }
+    }).then(function(r) { return r.json(); });
+  }
+
   function apiPost(path, payload) {
     return fetch(path, {
       method: 'POST',
@@ -444,6 +460,54 @@ internal object DesktopStreamOverlayScript {
       },
       body: JSON.stringify(payload || {})
     }).then(function(r) { return r.json(); });
+  }
+
+  function syncDisplayModeState() {
+    if (!CFG.allowDisplayModeToggle) return;
+    apiGet('/__rommulus/api/display-mode').then(function(res) {
+      if (res && res.ok && typeof res.fullscreen === 'boolean' && state.fullscreen !== res.fullscreen) {
+        state.fullscreen = res.fullscreen;
+        if (state.open) renderMenu();
+      }
+    }).catch(function() {});
+  }
+
+  function toggleDisplayMode() {
+    if (!CFG.allowDisplayModeToggle || state.displayModeBusy) return;
+    state.displayModeBusy = true;
+    var targetFullscreen = !state.fullscreen;
+    apiPost('/__rommulus/api/display-mode', { toggle: true })
+      .then(function(res) {
+        state.displayModeBusy = false;
+        if (res && res.ok) {
+          state.fullscreen = (typeof res.fullscreen === 'boolean') ? res.fullscreen : targetFullscreen;
+          state.notice = state.fullscreen ? 'Switched to Fullscreen' : 'Switched to Windowed';
+          renderMenu();
+          return;
+        }
+        // Fallback for non-CDP browsers: try standard DOM Fullscreen API.
+        try {
+          if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(function() {});
+            state.fullscreen = false;
+            state.notice = 'Switched to Windowed';
+          } else if (document.documentElement && document.documentElement.requestFullscreen) {
+            document.documentElement.requestFullscreen().catch(function() {});
+            state.fullscreen = true;
+            state.notice = 'Switched to Fullscreen';
+          } else {
+            state.notice = 'Press F11 to toggle Fullscreen / Windowed';
+          }
+        } catch (e) {
+          state.notice = 'Press F11 to toggle Fullscreen / Windowed';
+        }
+        renderMenu();
+      })
+      .catch(function() {
+        state.displayModeBusy = false;
+        state.notice = 'Press F11 to toggle Fullscreen / Windowed';
+        renderMenu();
+      });
   }
 
   function currentItems() {
@@ -466,6 +530,12 @@ internal object DesktopStreamOverlayScript {
           ? ('Controller Ports (' + waiting + ' waiting)')
           : (state.participants.length > 0 ? ('Controller Ports (' + state.participants.length + ' online)') : 'Controller Ports');
         list.push({ label: portsLabel, action: function() { switchView('ports'); } });
+      }
+      if (CFG.allowDisplayModeToggle) {
+        list.push({
+          label: 'Display Mode: ' + (state.fullscreen ? 'Fullscreen' : 'Windowed'),
+          action: function() { toggleDisplayMode(); }
+        });
       }
       list.push(
         { label: 'Video Bitrate: ' + brLabel, action: function() { switchView('bitrate'); } },
@@ -884,6 +954,7 @@ internal object DesktopStreamOverlayScript {
     state.view = 'main';
     state.selectedIndex = 0;
     renderMenu();
+    syncDisplayModeState();
     try { window.focus(); } catch (e) {}
   }
 

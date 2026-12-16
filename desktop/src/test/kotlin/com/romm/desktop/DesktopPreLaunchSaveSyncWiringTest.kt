@@ -84,7 +84,7 @@ class DesktopPreLaunchSaveSyncWiringTest {
         val paths = TestAppPaths(dir)
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte").first()), byteArrayOf(0))
         val store = InMemorySaveStateStore()
         val sync = FakeRommSyncGateway()
         val identityLoader = FakeDeviceIdentityLoader(DeviceIdentity("install-1", "device-1"))

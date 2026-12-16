@@ -45,7 +45,11 @@ class SettingsCodecTest {
         Files.createDirectories(tempDir)
         val linkPath = tempDir.resolve("linked_settings.json")
         Files.createFile(realPath)
-        Files.createSymbolicLink(linkPath, realPath)
+        try {
+            Files.createSymbolicLink(linkPath, realPath)
+        } catch (e: java.nio.file.FileSystemException) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "Symlinks require privilege on Windows: ${e.message}")
+        }
 
         // Contract proves symlink rejection via Paths.rejectIfSymlink.
         val result = rejectIfSymlink(linkPath)

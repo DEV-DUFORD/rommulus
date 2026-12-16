@@ -7,6 +7,8 @@
 
 #if P_HAVE_MMAP
 #include <sys/mman.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 #include "lightrec.h"
@@ -418,6 +420,12 @@ static int lightrec_plugin_init(void)
 				   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (code_buffer == MAP_FAILED)
 			return -ENOMEM;
+#elif defined(_WIN32)
+		code_buffer = VirtualAlloc(NULL, CODE_BUFFER_SIZE,
+					   MEM_COMMIT | MEM_RESERVE,
+					   PAGE_EXECUTE_READWRITE);
+		if (!code_buffer)
+			return -ENOMEM;
 #else
 		code_buffer = malloc(CODE_BUFFER_SIZE);
 		if (!code_buffer)
@@ -705,6 +713,8 @@ static void lightrec_plugin_shutdown(void)
 	if (!LIGHTREC_CUSTOM_MAP) {
 #if P_HAVE_MMAP
 		munmap(code_buffer, CODE_BUFFER_SIZE);
+#elif defined(_WIN32)
+		VirtualFree(code_buffer, 0, MEM_RELEASE);
 #else
 		free(code_buffer);
 #endif

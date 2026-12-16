@@ -321,7 +321,11 @@ class DesktopBiosConfigurationProviderTest {
         val target = externals.resolve("real-target.bin")
         Files.write(target, "do not touch".toByteArray())
         val destination = stagedDestination(firmware())
-        Files.createSymbolicLink(destination, target)
+        try {
+            Files.createSymbolicLink(destination, target)
+        } catch (e: java.nio.file.FileSystemException) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "Symlinks require privilege on Windows: ${e.message}")
+        }
 
         server.content(biosContents) // must never be consumed
 

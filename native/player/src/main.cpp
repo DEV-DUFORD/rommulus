@@ -9,6 +9,14 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#include <shobjidl.h>
+#else
 #include <sys/file.h>
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -16,6 +24,7 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -66,21 +75,41 @@ namespace {
 // The handler does nothing else (async-signal-safe by construction).
 std::atomic<bool> g_signal_flag{false};
 
-// The fd backing <stateRoot>/<sessionId>.lock, held open for the process
-// lifetime so the flock survives until exit (the kernel releases the lock
-// when the fd is closed at termination). Intentionally never closed.
-// The .lock FILE itself is likewise left in stateRoot on purpose: the lock
-// is kernel-held via this open fd, so unlinking the file would race with
-// another process trying to create/flock the same name (it could steal our
-// session id or deadlock behind a stale inode). Do NOT unlink it.
+// The fd / handle backing <stateRoot>/<sessionId>.lock, held open for the
+// process lifetime so the OS lock survives until exit (the kernel releases the
+// lock when the handle is closed at termination). Intentionally never closed.
+// The .lock FILE itself is likewise left in stateRoot on purpose: unlinking
+// the file would race with another process trying to lock the same name.
+#ifdef _WIN32
+HANDLE g_sessionLockHandle = INVALID_HANDLE_VALUE;
+
+std::wstring utf8ToWide(const std::string& utf8) {
+    if (utf8.empty()) return std::wstring();
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return std::wstring();
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), needed);
+    return wide;
+}
+
+BOOL WINAPI consoleCtrlHandler(DWORD) {
+    g_signal_flag.store(true, std::memory_order_relaxed);
+    return TRUE;
+}
+#else
 int g_sessionLockFd = -1;
+#endif
 
 void signalHandler(int) { g_signal_flag.store(true, std::memory_order_relaxed); }
 
+#ifndef _WIN32
 // Teardown can block inside an uncooperative core or its dependencies. The
 // result is committed before teardown starts, so this process-level timeout
 // can terminate safely without leaving the desktop supervisor waiting.
 void teardownTimeoutHandler(int) { ::_exit(0); }
+#endif
 
 #ifndef ROMM_STEAM_DECK_PLAYER
 // Rasterizes PauseOverlay off-window into RGBA8888 pixels for hardware-
@@ -178,11 +207,19 @@ std::string envVar(const char* name) {
 }
 
 std::string homeDirectory() {
+#ifdef _WIN32
+    const std::string profile = envVar("USERPROFILE");
+    if (!profile.empty()) return profile;
+    const std::string home = envVar("HOME");
+    if (!home.empty()) return home;
+    return ".";
+#else
     const std::string home = envVar("HOME");
     if (!home.empty()) return home;
     const struct passwd* entry = getpwuid(getuid());
     if (entry != nullptr && entry->pw_dir != nullptr) return entry->pw_dir;
     return ".";
+#endif
 }
 
 // XDG base-directory lookup with the standard per-variable default under
@@ -194,10 +231,34 @@ std::string xdgHome(const char* name, const std::string& home, const char* relat
 }
 
 std::string parentDirectory(const std::string& path) {
-    const std::size_t pos = path.find_last_of('/');
+    const std::size_t pos = path.find_last_of("/\\");
     if (pos == std::string::npos) return ".";
     if (pos == 0) return "/";
+#ifdef _WIN32
+    if (pos == 2 && path[1] == ':') return path.substr(0, 3);
+#endif
     return path.substr(0, pos);
+}
+
+std::optional<std::filesystem::path> currentExecutablePath() {
+#ifdef _WIN32
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) return std::nullopt;
+        if (len < buf.size()) {
+            buf.resize(len);
+            return std::filesystem::path(buf);
+        }
+        buf.resize(buf.size() * 2);
+    }
+#else
+    std::error_code pathError;
+    const std::filesystem::path executable =
+        std::filesystem::read_symlink("/proc/self/exe", pathError);
+    if (pathError) return std::nullopt;
+    return executable;
+#endif
 }
 
 // Single source of truth for the hardware-rendering core classification:
@@ -223,14 +284,12 @@ int controllerPortCountForCore(const std::string& coreId) {
 }
 
 std::optional<std::string> dolphinSystemDirectory() {
-    std::error_code pathError;
-    const std::filesystem::path executable =
-        std::filesystem::read_symlink("/proc/self/exe", pathError);
-    if (pathError) return std::nullopt;
+    const auto executable = currentExecutablePath();
+    if (!executable.has_value()) return std::nullopt;
 
     const std::array<std::filesystem::path, 2> roots = {
-        executable.parent_path() / "share/rommulus",
-        executable.parent_path() / "../share/rommulus",
+        executable->parent_path() / "share/rommulus",
+        executable->parent_path() / "../share/rommulus",
     };
     for (const auto& root : roots) {
         if (std::filesystem::is_directory(root / "dolphin-emu/Sys")) {
@@ -247,14 +306,12 @@ std::optional<std::string> dolphinSystemDirectory() {
 // bin directory or its parent. Returns nullopt when this build does not ship
 // it (the core then falls back to its built-in compatibility database).
 std::optional<std::string> lrps2GameIndexPath() {
-    std::error_code pathError;
-    const std::filesystem::path executable =
-        std::filesystem::read_symlink("/proc/self/exe", pathError);
-    if (pathError) return std::nullopt;
+    const auto executable = currentExecutablePath();
+    if (!executable.has_value()) return std::nullopt;
 
     const std::array<std::filesystem::path, 2> roots = {
-        executable.parent_path() / "share/rommulus/lrps2/resources",
-        executable.parent_path() / "../share/rommulus/lrps2/resources",
+        executable->parent_path() / "share/rommulus/lrps2/resources",
+        executable->parent_path() / "../share/rommulus/lrps2/resources",
     };
     for (const auto& root : roots) {
         const std::filesystem::path candidate = root / "GameIndex.yaml";
@@ -278,6 +335,19 @@ std::optional<std::string> lrps2GameIndexPath() {
 romm::player::TrustedRoots trustedRootsFromEnv() {
     romm::player::TrustedRoots roots;
     const std::string home = homeDirectory();
+#ifdef _WIN32
+    const std::string localAppData = envVar("LOCALAPPDATA");
+    const std::string winBase =
+        localAppData.empty() ? (home + "\\AppData\\Local\\RomMulus") : (localAppData + "\\RomMulus");
+    roots.coreRoot = envVar("ROMM_PLAYER_CORE_ROOT");
+    if (roots.coreRoot.empty()) roots.coreRoot = winBase + "\\data\\cores";
+    roots.cacheRoot = envVar("ROMM_PLAYER_CACHE_ROOT");
+    if (roots.cacheRoot.empty()) roots.cacheRoot = winBase + "\\cache";
+    roots.dataRoot = envVar("ROMM_PLAYER_DATA_ROOT");
+    if (roots.dataRoot.empty()) roots.dataRoot = winBase + "\\data";
+    roots.stateRoot = envVar("ROMM_PLAYER_STATE_ROOT");
+    if (roots.stateRoot.empty()) roots.stateRoot = winBase + "\\state";
+#else
     const std::string dataHome = xdgHome("XDG_DATA_HOME", home, "/.local/share");
     const std::string cacheHome = xdgHome("XDG_CACHE_HOME", home, "/.cache");
     const std::string stateHome = xdgHome("XDG_STATE_HOME", home, "/.local/state");
@@ -290,6 +360,7 @@ romm::player::TrustedRoots trustedRootsFromEnv() {
     if (roots.dataRoot.empty()) roots.dataRoot = dataHome + "/rommulus";
     roots.stateRoot = envVar("ROMM_PLAYER_STATE_ROOT");
     if (roots.stateRoot.empty()) roots.stateRoot = stateHome + "/rommulus";
+#endif
 
     // "coreId=revision;coreId=revision" — malformed entries are skipped.
     const std::string allowed = envVar("ROMM_PLAYER_ALLOWED_CORES");
@@ -310,19 +381,53 @@ romm::player::TrustedRoots trustedRootsFromEnv() {
     const std::string expectedHash = envVar("ROMM_PLAYER_EXPECTED_CONTENT_HASH");
     if (!expectedHash.empty()) roots.expectedContentHash = expectedHash;
 
-    // Session lock: try to take an exclusive non-blocking flock on
-    // <stateRoot>/<sessionId>.lock. If another process already holds it,
-    // report the session as active (validation then rejects the request).
-    // Defense in depth: O_NOFOLLOW prevents symlink-based escape, and the
-    // composed lock path is verified to stay inside stateRoot BEFORE it is
-    // opened; a session whose lock path escapes is rejected (reported as
-    // active so the validator refuses to launch).
-    // Canonicalize stateRoot ONCE (resolves symlinks/relative components) so
-    // every containment check compares against the same real absolute path.
-    // If the directory does not exist yet, fall back to the raw value with
-    // any trailing slash stripped — open() below then fails harmlessly on
-    // its own.
     const std::string stateRoot = roots.stateRoot;
+#ifdef _WIN32
+    std::string canonicalStateRoot = stateRoot;
+    if (const auto resolved = romm::player::canonicalPath(stateRoot); resolved.has_value()) {
+        canonicalStateRoot = *resolved;
+    }
+    roots.sessionActive = [canonicalStateRoot](const std::string& sessionId) -> bool {
+        if (sessionId.empty()) return false;
+        const std::string name = sessionId + ".lock";
+        if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+            name == "." || name == "..") {
+            std::fprintf(stderr, "warning: session lock name for %s escapes the state root; rejecting\n",
+                         sessionId.c_str());
+            return true;
+        }
+        const std::string lockPath = canonicalStateRoot + "/" + name;
+        const std::wstring wideLock = utf8ToWide(lockPath);
+        if (wideLock.empty()) return true;
+        const DWORD attrs = GetFileAttributesW(wideLock.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            std::fprintf(stderr, "warning: session lock for %s is a reparse point; rejecting\n",
+                         sessionId.c_str());
+            return true;
+        }
+        // Exclusive open (dwShareMode = 0) acts as an OS-held per-process lock
+        // that Windows automatically releases when this process exits.
+        HANDLE handle = CreateFileW(
+            wideLock.c_str(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            nullptr,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
+                return true;  // a live player already owns this session
+            }
+            std::fprintf(stderr, "warning: could not create session lock %s (win32=%lu)\n",
+                         lockPath.c_str(), static_cast<unsigned long>(err));
+            return false;
+        }
+        g_sessionLockHandle = handle;  // held until process exit
+        return false;
+    };
+#else
     std::string canonicalStateRoot = stateRoot;
     char resolvedRoot[4096];
     if (::realpath(stateRoot.c_str(), resolvedRoot) != nullptr) {
@@ -333,22 +438,15 @@ romm::player::TrustedRoots trustedRootsFromEnv() {
     roots.sessionActive = [canonicalStateRoot](const std::string& sessionId) -> bool {
         if (sessionId.empty()) return false;
         const std::string lockPath = canonicalStateRoot + "/" + sessionId + ".lock";
-        // Containment check BEFORE opening (defense in depth on top of the
-        // sessionId format validation done separately in validateRequest):
-        // the composed path must stay inside the canonical state root.
         const std::string rootPrefix = canonicalStateRoot + "/";
         char resolvedLock[4096];
         if (::realpath(lockPath.c_str(), resolvedLock) != nullptr) {
-            // Path exists: it must resolve back inside the state root (this
-            // catches pre-planted symlinks and any ".." that lands outside).
             if (std::string(resolvedLock).rfind(rootPrefix, 0) != 0) {
                 std::fprintf(stderr, "warning: session lock for %s escapes the state root; rejecting\n",
                              sessionId.c_str());
                 return true;
             }
         } else if (errno == ENOENT) {
-            // Not present yet: it must be a single path component directly
-            // under the root (no '/', no '.'/'..').
             const std::string name = sessionId + ".lock";
             if (name.find('/') != std::string::npos || name == "." || name == "..") {
                 std::fprintf(stderr, "warning: session lock name for %s escapes the state root; rejecting\n",
@@ -356,8 +454,6 @@ romm::player::TrustedRoots trustedRootsFromEnv() {
                 return true;
             }
         } else {
-            // ELOOP/EACCES/... — cannot verify containment; do not open a
-            // path we cannot prove is inside the state root.
             std::fprintf(stderr, "warning: cannot resolve session lock for %s (%s); rejecting\n",
                          sessionId.c_str(), std::strerror(errno));
             return true;
@@ -381,6 +477,7 @@ romm::player::TrustedRoots trustedRootsFromEnv() {
         g_sessionLockFd = fd;  // held until process exit (deliberate leak)
         return false;
     };
+#endif
 
     return roots;
 }
@@ -476,7 +573,7 @@ int main(int argc, char* argv[]) {
     const std::optional<romm::player::PlayerRequest> parsed =
             romm::player::parseRequest(requestText, &parseError);
 
-#ifndef ROMM_STEAM_DECK_PLAYER
+#if !defined(ROMM_STEAM_DECK_PLAYER) && !defined(_WIN32)
     if (parsed.has_value() &&
         isHardwareRenderingCore(parsed->coreId) &&
         romm::player::shouldUseSteamDeckPlayer()) {
@@ -529,6 +626,9 @@ int main(int argc, char* argv[]) {
     romm::video::setSink(std::move(videoSinkOwned));
 
     // 6. Initialize SDL.
+#ifdef _WIN32
+    SetCurrentProcessExplicitAppUserModelID(L"com.devduford.rommulus");
+#endif
     SDL_SetAppMetadata("rommulus_player", "0.1", "com.romm.player");
     // Steam and Quick Access own their system buttons and overlays. Never
     // keep consuming gameplay input after the player loses focus to them.
@@ -542,12 +642,18 @@ int main(int argc, char* argv[]) {
 
     // SIGTERM/SIGINT → set the flag; the main loop exits cleanly and still
     // writes a result.
+#ifdef _WIN32
+    std::signal(SIGTERM, signalHandler);
+    std::signal(SIGINT, signalHandler);
+    SetConsoleCtrlHandler(consoleCtrlHandler, TRUE);
+#else
     struct sigaction sa {};
     sa.sa_handler = signalHandler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
     ::sigaction(SIGTERM, &sa, nullptr);
     ::sigaction(SIGINT, &sa, nullptr);
+#endif
 
     // 7. Create the window and apply the requested video settings.
     const bool useHardwareRendering = isHardwareRenderingCore(request.coreId);
@@ -559,40 +665,34 @@ int main(int argc, char* argv[]) {
 #endif
     SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
     if (useHardwareRendering) {
-        // N64 (GLideN64) and lrps2 use desktop OpenGL 3.3 on Linux. GLideN64's
-        // GLES path targets mobile GPUs and produces incorrect depth ordering
-        // on desktop drivers. Dolphin uses desktop GL 4.5 so its backend can
-        // use buffer-storage and other capabilities unavailable in GL 3.3.
-        // lrps2's GS OpenGL renderer hard-requires desktop OpenGL 3.3: its feature gate
-        // (GSDeviceOGL::CheckFeatures) accepts only GLAD_GL_VERSION_3_3 or
-        // GLAD_GL_ES_VERSION_3_1, and this core build always loads glad's
-        // DESKTOP loader (GLContext::m_version is never set, so IsGLES() is
-        // false and the ES flags are never populated) — meaning no GLES
-        // context (even 3.1/3.2) can pass the gate. Its shaders are likewise
-        // "#version 330 core" with a required ARB_shading_language_420pack.
-        // lrps2 still nominally negotiates OPENGLES3, but glad resolves
-        // against its actual desktop context. Dolphin explicitly negotiates
-        // OPENGL_CORE through the environment handler.
-        const bool useDolphinDesktopGl = request.coreId == "dolphin";
+        // N64 (GLideN64) uses desktop OpenGL 3.3 Core. Dolphin and lrps2 use
+        // desktop OpenGL 4.5 Core (with automatic fallback to 3.3 Core in
+        // SdlHardwareContext if a driver does not support 4.5): Dolphin needs
+        // buffer-storage and modern GL features, and lrps2 emits GLSL 4.30
+        // SSBO vertex shaders (`readonly buffer`) whenever the driver advertises
+        // GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS > 0 — on strict GLSL compilers
+        // (e.g. AMD Windows OpenGL) a 3.3 context forces `#version 330 core`
+        // and causes every vertex/pixel shader to fail compilation.
+        const bool useDesktopGl45 =
+            request.coreId == "dolphin" || request.coreId == "lrps2";
         const bool useDesktopGlProfile =
-            useDolphinDesktopGl || request.coreId == "lrps2" ||
-            request.coreId == "mupen64plus_next";
+            useDesktopGl45 || request.coreId == "mupen64plus_next";
         SDL_GL_SetAttribute(
             SDL_GL_CONTEXT_PROFILE_MASK,
             useDesktopGlProfile ? SDL_GL_CONTEXT_PROFILE_CORE
                                 : SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(
-            SDL_GL_CONTEXT_MAJOR_VERSION, useDolphinDesktopGl ? 4 : 3);
+            SDL_GL_CONTEXT_MAJOR_VERSION, useDesktopGl45 ? 4 : 3);
         SDL_GL_SetAttribute(
             SDL_GL_CONTEXT_MINOR_VERSION,
-            useDolphinDesktopGl ? 5 : (useDesktopGlProfile ? 3 : 0));
+            useDesktopGl45 ? 5 : (useDesktopGlProfile ? 3 : 0));
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
         windowFlags |= SDL_WINDOW_OPENGL;
     }
     if (request.video.fullscreen) windowFlags |= SDL_WINDOW_FULLSCREEN;
-    SDL_Window* window = SDL_CreateWindow("rommulus_player", 1280, 720, windowFlags);
+    SDL_Window* window = SDL_CreateWindow("RomMulus", 1280, 720, windowFlags);
     if (window == nullptr) {
         const std::string error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
         std::fprintf(stderr, "error: %s\n", error.c_str());
@@ -600,6 +700,20 @@ int main(int argc, char* argv[]) {
         SDL_Quit();
         return 1;
     }
+#ifdef _WIN32
+    if (HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))) {
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        HICON bigIcon = static_cast<HICON>(LoadImageW(
+            inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+        HICON smallIcon = static_cast<HICON>(LoadImageW(
+            inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+        if (bigIcon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+        if (smallIcon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+    }
+#endif
     SDL_RaiseWindow(window);
     videoSink->setIntegerScaling(request.video.integerScaling);
     videoSink->setScanlines(request.video.scanlines);
@@ -654,9 +768,29 @@ int main(int argc, char* argv[]) {
         romm::gl::context().setSharpFilter(request.video.sharpFilter);
         std::fprintf(
             stderr, "info: hardware presentation path: %s\n",
-            useSteamDeckHardwarePath ? "Steam Deck direct framebuffer"
-                                     : "Linux offscreen compositor");
+            useSteamDeckHardwarePath
+                ? "Steam Deck direct framebuffer"
+#ifdef _WIN32
+                : "Windows offscreen compositor");
+#else
+                : "Linux offscreen compositor");
+#endif
     }
+
+    // Tears down the global hardware context and SDL window BEFORE SDL_Quit()
+    // so SdlHardwareContext's destructor never runs after SDL has already shut
+    // down (which caused abnormal termination on early launch failures).
+    auto cleanupSdl = [&]() {
+        if (useHardwareRendering) {
+            romm::gl::setContext(nullptr);
+        }
+        videoSink->detachWindow();
+        if (window != nullptr) {
+            SDL_DestroyWindow(window);
+            window = nullptr;
+        }
+        SDL_Quit();
+    };
 
     // Give the window manager one chance to deliver an early close/quit
     // before committing to loading the core — a user who already asked to
@@ -696,7 +830,7 @@ int main(int argc, char* argv[]) {
                 "software_hw renderer override is only supported by lrps2";
             std::fprintf(stderr, "error: %s\n", error.c_str());
             writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
-            SDL_Quit();
+            cleanupSdl();
             return 1;
         }
         session.setCoreOptionOverride("pcsx2_renderer", "Software (HW)");
@@ -706,7 +840,7 @@ int main(int argc, char* argv[]) {
         const std::string error = "another emulation session is already active in this process";
         std::fprintf(stderr, "error: %s\n", error.c_str());
         writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
-        SDL_Quit();
+        cleanupSdl();
         return 1;
     }
     // The save directory is the directory containing the requested save
@@ -729,7 +863,7 @@ int main(int argc, char* argv[]) {
             std::fprintf(stderr, "error: %s\n", error.c_str());
             writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
             session.releaseProcessSlot();
-            SDL_Quit();
+            cleanupSdl();
             return 1;
         }
         systemDir = *dolphinSystem;
@@ -756,7 +890,7 @@ int main(int argc, char* argv[]) {
             std::fprintf(stderr, "error: %s\n", error.c_str());
             writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
             session.releaseProcessSlot();
-            SDL_Quit();
+            cleanupSdl();
             return 1;
         }
         const std::filesystem::path stagedBios = std::filesystem::path(systemDir) / "bios_PS2.bin";
@@ -771,7 +905,7 @@ int main(int argc, char* argv[]) {
                 std::fprintf(stderr, "error: %s\n", error.c_str());
                 writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
                 session.releaseProcessSlot();
-                SDL_Quit();
+                cleanupSdl();
                 return 1;
             }
             std::fprintf(
@@ -814,8 +948,12 @@ int main(int argc, char* argv[]) {
                     false, 0, 0, 0, &error);
         session.stop();               // cleans up a partially-loaded core
         session.releaseProcessSlot(); // stop() already released; idempotent
-        SDL_Quit();
-        return quitBeforeStart ? 0 : 1;
+        cleanupSdl();
+        std::fflush(stderr);
+        // Result is already durably committed; exit directly so broken
+        // third-party core static destructors (e.g. Dolphin's DllMain after a
+        // failed retro_load_game) cannot abort with std::terminate().
+        ::_exit(quitBeforeStart ? 0 : 1);
     }
 
     if (quitBeforeStart) {
@@ -824,7 +962,7 @@ int main(int argc, char* argv[]) {
         writeResult(request, romm::player::ExitKind::UserCancelledBeforeStart, false, 0, 0, 0, nullptr);
         session.stop();
         session.releaseProcessSlot();
-        SDL_Quit();
+        cleanupSdl();
         return 0;
     }
 
@@ -841,14 +979,21 @@ int main(int argc, char* argv[]) {
     //     image; we log a clear error and continue with a fresh save —
     //     never crash, never abort the launch.
     if (!request.savePath.empty()) {
-        struct stat saveStat {};
-        if (::stat(request.savePath.c_str(), &saveStat) == 0 && saveStat.st_size > 0) {
+        std::error_code saveStatError;
+#ifdef _WIN32
+        const std::filesystem::path saveFsPath(utf8ToWide(request.savePath));
+#else
+        const std::filesystem::path saveFsPath(request.savePath);
+#endif
+        const bool saveExists = std::filesystem::is_regular_file(saveFsPath, saveStatError) && !saveStatError;
+        const std::uintmax_t saveSize = saveExists ? std::filesystem::file_size(saveFsPath, saveStatError) : 0;
+        if (saveExists && !saveStatError && saveSize > 0) {
             if (!session.restoreSaveRam(request.savePath)) {
                 std::fprintf(stderr,
-                             "error: SRAM restore-on-launch failed for %s (file is %lld bytes; "
+                             "error: SRAM restore-on-launch failed for %s (file is %llu bytes; "
                              "the core's SRAM region is %zu bytes, or the core rejected the "
                              "image); continuing with a fresh save\n",
-                             request.savePath.c_str(), (long long) saveStat.st_size,
+                             request.savePath.c_str(), static_cast<unsigned long long>(saveSize),
                              session.memorySize(RETRO_MEMORY_SAVE_RAM));
             }
         } else {
@@ -947,9 +1092,9 @@ int main(int argc, char* argv[]) {
         romm::player::coreKeyboardRowCount(request.coreId));
     romm::player::PauseOverlay pauseOverlay;
     // Seed the Video Options submenu with the launch request's settings so
-    // its ON/OFF display matches what was applied to the sink at startup.
+    // its ON/OFF display matches what was applied to the sink/window at startup.
     pauseMenu.setVideoToggles(request.video.scanlines, request.video.integerScaling,
-                              request.video.sharpFilter);
+                              request.video.sharpFilter, request.video.fullscreen);
 
 #ifndef ROMM_STEAM_DECK_PLAYER
     // Off-window rasterization of the pause overlay for hardware-rendering
@@ -1027,6 +1172,14 @@ int main(int argc, char* argv[]) {
                     romm::gl::context().setSharpFilter(
                         pauseMenu.sharpFilterEnabled());
                 }
+                break;
+            case romm::player::PauseMenuEffect::kToggleFullscreen:
+                // Apply directly to the SDL_Window so both software and
+                // hardware-rendered cores toggle between fullscreen and
+                // resizable windowed mode immediately.
+                SDL_SetWindowFullscreen(window, pauseMenu.fullscreenEnabled());
+                videoSink->setFullscreen(pauseMenu.fullscreenEnabled());
+                requestRepaint();
                 break;
             case romm::player::PauseMenuEffect::kCycleController:
                 input.cycleGamepadForPort(
@@ -1373,6 +1526,25 @@ int main(int argc, char* argv[]) {
         if (g_signal_flag.load()) running = false;  // SIGTERM/SIGINT
         const auto healthNow = std::chrono::steady_clock::now();
         if (healthNow >= nextHealthLog) {
+#ifdef _WIN32
+            PROCESS_MEMORY_COUNTERS pmc{};
+            long maxRssKib = 0;
+            if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+                maxRssKib = static_cast<long>(pmc.PeakWorkingSetSize / 1024);
+            }
+            std::fprintf(
+                stderr,
+                "health: frames=%llu max_rss_kib=%ld audio_underrun=%llu "
+                "audio_overrun=%llu controllers=%d\n",
+                static_cast<unsigned long long>(
+                    session.diagnostics().frameCount.load()),
+                maxRssKib,
+                static_cast<unsigned long long>(
+                    romm::audio::sink().underrunFrames()),
+                static_cast<unsigned long long>(
+                    romm::audio::sink().overrunFrames()),
+                input.connectedGamepadCount());
+#else
             struct rusage usage {};
             if (::getrusage(RUSAGE_SELF, &usage) == 0) {
                 std::fprintf(
@@ -1388,6 +1560,7 @@ int main(int argc, char* argv[]) {
                         romm::audio::sink().overrunFrames()),
                     input.connectedGamepadCount());
             }
+#endif
             nextHealthLog = healthNow + std::chrono::minutes(1);
         }
         SDL_Delay(1);
@@ -1415,6 +1588,7 @@ int main(int argc, char* argv[]) {
                                                ? romm::player::ExitKind::CoreRequestedShutdown
                                                : romm::player::ExitKind::Completed;
     romm::player::VideoSettings finalVideo = request.video;
+    finalVideo.fullscreen = pauseMenu.fullscreenEnabled();
     finalVideo.integerScaling = pauseMenu.integerScalingEnabled();
     finalVideo.scanlines = pauseMenu.scanlinesEnabled();
     finalVideo.sharpFilter = pauseMenu.sharpFilterEnabled();
@@ -1423,9 +1597,22 @@ int main(int argc, char* argv[]) {
                 overrunFrames, nullptr, &finalVideo);
 
     // 13. Cleanup. A core is allowed to take time to deinitialize, but it
-    // must not keep the desktop shell waiting forever. A process-level alarm
-    // is deliberately used instead of another thread: it still fires when
-    // teardown deadlocks on a runtime lock.
+    // must not keep the desktop shell waiting forever.
+#ifdef _WIN32
+    auto teardownDone = std::make_shared<std::atomic<bool>>(false);
+    std::thread([teardownDone]() {
+        for (int i = 0; i < 50; ++i) {
+            if (teardownDone->load(std::memory_order_acquire)) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (!teardownDone->load(std::memory_order_acquire)) {
+            ::_exit(0);
+        }
+    }).detach();
+    if (useHardwareRendering) videoSink->detachWindow();
+    session.stop();
+    teardownDone->store(true, std::memory_order_release);
+#else
     struct sigaction teardownTimeout {};
     teardownTimeout.sa_handler = teardownTimeoutHandler;
     sigemptyset(&teardownTimeout.sa_mask);
@@ -1434,9 +1621,9 @@ int main(int argc, char* argv[]) {
     if (useHardwareRendering) videoSink->detachWindow();
     session.stop();
     ::alarm(0);
+#endif
 
     session.releaseProcessSlot();  // stop() already released; idempotent no-op
-    videoSink->detachWindow();
-    SDL_Quit();
+    cleanupSdl();
     return 0;
 }

@@ -134,14 +134,24 @@ class DesktopSettingsAdapter(
     fun sharpFilterEnabled(): Boolean =
         store.snapshot().boolean(SettingsKeys.SHARP_FILTER_ENABLED, default = false)
 
-    fun setVideoOptions(scanlines: Boolean, integerScaling: Boolean, sharpFilter: Boolean) {
-        store.write(
-            mapOf(
-                SettingsKeys.SCANLINES_ENABLED to scanlines.toString(),
-                SettingsKeys.INTEGER_SCALING_ENABLED to integerScaling.toString(),
-                SettingsKeys.SHARP_FILTER_ENABLED to sharpFilter.toString(),
-            ),
-        )
+    fun fullscreenEnabled(default: Boolean = false): Boolean =
+        store.snapshot().boolean(SettingsKeys.FULLSCREEN_ENABLED, default = default)
+
+    fun setVideoOptions(
+        scanlines: Boolean,
+        integerScaling: Boolean,
+        sharpFilter: Boolean,
+        fullscreen: Boolean? = null,
+    ) {
+        val updates = buildMap {
+            put(SettingsKeys.SCANLINES_ENABLED, scanlines.toString())
+            put(SettingsKeys.INTEGER_SCALING_ENABLED, integerScaling.toString())
+            put(SettingsKeys.SHARP_FILTER_ENABLED, sharpFilter.toString())
+            if (fullscreen != null) {
+                put(SettingsKeys.FULLSCREEN_ENABLED, fullscreen.toString())
+            }
+        }
+        store.write(updates)
     }
 
     fun theme(): String = store.snapshot().get(SettingsKeys.THEME) ?: DEFAULT_THEME

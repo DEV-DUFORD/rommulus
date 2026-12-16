@@ -570,6 +570,7 @@ class DesktopAppCoordinator(
                     }
                 }
             },
+            allowDisplayModeToggle = !displayPolicy.fullscreen,
         )
     }
 
@@ -963,6 +964,7 @@ class DesktopAppCoordinator(
                         scanlines = video.scanlines,
                         integerScaling = video.integerScaling,
                         sharpFilter = video.sharpFilter,
+                        fullscreen = if (displayPolicy.fullscreen) null else video.fullscreen,
                     )
                 }
                 playerLaunchContexts.remove(sessionId)?.let { context ->
@@ -1414,7 +1416,7 @@ class DesktopAppCoordinator(
             ?: return PlayerLaunchResult.Failed("console is not supported on desktop")
 
         val staged: StagedContent = try {
-            cachedStagedContent(romId, detail.fileName)
+            cachedStagedContent(romId, detail.fileName, core.supportedExtensions.toSet())
                 ?: romContentStager.stage(
                     romId,
                     detail.fileName,
@@ -1626,9 +1628,9 @@ class DesktopAppCoordinator(
             expectedSaveSize = expectedSaveSize,
             // Persisted Video Options state (JsonSettingsStore via the settings
             // adapter): the player applies these at launch so a user's
-            // scanlines / integer-scaling / sharp-filter choices survive relaunch.
+            // scanlines / integer-scaling / sharp-filter / fullscreen choices survive relaunch.
             video = VideoSettings(
-                fullscreen = displayPolicy.fullscreen,
+                fullscreen = displayPolicy.fullscreen || settingsAdapter.fullscreenEnabled(default = false),
                 integerScaling = settingsAdapter.integerScalingEnabled(),
                 scanlines = settingsAdapter.scanlinesEnabled(),
                 sharpFilter = settingsAdapter.sharpFilterEnabled(),
@@ -1974,7 +1976,7 @@ class DesktopAppCoordinator(
             repository = network.libraryRepository,
             hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
             hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
-            supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+            supportedCoreAbis = setOf(currentDesktopAbi()),
             extraSupportedSlugs = ::currentStreamablePlatformSlugs,
             extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
         ).also {
@@ -1991,7 +1993,7 @@ class DesktopAppCoordinator(
         repository = network.libraryRepository,
         hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
         hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
-        supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+        supportedCoreAbis = setOf(currentDesktopAbi()),
         extraSupportedSlugs = ::currentStreamablePlatformSlugs,
         extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
     )
@@ -2002,7 +2004,7 @@ class DesktopAppCoordinator(
         query = query,
         hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
         hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
-        supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+        supportedCoreAbis = setOf(currentDesktopAbi()),
         extraSupportedSlugs = ::currentStreamablePlatformSlugs,
         extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
     )
@@ -2045,8 +2047,15 @@ class DesktopAppCoordinator(
         }
     }
 
-    private fun cachedStagedContent(romId: Long, fileName: String): StagedContent? {
+    private fun cachedStagedContent(
+        romId: Long,
+        fileName: String,
+        supportedExtensions: Set<String> = emptySet(),
+    ): StagedContent? {
         val (serverKey, userKey) = activeCacheScope()
+        val normalizedExtensions = supportedExtensions
+            .map { ext -> ext.lowercase(java.util.Locale.ROOT).let { if (it.startsWith('.')) it else ".$it" } }
+            .toSet()
         return contentIndexStore.allRecords()
             .filter {
                 it.kind == ContentIndexKind.ROM &&
@@ -2067,6 +2076,18 @@ class DesktopAppCoordinator(
                         )
                     ) {
                         return@runCatching null
+                    }
+                    // If a previously cached disc image lacks its extension (e.g. from an earlier
+                    // version before disc-signature suffixing), fall through to RomContentStager so
+                    // it adds the suffixed hardlink without re-downloading.
+                    if (normalizedExtensions.isNotEmpty()) {
+                        val lowerName = path.fileName.toString().lowercase(java.util.Locale.ROOT)
+                        if (normalizedExtensions.none { ext -> lowerName.endsWith(ext) }) {
+                            val detected = OkHttpRomContentStager.detectDiscImageExtension(path)
+                            if (detected != null && detected in normalizedExtensions) {
+                                return@runCatching null
+                            }
+                        }
                     }
                     StagedContent(path, it.contentHash)
                 }.getOrNull()
@@ -2464,12 +2485,13 @@ class DesktopAppCoordinator(
      */
     private fun resolveLaunchCore(platformSlug: String): CoreLicenseFinding? {
         val coresDir = paths.dataDir.resolve("cores")
+        val hostAbi = currentDesktopAbi()
         val installed: (CoreLicenseFinding) -> Boolean = { core ->
             coreLibraryFileNames(core.coreId).any { Files.exists(coresDir.resolve(it)) }
         }
         return CoreManifest.approvedEntries().firstOrNull {
             it.supportedSystems.contains(platformSlug) &&
-                LINUX_X86_64_ABI in it.supportedAbis &&
+                hostAbi in it.supportedAbis &&
                 installed(it)
         }
     }
@@ -2586,6 +2608,12 @@ class DesktopAppCoordinator(
                 appVersion = appVersion,
                 buildDefaultOrigin = buildDefaultOrigin,
             )
+
+    /** Releases native resources (background sync scheduler, SQLite connection). Idempotent. */
+    fun close() {
+        runCatching { scheduler.shutdown() }
+        runCatching { database.close() }
+    }
 
     private companion object {
         const val DB_FILE_NAME = "rommulus.db"

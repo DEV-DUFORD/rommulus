@@ -216,6 +216,7 @@ void testLabels() {
     CHECK(std::string(PauseMenu::videoOptionLabel(PauseMenu::kIntegerScalingItem)) ==
           "Integer Scaling");
     CHECK(std::string(PauseMenu::videoOptionLabel(PauseMenu::kSharpFilterItem)) == "Sharp Filter");
+    CHECK(std::string(PauseMenu::videoOptionLabel(PauseMenu::kFullscreenItem)) == "Fullscreen");
 }
 
 void testCloseResetsFocus() {
@@ -245,16 +246,18 @@ void testVideoOptionsNavigationWraps() {
     menu.open();
     menu.handle(downAction());   // -> Video Options
     menu.handle(confirmAction());  // -> submenu, Scanlines selected
-    // Down walks the three rows; Up wraps Sharp Filter -> Scanlines and
-    // Down wraps Scanlines -> Sharp Filter.
+    // Down walks the four rows; Down wraps Fullscreen -> Scanlines and
+    // Up wraps Scanlines -> Fullscreen.
     CHECK_EQ(menu.handle(downAction()), PauseMenuEffect::kNone);
     CHECK_EQ(menu.selection(), PauseMenu::kIntegerScalingItem);
     CHECK_EQ(menu.handle(downAction()), PauseMenuEffect::kNone);
     CHECK_EQ(menu.selection(), PauseMenu::kSharpFilterItem);
     CHECK_EQ(menu.handle(downAction()), PauseMenuEffect::kNone);
+    CHECK_EQ(menu.selection(), PauseMenu::kFullscreenItem);
+    CHECK_EQ(menu.handle(downAction()), PauseMenuEffect::kNone);
     CHECK_EQ(menu.selection(), PauseMenu::kScanlinesItem);  // wrap
     CHECK_EQ(menu.handle(upAction()), PauseMenuEffect::kNone);
-    CHECK_EQ(menu.selection(), PauseMenu::kSharpFilterItem);  // wrap the other way
+    CHECK_EQ(menu.selection(), PauseMenu::kFullscreenItem);  // wrap the other way
     CHECK(menu.state() == PauseMenuState::kVideoOptions);  // navigation never leaves
 }
 
@@ -296,16 +299,21 @@ void testVideoOptionsTogglesAllThreeRows() {
     CHECK_EQ(menu.handle(downAction()), PauseMenuEffect::kNone);  // -> Sharp Filter
     CHECK_EQ(menu.handle(leftAction()), PauseMenuEffect::kToggleSharpFilter);
     CHECK(menu.sharpFilterEnabled());
+    CHECK(!menu.fullscreenEnabled());  // untouched so far
+    CHECK_EQ(menu.handle(downAction()), PauseMenuEffect::kNone);  // -> Fullscreen
+    CHECK_EQ(menu.handle(confirmAction()), PauseMenuEffect::kToggleFullscreen);
+    CHECK(menu.fullscreenEnabled());
     CHECK(menu.scanlinesEnabled());      // state persists across rows
     CHECK(menu.integerScalingEnabled());
 }
 
 void testVideoOptionsSeededToggles() {
     PauseMenu menu;
-    menu.setVideoToggles(true, false, true);  // e.g. from the launch request
+    menu.setVideoToggles(true, false, true, true);  // e.g. from the launch request
     CHECK(menu.scanlinesEnabled());
     CHECK(!menu.integerScalingEnabled());
     CHECK(menu.sharpFilterEnabled());
+    CHECK(menu.fullscreenEnabled());
 }
 
 void testVideoOptionsReturnToMenu() {

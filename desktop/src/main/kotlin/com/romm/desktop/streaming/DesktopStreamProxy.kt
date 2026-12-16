@@ -48,6 +48,8 @@ internal class DesktopStreamProxy(
     private val onSlotControl: (isSave: Boolean, slot: Int) -> Pair<Boolean, String>,
     private val onBitrateSelected: (kbps: Int?) -> Unit,
     private val onPauseShortcutUpdated: (com.romm.androidtv.controller.config.StreamPauseShortcut) -> Unit = {},
+    private val onQueryDisplayMode: () -> Boolean? = { null },
+    private val onDisplayModeToggle: (fullscreen: Boolean?) -> Pair<Boolean, Boolean> = { false to (it ?: true) },
     private val onExit: (save: Boolean) -> Unit,
 ) : Closeable {
 
@@ -173,12 +175,31 @@ internal class DesktopStreamProxy(
             writeJson(output, 403, """{"ok":false,"message":"Forbidden"}""")
             return
         }
+        if (pathOnly == "/__rommulus/api/display-mode" && method.equals("GET", ignoreCase = true)) {
+            val current = runCatching { onQueryDisplayMode() }.getOrNull()
+            if (current != null) {
+                writeJson(output, 200, """{"ok":true,"fullscreen":$current}""")
+            } else {
+                writeJson(output, 200, """{"ok":false}""")
+            }
+            return
+        }
         if (!method.equals("POST", ignoreCase = true)) {
             writeJson(output, 405, """{"ok":false,"message":"Method Not Allowed"}""")
             return
         }
         val body = bodyBytes.toString(Charsets.UTF_8)
         when (pathOnly) {
+            "/__rommulus/api/display-mode" -> {
+                val explicitFullscreen = when {
+                    Regex(""""fullscreen"\s*:\s*true""").containsMatchIn(body) -> true
+                    Regex(""""fullscreen"\s*:\s*false""").containsMatchIn(body) -> false
+                    else -> null
+                }
+                val (ok, currentFullscreen) = runCatching { onDisplayModeToggle(explicitFullscreen) }
+                    .getOrElse { false to (explicitFullscreen ?: true) }
+                writeJson(output, 200, """{"ok":$ok,"fullscreen":$currentFullscreen}""")
+            }
             "/__rommulus/api/state" -> {
                 val isSave = Regex(""""action"\s*:\s*"save"""").containsMatchIn(body)
                 val slot = Regex(""""slot"\s*:\s*(\d+)""").find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 1

@@ -3,12 +3,14 @@ package com.romm.desktop.player
 import com.romm.androidtv.storage.TestAppPaths
 import com.romm.androidtv.storage.firmwareDir
 import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
@@ -16,6 +18,9 @@ import java.util.concurrent.TimeUnit
 
 @DisplayName("ProcessBuilderPlayerLauncher — allowed-cores derivation")
 class PlayerProcessLauncherTest {
+
+    private val supportsPosix: Boolean =
+        FileSystems.getDefault().supportedFileAttributeViews().contains("posix")
 
     // ---------------------------------------------------------------- deriveAllowedCores
 
@@ -53,8 +58,8 @@ class PlayerProcessLauncherTest {
 
     @Test
     fun `scanInstalledCoreIds extracts sorted core ids from core shared libraries`(@TempDir dir: Path) {
-        Files.write(dir.resolve("libgambatte_core.so"), byteArrayOf(0))
-        Files.write(dir.resolve("libfoo.so"), byteArrayOf(0))
+        Files.write(dir.resolve(coreLibraryFileNames("gambatte")[1]), byteArrayOf(0))
+        Files.write(dir.resolve(coreLibraryFileNames("foo").first()), byteArrayOf(0))
         Files.write(dir.resolve("notes.txt"), byteArrayOf(0))
 
         assertThat(scanInstalledCoreIds(dir)).containsExactly("foo", "gambatte")
@@ -67,26 +72,29 @@ class PlayerProcessLauncherTest {
 
     @Test
     fun `deriveAllowedCores recovers test_core from the lossy CMake suffix strip`(@TempDir dir: Path) {
-        // The scan strips the CMake `_core` suffix (libtest_core.so → "test"); the derivation
-        // must recover the manifest's test_core entry so the fallback stays allowlisted.
-        Files.write(dir.resolve("libtest_core.so"), byteArrayOf(0))
+        // The scan strips the CMake `_core` suffix (libtest_core.so / test_core.dll → "test");
+        // the derivation must recover the manifest's test_core entry so the fallback stays allowlisted.
+        Files.write(dir.resolve(coreLibraryFileNames("test_core").first()), byteArrayOf(0))
 
         assertThat(deriveAllowedCores(scanInstalledCoreIds(dir))).isEqualTo("test_core=1")
     }
 
     @Test
     fun `player resolution uses the first executable on PATH`(@TempDir dir: Path) {
-        val bundled = Files.createDirectories(dir.resolve("bundle-bin")).resolve("rommulus_player")
-        val later = Files.createDirectories(dir.resolve("later-bin")).resolve("rommulus_player")
+        val binName = ProcessBuilderPlayerLauncher.defaultPlayerBinaryName()
+        val bundled = Files.createDirectories(dir.resolve("bundle-bin")).resolve(binName)
+        val later = Files.createDirectories(dir.resolve("later-bin")).resolve(binName)
         Files.writeString(bundled, "bundled")
         Files.writeString(later, "later")
-        val executablePermissions = setOf(
-            PosixFilePermission.OWNER_READ,
-            PosixFilePermission.OWNER_WRITE,
-            PosixFilePermission.OWNER_EXECUTE,
-        )
-        Files.setPosixFilePermissions(bundled, executablePermissions)
-        Files.setPosixFilePermissions(later, executablePermissions)
+        if (supportsPosix) {
+            val executablePermissions = setOf(
+                PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,
+                PosixFilePermission.OWNER_EXECUTE,
+            )
+            Files.setPosixFilePermissions(bundled, executablePermissions)
+            Files.setPosixFilePermissions(later, executablePermissions)
+        }
 
         val result = findExecutableOnPath(
             "rommulus_player",
@@ -98,6 +106,7 @@ class PlayerProcessLauncherTest {
 
     @Test
     fun `player resolution ignores non-executable PATH entries`(@TempDir dir: Path) {
+        assumeTrue(supportsPosix, "Executable permission bit requires a POSIX filesystem")
         val nonExecutable = Files.createDirectories(dir.resolve("bin")).resolve("rommulus_player")
         Files.writeString(nonExecutable, "not executable")
 
@@ -145,7 +154,7 @@ class PlayerProcessLauncherTest {
             sessionId = sessionId,
             coreId = "gambatte",
             coreBuildRevision = "96174369b3c30d9fc57c926fa3379c273dc6a9a5",
-            corePath = coresDir.resolve("libgambatte_core.so").toString(),
+            corePath = coresDir.resolve(coreLibraryFileNames("gambatte")[1]).toString(),
             contentPath = "",
             contentHash = "",
             systemDir = paths.firmwareDir().toString(),
@@ -160,7 +169,7 @@ class PlayerProcessLauncherTest {
         val paths = TestAppPaths(dir)
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte_core.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(coreLibraryFileNames("gambatte")[1]), byteArrayOf(0))
         val capturedEnv = Array<Map<String, String>?>(1) { null }
         val launcher = capturingLauncher(dir, paths, dir.resolve("journals"), capturedEnv)
 
@@ -177,8 +186,8 @@ class PlayerProcessLauncherTest {
         val paths = TestAppPaths(dir)
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte_core.so"), byteArrayOf(0))
-        Files.write(coresDir.resolve("libtest_core.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(coreLibraryFileNames("gambatte")[1]), byteArrayOf(0))
+        Files.write(coresDir.resolve(coreLibraryFileNames("test_core").first()), byteArrayOf(0))
         val capturedEnv = Array<Map<String, String>?>(1) { null }
         val launcher = capturingLauncher(dir, paths, dir.resolve("journals"), capturedEnv)
 
@@ -205,6 +214,7 @@ class PlayerProcessLauncherTest {
 
     @Test
     fun `player output larger than a pipe cannot block exit observation or reconciliation`(@TempDir dir: Path) {
+        assumeTrue(supportsPosix, "POSIX shell synthetic player script")
         val paths = TestAppPaths(dir)
         val journalsRoot = paths.stateDir.resolve("journals")
         val syntheticPlayer = dir.resolve("synthetic-player.sh")
@@ -301,12 +311,15 @@ class PlayerProcessLauncherTest {
         val logFile = journalsRoot.resolve(sessionId).resolve("player.log")
         assertThat(Files.exists(logFile)).isTrue()
         assertThat(Files.readString(logFile)).contains("[pre-launch]").contains("spawn refused (test)")
-        assertThat(Files.getPosixFilePermissions(logFile))
-            .containsExactlyInAnyOrder(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+        if (supportsPosix) {
+            assertThat(Files.getPosixFilePermissions(logFile))
+                .containsExactlyInAnyOrder(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
+        }
     }
 
     @Test
     fun `player output is captured to the per-session log and stays bounded`(@TempDir dir: Path) {
+        assumeTrue(supportsPosix, "POSIX shell synthetic player script")
         val paths = TestAppPaths(dir)
         val journalsRoot = paths.stateDir.resolve("journals")
         val syntheticPlayer = dir.resolve("chatty-player.sh")

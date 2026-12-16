@@ -2,29 +2,36 @@
 
 #include "romm_test.h"
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
-#include <unistd.h>
 
 namespace {
 
 void checkMetadata(const std::string& contents, const std::string& expectedHash) {
-    char path[] = "/tmp/romm-save-metadata-XXXXXX";
-    const int fd = mkstemp(path);
-    CHECK(fd >= 0);
-    if (fd < 0) return;
+    static int counter = 0;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto file = std::filesystem::temp_directory_path() /
+                      ("romm-save-metadata-" + std::to_string(stamp) + "-" +
+                       std::to_string(++counter) + ".srm");
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        CHECK(static_cast<bool>(out));
+        if (!out) return;
+        out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        CHECK(static_cast<bool>(out));
+    }
 
-    const ssize_t written = write(fd, contents.data(), contents.size());
-    CHECK_EQ(written, static_cast<ssize_t>(contents.size()));
-    CHECK_EQ(close(fd), 0);
-
-    const auto metadata = romm::player::readSaveMetadata(path);
+    const auto metadata = romm::player::readSaveMetadata(file.generic_string());
     CHECK(metadata.has_value());
     if (metadata) {
         CHECK_EQ(metadata->size, static_cast<int64_t>(contents.size()));
         CHECK_EQ(metadata->sha256, expectedHash);
     }
-    CHECK_EQ(unlink(path), 0);
+    std::error_code ec;
+    CHECK(std::filesystem::remove(file, ec) && !ec);
 }
 
 }  // namespace

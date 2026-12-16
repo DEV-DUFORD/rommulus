@@ -29,13 +29,36 @@ if(NOT EXISTS "${LRPS2_DIR}/bin/resources/GameIndex.yaml")
         "lrps2 GameIndex.yaml is missing. Run: git submodule update --init --recursive")
 endif()
 
+set(LRPS2_BUILD_PARALLEL_JOBS "2" CACHE STRING
+    "Parallel job count for the lrps2 libretro core build.")
+
 set(LRPS2_BUILD_DIR ${CMAKE_CURRENT_BINARY_DIR}/lrps2-build)
-set(LRPS2_CORE_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/liblrps2_core.so)
+if(WIN32)
+    set(LRPS2_PLATFORM win)
+    set(LRPS2_BUILT_LIB pcsx2_libretro.dll)
+    set(LRPS2_CORE_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/liblrps2_core.dll)
+else()
+    set(LRPS2_PLATFORM unix)
+    set(LRPS2_BUILT_LIB pcsx2_libretro.so)
+    set(LRPS2_CORE_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/liblrps2_core.so)
+endif()
 set(LRPS2_ASSET_OUTPUT
     ${CMAKE_CURRENT_BINARY_DIR}/share/rommulus/lrps2/resources)
 find_program(LRPS2_C_COMPILER gcc REQUIRED)
 find_program(LRPS2_CXX_COMPILER g++ REQUIRED)
 find_program(LRPS2_GIT git REQUIRED)
+find_program(LRPS2_MAKE make REQUIRED)
+
+if(CMAKE_C_COMPILER_LAUNCHER)
+    set(LRPS2_CC_CMD "${CMAKE_C_COMPILER_LAUNCHER} ${LRPS2_C_COMPILER}")
+else()
+    set(LRPS2_CC_CMD "${LRPS2_C_COMPILER}")
+endif()
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+    set(LRPS2_CXX_CMD "${CMAKE_CXX_COMPILER_LAUNCHER} ${LRPS2_CXX_COMPILER}")
+else()
+    set(LRPS2_CXX_CMD "${LRPS2_CXX_COMPILER}")
+endif()
 
 ExternalProject_Add(lrps2_core
     SOURCE_DIR ${LRPS2_DIR}
@@ -95,16 +118,16 @@ ExternalProject_Add(lrps2_core
     # unbounded -j on a standard 4-core/16GB CI runner reliably OOM-kills
     # cc1plus once several of them compile at once.
     BUILD_COMMAND
-        make -C <SOURCE_DIR> platform=unix
-        CC=${LRPS2_C_COMPILER}
-        CXX=${LRPS2_CXX_COMPILER}
+        ${LRPS2_MAKE} -C <SOURCE_DIR> platform=${LRPS2_PLATFORM}
+        "CC=${LRPS2_CC_CMD}"
+        "CXX=${LRPS2_CXX_CMD}"
         HAVE_VULKAN=0
         HAVE_OPENGL=1
         HAVE_CHD=1
-        -j2
+        -j${LRPS2_BUILD_PARALLEL_JOBS}
     INSTALL_COMMAND
         ${CMAKE_COMMAND} -E copy_if_different
-        <SOURCE_DIR>/pcsx2_libretro.so
+        <SOURCE_DIR>/${LRPS2_BUILT_LIB}
         ${LRPS2_CORE_OUTPUT}
     BUILD_BYPRODUCTS ${LRPS2_CORE_OUTPUT}
     USES_TERMINAL_BUILD TRUE

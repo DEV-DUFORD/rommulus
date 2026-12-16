@@ -1,0 +1,2 @@
+// Primary application icon (ID 1 is used by Explorer, shortcuts, and taskbar).
+1 ICON "rommulus.ico"

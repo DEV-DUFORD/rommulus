@@ -4,6 +4,12 @@
 #include <algorithm>
 #include <chrono>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace romm {
 
@@ -45,7 +51,7 @@ public:
         const auto delayedStart = nextFrameTime_ +
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(frameDelay);
         if (now < delayedStart) {
-            std::this_thread::sleep_until(delayedStart);
+            sleepUntilPrecise(delayedStart);
         }
         nextFrameTime_ += duration;
     }
@@ -65,6 +71,38 @@ public:
     std::chrono::steady_clock::time_point nextFrameTime() const { return nextFrameTime_; }
 
 private:
+    static void sleepUntilPrecise(std::chrono::steady_clock::time_point deadline) {
+#ifdef _WIN32
+        // Default Windows Sleep / sleep_until granularity is ~15.6 ms, which
+        // causes severe 60 FPS frame-pacing jitter. A high-resolution waitable
+        // timer achieves ~0.5 ms wakeups without changing global timer ticks.
+        auto remaining = deadline - std::chrono::steady_clock::now();
+        if (remaining <= std::chrono::steady_clock::duration::zero()) return;
+        thread_local struct HighResTimer {
+            HANDLE handle = CreateWaitableTimerExW(
+                nullptr, nullptr,
+                CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS);
+            ~HighResTimer() {
+                if (handle != nullptr) CloseHandle(handle);
+            }
+        } timer;
+        if (timer.handle != nullptr) {
+            const auto ticks100ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count() / 100;
+            if (ticks100ns > 0) {
+                LARGE_INTEGER dueTime{};
+                dueTime.QuadPart = -ticks100ns;
+                if (SetWaitableTimerEx(timer.handle, &dueTime, 0, nullptr, nullptr, nullptr, 0)) {
+                    WaitForSingleObject(timer.handle, INFINITE);
+                    return;
+                }
+            }
+        }
+#endif
+        std::this_thread::sleep_until(deadline);
+    }
+
     static constexpr std::chrono::duration<double> safetyMargin_{0.002};
     static constexpr std::chrono::duration<double> maxFrameDelay_{0.006};
 

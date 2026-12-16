@@ -8,9 +8,19 @@
 // path that exists as a symlink is rejected outright.
 #include "native/player/validation.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#else
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <fstream>
 #include <optional>
@@ -29,6 +39,58 @@ std::optional<T> reject(std::string* error, const std::string& message) {
 ValidationOutcome fail(const std::string& message) {
     return ValidationOutcome{false, message};
 }
+
+#ifdef _WIN32
+
+std::wstring utf8ToWide(const std::string& utf8) {
+    if (utf8.empty()) return std::wstring();
+    const int needed = MultiByteToWideChar(
+        CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return std::wstring();
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), needed);
+    return wide;
+}
+
+std::string wideToUtf8(const std::wstring& wide) {
+    if (wide.empty()) return std::string();
+    const int needed = WideCharToMultiByte(
+        CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return std::string();
+    std::string utf8(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8.data(), needed,
+        nullptr, nullptr);
+    return utf8;
+}
+
+std::string toLowerAscii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool isSymlink(const std::string& path) {
+    const std::wstring wide = utf8ToWide(path);
+    if (wide.empty()) return false;
+    const DWORD attrs = GetFileAttributesW(wide.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+bool isWithinRoot(const std::string& canonicalPath,
+                  const std::string& canonicalRoot) {
+    const std::string p = toLowerAscii(canonicalPath);
+    const std::string r = toLowerAscii(canonicalRoot);
+    if (p == r) return true;
+    if (!r.empty() && r.back() == '/') {
+        return p.rfind(r, 0) == 0;
+    }
+    return p.rfind(r + "/", 0) == 0;
+}
+
+#else
 
 std::vector<std::string> splitPath(const std::string& path) {
     std::vector<std::string> parts;
@@ -74,12 +136,52 @@ bool isWithinRoot(const std::string& canonicalPath,
     return canonicalPath.rfind(canonicalRoot + "/", 0) == 0;
 }
 
+#endif
+
 }  // namespace
 
 std::optional<std::string> canonicalPath(const std::string& path,
                                          std::string* error) {
     if (path.empty()) return reject<std::string>(error, "empty path");
 
+#ifdef _WIN32
+    const std::wstring wide = utf8ToWide(path);
+    if (wide.empty()) return reject<std::string>(error, "invalid UTF-8 path");
+    std::error_code ec;
+    std::filesystem::path absPath = std::filesystem::absolute(std::filesystem::path(wide), ec);
+    if (ec) return reject<std::string>(error, "cannot resolve absolute path: " + ec.message());
+    absPath = absPath.lexically_normal();
+
+    // Find deepest existing ancestor, canonicalize it (resolving symlinks and
+    // junctions), then re-append any not-yet-existing tail components.
+    std::vector<std::filesystem::path> tail;
+    std::filesystem::path probe = absPath;
+    while (!probe.empty()) {
+        std::error_code existsEc;
+        if (std::filesystem::exists(probe, existsEc) && !existsEc) break;
+        const auto parent = probe.parent_path();
+        if (parent == probe) break;
+        tail.push_back(probe.filename());
+        probe = parent;
+    }
+
+    std::filesystem::path resolved = std::filesystem::canonical(probe, ec);
+    if (ec) {
+        return reject<std::string>(error, "cannot canonicalize: " + wideToUtf8(probe.wstring()));
+    }
+    for (auto it = tail.rbegin(); it != tail.rend(); ++it) {
+        if (!it->empty() && *it != L".") {
+            resolved /= *it;
+        }
+    }
+    std::string normalized = wideToUtf8(resolved.generic_wstring());
+    // Strip trailing slash unless this is a drive root like "C:/" or "/".
+    while (normalized.size() > 1 && normalized.back() == '/' &&
+           !(normalized.size() == 3 && normalized[1] == ':')) {
+        normalized.pop_back();
+    }
+    return normalized;
+#else
     std::string absolute;
     if (path[0] == '/') {
         absolute = path;
@@ -128,6 +230,7 @@ std::optional<std::string> canonicalPath(const std::string& path,
         canonical += parts[i];
     }
     return canonical;
+#endif
 }
 
 // sessionId must be a safe identifier before any lock-path is built from it.
@@ -224,6 +327,19 @@ ValidationOutcome validateRequest(const PlayerRequest& request,
 
 ValidationOutcome validateRequestFile(const std::string& requestPath,
                                       const PlayerConfig& config) {
+#ifdef _WIN32
+    const std::wstring wide = utf8ToWide(requestPath);
+    if (wide.empty()) return fail("request file missing or unreadable: " + requestPath);
+    const DWORD attrs = GetFileAttributesW(wide.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+        return fail("request file missing or unreadable: " + requestPath);
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        return fail("request file must not be a symlink");
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        return fail("request file must be a regular file");
+
+    std::ifstream in(std::filesystem::path(wide), std::ios::binary);
+#else
     struct stat st {};
     if (lstat(requestPath.c_str(), &st) != 0)
         return fail("request file missing or unreadable: " + requestPath);
@@ -237,6 +353,7 @@ ValidationOutcome validateRequestFile(const std::string& requestPath,
         return fail("request file is world-writable");
 
     std::ifstream in(requestPath, std::ios::binary);
+#endif
     if (!in) return fail("cannot open request file: " + requestPath);
     std::ostringstream buffer;
     buffer << in.rdbuf();

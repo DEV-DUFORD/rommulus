@@ -358,12 +358,169 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  windows-x86_64:
+    name: Build Windows installer & portable zip
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      SDL_VERSION: 3.4.14
+      SDL_SHA256: 30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1500M
+      CCACHE_COMPRESS: "1"
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up MSYS2 UCRT64 toolchain
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            make
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ccache
+          key: windows-ccache-ucrt64-${{ needs.prepare.outputs.source_sha }}
+          restore-keys: |
+            windows-ccache-ucrt64-
+
+      - name: Restore cached SDL3
+        id: sdl-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/sdl-install
+          key: windows-sdl3-${{ env.SDL_VERSION }}-ucrt64-static-v1
+
+      - name: Build static SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+          $archive = Join-Path $env:RUNNER_TEMP "SDL3-$env:SDL_VERSION.tar.gz"
+          $srcDir = Join-Path $env:RUNNER_TEMP "sdl3-src"
+          New-Item -ItemType Directory -Force -Path $srcDir | Out-Null
+          curl.exe -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-$env:SDL_VERSION.tar.gz" -o $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:SDL_SHA256) { throw "SDL3 SHA-256 mismatch: $actual" }
+          & "C:\Windows\System32\tar.exe" -xzf $archive -C $srcDir --strip-components=1
+          $sdlInstall = ($env:GITHUB_WORKSPACE -replace '\\', '/') + "/build/sdl-install"
+          cmake -S $srcDir -B build/sdl -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache `
+            "-DCMAKE_INSTALL_PREFIX=$sdlInstall" `
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build build/sdl -j 4
+          cmake --install build/sdl
+          Remove-Item -Recurse -Force build/sdl, $srcDir, $archive -ErrorAction SilentlyContinue
+
+      - name: Build Windows player and libretro cores
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+          ccache -z
+          $sdlInstall = ($env:GITHUB_WORKSPACE -replace '\\', '/') + "/build/sdl-install"
+          cmake -S native/player -B build/player -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+            "-DCMAKE_PREFIX_PATH=$sdlInstall" `
+            -DDOLPHIN_BUILD_PARALLEL_JOBS=2 `
+            -DLRPS2_BUILD_PARALLEL_JOBS=2
+          cmake --build build/player -j 4
+          ccache -s
+
+      - name: Apply desktop release version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $mainKt = "desktop\src\main\kotlin\com\romm\desktop\Main.kt"
+          $content = Get-Content $mainKt -Raw
+          $updated = [regex]::Replace($content, 'private const val APP_VERSION = "[^"]+"', "private const val APP_VERSION = `"$env:VERSION`"")
+          if ($updated -notmatch [regex]::Escape("APP_VERSION = `"$env:VERSION`"")) {
+            throw "Failed to apply APP_VERSION=$env:VERSION in $mainKt"
+          }
+          [System.IO.File]::WriteAllText((Resolve-Path $mainKt).Path, $updated, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Build desktop jar and jlink runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\gradlew.bat --no-daemon -c settings-desktop-only.gradle.kts :desktop:jar :desktop:copyRuntimeClasspath
+          $jlink = Join-Path (Split-Path (Get-Command java).Source) "jlink.exe"
+          & $jlink `
+            --add-modules java.base,java.datatransfer,java.desktop,java.logging,java.management,java.naming,java.net.http,java.prefs,java.sql,java.xml,jdk.crypto.ec,jdk.unsupported `
+            --output build/runtime `
+            --strip-debug --no-header-files --no-man-pages
+
+      - name: Package portable Windows zip and installer exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\packaging\build-windows-zip.ps1 -Version "$env:VERSION" -OutDir "dist"
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue)) {
+            choco install innosetup --no-progress -y
+          }
+          .\packaging\build-windows-installer.ps1 -Version "$env:VERSION" -OutDir "dist"
+
+      - name: Verify Windows release artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "dist\rommulus-$env:VERSION-windows-x86_64.zip"
+          $setup = "dist\rommulus-$env:VERSION-windows-x86_64-setup.exe"
+          foreach ($f in @($zip, "$zip.sha256", $setup, "$setup.sha256")) {
+            if (-not (Test-Path $f)) { throw "Missing Windows release artifact: $f" }
+          }
+          if ((Get-Item $zip).Length -lt 50MB) { throw "Portable zip unexpectedly small: $zip" }
+          if ((Get-Item $setup).Length -lt 50MB) { throw "Installer exe unexpectedly small: $setup" }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x86_64-release
+          path: |
+            dist/*-windows-x86_64.zip
+            dist/*-windows-x86_64.zip.sha256
+            dist/*-windows-x86_64-setup.exe
+            dist/*-windows-x86_64-setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
       - prepare
       - android
       - linux-x86_64
+      - windows-x86_64
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -423,7 +580,13 @@ jobs:
           aab="release-artifacts/rommulus-$VERSION-arm.aab"
           appimage="release-artifacts/rommulus-$VERSION-linux-x86_64.AppImage"
           checksum="$appimage.sha256"
-          [ -f "$apk" ] && [ -f "$aab" ] && [ -f "$appimage" ] && [ -f "$checksum" ]
+          win_setup="release-artifacts/rommulus-$VERSION-windows-x86_64-setup.exe"
+          win_setup_sha="$win_setup.sha256"
+          win_zip="release-artifacts/rommulus-$VERSION-windows-x86_64.zip"
+          win_zip_sha="$win_zip.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha"; do
+            [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
+          done
           release_args=()
           if [[ "$PRERELEASE" == "true" ]]; then
             release_args+=(--prerelease)
@@ -433,6 +596,10 @@ jobs:
             "$aab" \
             "$appimage" \
             "$checksum" \
+            "$win_setup" \
+            "$win_setup_sha" \
+            "$win_zip" \
+            "$win_zip_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \

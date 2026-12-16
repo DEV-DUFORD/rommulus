@@ -231,7 +231,7 @@ class GameDetailLaunchStateTest {
     private fun installGenesisPlusGx(paths: AppPaths) {
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgenesis_plus_gx.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("genesis_plus_gx").first()), byteArrayOf(0))
     }
 
     /** Minimal coordinator for the state-machine tests (no launch happens in most of them). */

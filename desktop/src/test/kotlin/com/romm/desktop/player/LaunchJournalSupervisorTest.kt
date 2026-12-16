@@ -650,7 +650,11 @@ class LaunchJournalSupervisorTest {
         val evil = tempDir.resolve("outside.srm")
         Files.write(evil, "EVIL".toByteArray())
         Files.deleteIfExists(session.candidateSavePath)
-        Files.createSymbolicLink(session.candidateSavePath, evil)
+        try {
+            Files.createSymbolicLink(session.candidateSavePath, evil)
+        } catch (e: java.nio.file.FileSystemException) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "Symlinks require privilege on Windows: ${e.message}")
+        }
 
         // Even with a result whose hash/size match the symlink target...
         val result = PlayerResult(

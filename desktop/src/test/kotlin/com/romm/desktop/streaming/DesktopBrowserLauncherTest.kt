@@ -45,6 +45,7 @@ class DesktopBrowserLauncherTest {
             screenSize = 1280 to 800,
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -88,6 +89,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -122,6 +124,7 @@ class DesktopBrowserLauncherTest {
             screenSize = 1280 to 800,
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -147,6 +150,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "gamescope"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -166,6 +170,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = emptyList(),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -189,6 +194,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "gamescope"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -261,7 +267,9 @@ class DesktopBrowserLauncherTest {
 
     @Test
     fun `hasActiveAppWindow tracks live browser processes and clears after exit`() {
-        val proc = ProcessBuilder("/bin/sh", "-c", "sleep 5").start()
+        val isWin = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+        val cmd = if (isWin) listOf("cmd", "/c", "ping", "-n", "6", "127.0.0.1") else listOf("/bin/sh", "-c", "sleep 5")
+        val proc = ProcessBuilder(cmd).start()
         try {
             DesktopBrowserLauncher.trackAppWindow(proc)
             assertThat(DesktopBrowserLauncher.hasActiveAppWindow()).isTrue()
@@ -270,5 +278,44 @@ class DesktopBrowserLauncherTest {
             proc.waitFor()
         }
         assertThat(DesktopBrowserLauncher.hasActiveAppWindow()).isFalse()
+    }
+
+    @Test
+    fun `remoteDebuggingPort attaches isolated profile and CDP flag to native Chromium`() {
+        val binDir = tempDir.resolve("bin").toFile()
+        val homeDir = tempDir.resolve("home").toFile().apply { mkdirs() }
+        createExecutable(binDir, "google-chrome")
+
+        val uri = URI("http://127.0.0.1:50000/room")
+        val plan = DesktopBrowserLauncher.resolveAppWindowLaunchPlan(
+            safeUri = uri,
+            fullscreen = true,
+            env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
+            pathDirs = listOf(binDir),
+            flatpakBinDirs = emptyList(),
+            osName = "Linux",
+            remoteDebuggingPort = 43210,
+        )
+
+        assertThat(plan).isNotNull
+        assertThat(plan!!.remoteDebuggingPort).isEqualTo(43210)
+        assertThat(plan.profileDir).isEqualTo(File(homeDir, ".cache/rommulus/stream-browser-profile"))
+        assertThat(plan.command).contains("--remote-debugging-port=43210")
+        assertThat(plan.command).anyMatch { it.startsWith("--user-data-dir=") }
+    }
+
+    @Test
+    fun `CDP JSON helpers parse debugger URL, page target id, windowId, and windowState`() {
+        val versionJson = """{"Browser":"Chrome/158.0","webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/browser/abc"}"""
+        assertThat(DesktopBrowserWindowController.parseWebSocketDebuggerUrl(versionJson))
+            .isEqualTo("ws://127.0.0.1:9222/devtools/browser/abc")
+
+        val listJson = """[{"id":"w1","type":"worker"},{"id":"PAGE42","type":"page","title":"Stream"}]"""
+        assertThat(DesktopBrowserWindowController.parseFirstPageTargetId(listJson))
+            .isEqualTo("PAGE42")
+
+        val winJson = """{"id":1,"result":{"windowId":777,"bounds":{"windowState":"fullscreen"}}}"""
+        assertThat(DesktopBrowserWindowController.parseWindowId(winJson)).isEqualTo(777L)
+        assertThat(DesktopBrowserWindowController.parseWindowState(winJson)).isEqualTo("fullscreen")
     }
 }

@@ -73,10 +73,11 @@ enum class PauseMenuEffect {
     kQuit,                 // Quit was confirmed: checkpoint and exit the session cleanly.
     // A Video Options toggle changed: apply the menu's NEW state for that
     // setting to the video sink (read it back via scanlinesEnabled() /
-    // integerScalingEnabled() / sharpFilterEnabled()).
+    // integerScalingEnabled() / sharpFilterEnabled() / fullscreenEnabled()).
     kToggleScanlines,
     kToggleIntegerScaling,
     kToggleSharpFilter,
+    kToggleFullscreen,
     kCycleController,
     // A slot row was confirmed in kPhysicalBindings: start capturing a new
     // binding for selection() (the capture coordinator; the menu is now in
@@ -105,11 +106,12 @@ public:
     static constexpr int kConfirmYes = 0;
     static constexpr int kConfirmNo = 1;
     // Toggle-row indices while in kVideoOptions, in the same order as
-    // Android's VideoOptionsDialog.
-    static constexpr int kVideoOptionCount = 3;
+    // Android's VideoOptionsDialog plus the desktop Fullscreen toggle.
+    static constexpr int kVideoOptionCount = 4;
     static constexpr int kScanlinesItem = 0;
     static constexpr int kIntegerScalingItem = 1;
     static constexpr int kSharpFilterItem = 2;
+    static constexpr int kFullscreenItem = 3;
     // Maximum selection indices while in kPhysicalBindings: the 16 RetroPad
     // slots followed by the Reset Controller and Clear Mappings actions.
     static constexpr int kBindingSlotCount = kRetroPadSlotCount;
@@ -183,14 +185,17 @@ public:
 
     // The Video Options toggle states. The menu owns them so the overlay can
     // draw ON/OFF; the caller seeds them from the launch request and applies
-    // each kToggle* effect back to the video sink.
+    // each kToggle* effect back to the video sink / window.
     bool scanlinesEnabled() const { return scanlinesEnabled_; }
     bool integerScalingEnabled() const { return integerScalingEnabled_; }
     bool sharpFilterEnabled() const { return sharpFilterEnabled_; }
-    void setVideoToggles(bool scanlines, bool integerScaling, bool sharpFilter) {
+    bool fullscreenEnabled() const { return fullscreenEnabled_; }
+    void setVideoToggles(bool scanlines, bool integerScaling, bool sharpFilter,
+                         bool fullscreen = false) {
         scanlinesEnabled_ = scanlines;
         integerScalingEnabled_ = integerScaling;
         sharpFilterEnabled_ = sharpFilter;
+        fullscreenEnabled_ = fullscreen;
     }
 
     static const char* itemLabel(int index);
@@ -337,8 +342,11 @@ private:
                 case kSharpFilterItem:
                     sharpFilterEnabled_ = !sharpFilterEnabled_;
                     return PauseMenuEffect::kToggleSharpFilter;
+                case kFullscreenItem:
+                    fullscreenEnabled_ = !fullscreenEnabled_;
+                    return PauseMenuEffect::kToggleFullscreen;
                 default:
-                    break;  // unreachable: the submenu only has these three rows
+                    break;  // unreachable: the submenu only has these four rows
             }
         }
         return PauseMenuEffect::kNone;
@@ -472,6 +480,7 @@ private:
     bool scanlinesEnabled_ = false;
     bool integerScalingEnabled_ = false;
     bool sharpFilterEnabled_ = false;
+    bool fullscreenEnabled_ = false;
 };
 
 inline const char* PauseMenu::itemLabel(int index) {
@@ -501,6 +510,7 @@ inline const char* PauseMenu::videoOptionLabel(int index) {
         case kScanlinesItem: return "Scanlines";
         case kIntegerScalingItem: return "Integer Scaling";
         case kSharpFilterItem: return "Sharp Filter";
+        case kFullscreenItem: return "Fullscreen";
         default: return "";
     }
 }

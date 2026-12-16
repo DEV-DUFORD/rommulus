@@ -178,14 +178,20 @@ std::vector<unsigned char> readFile(const std::filesystem::path& path) {
 std::vector<std::filesystem::path> fontCandidates() {
     std::vector<std::filesystem::path> paths;
     if (const char* base = SDL_GetBasePath(); base != nullptr) {
+        paths.emplace_back(std::filesystem::path(base) / "share/rommulus/font.ttf");
         paths.emplace_back(std::filesystem::path(base) / "../share/rommulus/font.ttf");
     }
 #ifdef ROMM_PAUSE_FONT_PATH
     paths.emplace_back(ROMM_PAUSE_FONT_PATH);
 #endif
+#ifdef _WIN32
+    paths.emplace_back("C:/Windows/Fonts/segoeui.ttf");
+    paths.emplace_back("C:/Windows/Fonts/arial.ttf");
+#else
     paths.emplace_back("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf");
     paths.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     paths.emplace_back("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf");
+#endif
     return paths;
 }
 
@@ -410,7 +416,8 @@ void drawButton(
 bool toggleState(const PauseMenu& menu, int index) {
     if (index == PauseMenu::kScanlinesItem) return menu.scanlinesEnabled();
     if (index == PauseMenu::kIntegerScalingItem) return menu.integerScalingEnabled();
-    return menu.sharpFilterEnabled();
+    if (index == PauseMenu::kSharpFilterItem) return menu.sharpFilterEnabled();
+    return menu.fullscreenEnabled();
 }
 
 const char* videoDescription(int index) {
@@ -421,6 +428,8 @@ const char* videoDescription(int index) {
             return "Scales by a clean integer factor for crisp, aspect-correct pixels.";
         case PauseMenu::kSharpFilterItem:
             return "Uses nearest-neighbor scaling to keep pixel art crisp.";
+        case PauseMenu::kFullscreenItem:
+            return "Switches between fullscreen and a resizable window.";
         default:
             return "";
     }
@@ -543,6 +552,9 @@ const char* artworkNameForCore(const char* coreId) {
 std::vector<std::filesystem::path> artworkCandidates(const char* fileName) {
     std::vector<std::filesystem::path> paths;
     if (const char* base = SDL_GetBasePath(); base != nullptr) {
+        paths.emplace_back(
+            std::filesystem::path(base) / "share/rommulus/controllers" / fileName
+        );
         paths.emplace_back(
             std::filesystem::path(base) / "../share/rommulus/controllers" / fileName
         );
@@ -796,7 +808,7 @@ void PauseOverlay::draw(
 
     if (menu.state() == PauseMenuState::kVideoOptions) {
         const float panelW = std::min(dp(540.0f), W - dp(32.0f));
-        const float panelH = std::min(dp(474.0f), H - dp(24.0f));
+        const float panelH = std::min(dp(536.0f), H - dp(24.0f));
         const float x = (W - panelW) * 0.5f;
         const float y = (H - panelH) * 0.5f;
         strokeRoundedRect(renderer, x, y, panelW, panelH, dp(16), std::max(1.0f, dp(1)),
@@ -804,24 +816,24 @@ void PauseOverlay::draw(
 
         const float titleSize = dp(24);
         const char* title = "Video Options";
-        drawText(renderer, x + (panelW - textWidth(title, titleSize)) * 0.5f, y + dp(27),
+        drawText(renderer, x + (panelW - textWidth(title, titleSize)) * 0.5f, y + dp(25),
                  title, titleSize, kTextPrimary.r, kTextPrimary.g, kTextPrimary.b, 255);
 
         const float rowX = x + dp(28);
         const float rowW = panelW - dp(56);
-        const float rowH = dp(88);
-        float rowY = y + dp(76);
+        const float rowH = dp(80);
+        float rowY = y + dp(72);
         for (int i = 0; i < PauseMenu::kVideoOptionCount; ++i) {
             const bool selected = menu.selection() == i;
             if (selected) {
                 strokeRoundedRect(renderer, rowX, rowY, rowW, rowH, dp(8), dp(3),
                                   kRomm300, kNightLo);
             }
-            drawText(renderer, rowX + dp(18), rowY + dp(13),
+            drawText(renderer, rowX + dp(18), rowY + dp(11),
                      PauseMenu::videoOptionLabel(i), dp(16),
                      kTextPrimary.r, kTextPrimary.g, kTextPrimary.b, 255);
             const auto lines = wrapText(videoDescription(i), dp(12), rowW - dp(100));
-            float lineY = rowY + dp(39);
+            float lineY = rowY + dp(36);
             for (const std::string& line : lines) {
                 drawText(renderer, rowX + dp(18), lineY, line.c_str(), dp(12),
                          kTextSecondary.r, kTextSecondary.g, kTextSecondary.b, 255);
@@ -829,9 +841,9 @@ void PauseOverlay::draw(
             }
             drawSwitch(renderer, rowX + rowW - dp(66), rowY + (rowH - dp(28)) * 0.5f,
                        scale, toggleState(menu, i));
-            rowY += rowH + dp(12);
+            rowY += rowH + dp(10);
         }
-        drawButton(*this, renderer, rowX, y + panelH - dp(76), rowW, dp(48), "Return",
+        drawButton(*this, renderer, rowX, y + panelH - dp(72), rowW, dp(48), "Return",
                    scale, false);
         return;
     }

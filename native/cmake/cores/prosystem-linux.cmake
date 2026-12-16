@@ -77,13 +77,15 @@ target_compile_definitions(prosystem_core PRIVATE
 # (matches all prior core targets). Linked with upstream's own version script
 # so only the standard retro_* Libretro ABI is exported.
 # GNU-only linker flags (Linux per-core gate); Apple ld does not support them.
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
 target_link_options(prosystem_core PRIVATE
     "-Wl,--version-script=${PROSYSTEM_DIR}/link.T"
     "-Wl,--no-undefined"
 )
 endif()
 
+if(NOT WIN32)
 target_link_libraries(prosystem_core
     m
 )
+endif()

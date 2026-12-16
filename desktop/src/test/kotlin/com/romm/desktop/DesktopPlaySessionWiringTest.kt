@@ -81,11 +81,11 @@ class DesktopPlaySessionWiringTest {
         fileName = FILE_NAME,
     )
 
-    /** Installs `libgambatte.so` so the approved gb core resolves. */
+    /** Installs gambatte's host core library so the approved gb core resolves. */
     private fun installGambatte(paths: AppPaths) {
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte").first()), byteArrayOf(0))
     }
 
     /**

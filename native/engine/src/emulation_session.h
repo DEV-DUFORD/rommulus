@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -194,7 +195,16 @@ public:
     }
 
 private:
-    void runLoop();
+    struct CoreInitParams {
+        std::string contentPath;
+        std::vector<uint8_t> contentBuffer;
+        struct retro_system_info systemInfo {};
+        bool isPcsxRearmed = false;
+        bool isDolphin = false;
+    };
+
+    void emulationThreadMain(CoreInitParams params);
+    void runLoop(bool& contextCreatedOut, bool& contextReleasedForPauseOut);
     void checkpointAutosaveIfChanged();
     void* memoryDataUnlocked(unsigned id);
     size_t memorySizeUnlocked(unsigned id);
@@ -239,6 +249,16 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool> releaseHardwareContextWhenPaused_{false};
     std::atomic<bool> hardwareContextReleasedForPause_{false};
+
+    // Synchronizes core init/load and teardown on the single emulation thread
+    // (required by the Libretro single-thread contract and Windows Fibers in
+    // libco-backed cores such as mupen64plus_next).
+    std::mutex lifecycleMutex_;
+    std::condition_variable lifecycleCv_;
+    bool initDone_ = false;
+    bool initOk_ = false;
+    bool audioReady_ = false;
+    bool teardownRequested_ = false;
 
     // Libretro has a single-threaded core contract. UI/player-thread save
     // operations must never overlap retro_run() or they can capture torn

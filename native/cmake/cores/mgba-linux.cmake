@@ -167,19 +167,31 @@ list(REMOVE_ITEM MGBA_LINUX_DEFINES HAVE_STRTOF_L)
 list(APPEND MGBA_LINUX_DEFINES HAVE_STRLCPY)
 endif()
 
+if(WIN32)
+# Windows UCRT does not expose POSIX locale_t/uselocale/strtof_l/localtime_r.
+list(REMOVE_ITEM MGBA_LINUX_DEFINES
+    HAVE_LOCALE
+    HAVE_USELOCALE
+    HAVE_STRTOF_L
+    HAVE_LOCALTIME_R
+)
+endif()
+
 target_compile_definitions(mgba_core PRIVATE ${MGBA_LINUX_DEFINES})
 
 # Vendored third-party source: not held to this project's own -Wall -Wextra
 # (matches sameboy_core/genesis_plus_gx_core), linked with upstream's own
 # version script so only the standard retro_* Libretro ABI is exported.
 # GNU-only linker flags (Linux per-core gate); Apple ld does not support them.
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
 target_link_options(mgba_core PRIVATE
     "-Wl,--version-script=${MGBA_DIR}/link.T"
     "-Wl,--no-undefined"
 )
 endif()
 
+if(NOT WIN32)
 target_link_libraries(mgba_core
     m
 )
+endif()

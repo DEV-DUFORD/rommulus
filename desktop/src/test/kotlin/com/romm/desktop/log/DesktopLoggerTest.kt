@@ -102,6 +102,49 @@ class DesktopLoggerTest {
         assertThat(content).contains("password=[REDACTED]")
     }
 
+    @Test
+    fun `records end with newlines and format JUL placeholders with redaction`() {
+        val logFile = tempDir.resolve("romm-desktop.log")
+        val logger = DesktopLoggerTestHelper.createLogger(
+            logFile = logFile,
+            maxBytes = Int.MAX_VALUE,
+            backupCount = 1,
+            level = Level.INFO,
+            loggerName = "com.romm.desktop.test.formatting",
+        )
+
+        logger.log(Level.INFO, "Fetched BIOS catalog for {0}: {1} file(s)", arrayOf("PlayStation 2", 42))
+        logger.log(Level.INFO, "Auth header: {0}", arrayOf("Bearer top_secret_token_99"))
+        closeAndFlush(logger)
+
+        val lines = Files.readAllLines(logFile)
+        assertThat(lines).hasSize(2)
+        assertThat(lines[0]).contains("Fetched BIOS catalog for PlayStation 2: 42 file(s)")
+        assertThat(lines[1]).contains("Auth header: Bearer [REDACTED]")
+        assertThat(lines[1]).doesNotContain("top_secret_token_99")
+    }
+
+    @Test
+    fun `defaultLogsDir resolves to platform state logs directory`() {
+        val winDir = DesktopLogger.defaultLogsDir(
+            env = mapOf("LOCALAPPDATA" to tempDir.resolve("local").toString()),
+            homeDir = tempDir,
+            osName = "Windows 11",
+        )
+        assertThat(winDir).isEqualTo(
+            tempDir.resolve("local").resolve("RomMulus").resolve("state").resolve("logs"),
+        )
+
+        val linuxDir = DesktopLogger.defaultLogsDir(
+            env = mapOf("XDG_STATE_HOME" to tempDir.resolve("xdg-state").toString()),
+            homeDir = tempDir,
+            osName = "Linux",
+        )
+        assertThat(linuxDir).isEqualTo(
+            tempDir.resolve("xdg-state").resolve("rommulus").resolve("logs"),
+        )
+    }
+
     private fun closeAndFlush(logger: java.util.logging.Logger) {
         logger.handlers.forEach { h -> h.close() }
     }

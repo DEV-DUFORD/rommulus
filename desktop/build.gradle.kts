@@ -70,6 +70,9 @@ tasks.register<Copy>("copyRuntimeClasspath") {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Auto-detect test-only JUnit extensions (e.g. closing open SQLite handles before Windows
+    // @TempDir teardown deletes temporary directories).
+    systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
     // Plumb the D-Bus session address into the test JVM so the Linux Secret Service conformance
     // test can enable. Single source of truth: the DBUS_SESSION_BUS_ADDRESS env var (set by
     // dbus-run-session in CI) — the same variable the backend's forSessionBus() reads. When unset

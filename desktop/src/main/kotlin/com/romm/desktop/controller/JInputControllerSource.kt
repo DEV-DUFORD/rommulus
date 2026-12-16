@@ -133,15 +133,31 @@ class JInputControllerSource : JInputSource {
      * wraps plugin loading in `catch (Throwable)` — a swallowed `UnsatisfiedLinkError`
      * leaves the environment reporting zero controllers forever.
      */
-    private val environment: ControllerEnvironment by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    private var environmentInstance: ControllerEnvironment? = null
+
+    private fun currentEnvironment(): ControllerEnvironment {
+        environmentInstance?.let { return it }
         ensureJinputNatives()
-        if (System.getProperty("os.name") == "Linux") {
-            // Keep the plugin instance so its native device list can be refreshed in place.
-            // DefaultControllerEnvironment discards the plugin after copying its controllers;
-            // nulling that aggregate cache cannot reload the already-recorded plugin.
-            LinuxEnvironmentPlugin()
-        } else {
-            ControllerEnvironment.getDefaultEnvironment()
+        val created = createPlatformEnvironment()
+        environmentInstance = created
+        return created
+    }
+
+    private fun createPlatformEnvironment(): ControllerEnvironment {
+        val os = System.getProperty("os.name").orEmpty()
+        return when {
+            os == "Linux" ->
+                // Keep the plugin instance so its native device list can be refreshed in place.
+                LinuxEnvironmentPlugin()
+            os.lowercase().contains("win") ->
+                // DirectAndRawInputEnvironmentPlugin can be re-instantiated cleanly for hot-plug
+                // rescans on Windows without mutating JInput's static singleton.
+                runCatching {
+                    Class.forName("net.java.games.input.DirectAndRawInputEnvironmentPlugin")
+                        .getDeclaredConstructor()
+                        .newInstance() as ControllerEnvironment
+                }.getOrElse { ControllerEnvironment.getDefaultEnvironment() }
+            else -> ControllerEnvironment.getDefaultEnvironment()
         }
     }
 
@@ -185,7 +201,7 @@ class JInputControllerSource : JInputSource {
                 }
             }
             // getControllers() returns a Controller[] (a snapshot array in 2.0.10).
-            val controllers = environment.controllers
+            val controllers = currentEnvironment().controllers
             val gameControllers = selectGameplayControllers(controllers.asList())
             val result = ArrayList<JInputController>(gameControllers.size)
             val seen = HashSet<Controller>()
@@ -243,8 +259,17 @@ class JInputControllerSource : JInputSource {
         val now = System.nanoTime()
         if (now < nextRescanAllowedNanos) return false
         nextRescanAllowedNanos = now + 2_000_000_000L
-        if (environment !is LinuxEnvironmentPlugin) {
-            logger.warning("JInput hot-plug refresh is not available on this platform")
+        val env = currentEnvironment()
+        if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+            return runCatching {
+                environmentInstance = createPlatformEnvironment()
+                true
+            }.getOrElse { e ->
+                logger.log(Level.WARNING, "JInput Windows controller rescan failed", e)
+                false
+            }
+        }
+        if (env !is LinuxEnvironmentPlugin) {
             return false
         }
         return try {
@@ -252,7 +277,7 @@ class JInputControllerSource : JInputSource {
             val devicesField = pluginClass.getDeclaredField("devices")
             devicesField.isAccessible = true
             @Suppress("UNCHECKED_CAST")
-            val devices = devicesField.get(environment) as MutableList<Any>
+            val devices = devicesField.get(env) as MutableList<Any>
             for (device in devices.toList()) {
                 device.javaClass.getMethod("close").apply { isAccessible = true }.invoke(device)
             }
@@ -260,10 +285,10 @@ class JInputControllerSource : JInputSource {
 
             val enumerateMethod = pluginClass.getDeclaredMethod("enumerateControllers")
             enumerateMethod.isAccessible = true
-            val controllers = enumerateMethod.invoke(environment) as Array<*>
+            val controllers = enumerateMethod.invoke(env) as Array<*>
             val controllersField = pluginClass.getDeclaredField("controllers")
             controllersField.isAccessible = true
-            controllersField.set(environment, controllers)
+            controllersField.set(env, controllers)
             logger.info("JInput controller set changed or became unavailable; rescanning devices")
             true
         } catch (e: ReflectiveOperationException) {

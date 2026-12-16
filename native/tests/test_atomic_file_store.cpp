@@ -6,13 +6,12 @@
 
 #include "romm_test.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <stdlib.h>  // mkdtemp on Linux/glibc
-#include <unistd.h>  // mkdtemp on macOS/BSD
+#include <filesystem>
 #include <string>
-#include <sys/stat.h>
 #include <vector>
 
 using romm::atomicWriteFile;
@@ -22,23 +21,27 @@ using romm::readWholeFile;
 namespace {
 
 std::string makeTempDir() {
-    char templatePath[] = "/tmp/romm_engine_test_XXXXXX";
-    if (mkdtemp(templatePath) == nullptr) {
-        std::fprintf(stderr, "fatal: mkdtemp failed\n");
+    const auto base = std::filesystem::temp_directory_path();
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir = base / ("romm_engine_test_" + std::to_string(stamp));
+    std::error_code ec;
+    if (!std::filesystem::create_directories(dir, ec) || ec) {
+        std::fprintf(stderr, "fatal: failed to create temp dir\n");
         std::exit(2);
     }
-    return templatePath;
+    return dir.generic_string();
 }
 
 bool fileExists(const std::string& path) {
-    struct stat st {};
-    return stat(path.c_str(), &st) == 0;
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::path(path), ec) && !ec;
 }
 
 long fileSize(const std::string& path) {
-    struct stat st {};
-    if (stat(path.c_str(), &st) != 0) return -1;
-    return static_cast<long>(st.st_size);
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(std::filesystem::path(path), ec);
+    if (ec) return -1;
+    return static_cast<long>(sz);
 }
 
 std::vector<uint8_t> pattern(size_t size, int seed) {

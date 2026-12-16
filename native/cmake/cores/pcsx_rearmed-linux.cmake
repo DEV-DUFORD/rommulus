@@ -154,6 +154,15 @@ list(REMOVE_ITEM PCSX_REARMED_SOURCES
 )
 endif()
 
+if(WIN32)
+# lightrec/mem.c uses Linux memfd/hugetlb unconditionally; Windows uses
+# Lightrec's standard non-custom-map path (LIGHTREC_CUSTOM_MAP=0) and
+# VirtualAlloc in GNU Lightning (P_HAVE_MMAP=0).
+list(REMOVE_ITEM PCSX_REARMED_SOURCES
+    ${PCSX_CORE_DIR}/lightrec/mem.c
+)
+endif()
+
 add_library(pcsx_rearmed_core SHARED ${PCSX_REARMED_SOURCES})
 
 target_include_directories(pcsx_rearmed_core SYSTEM PRIVATE
@@ -205,6 +214,23 @@ list(REMOVE_ITEM PCSX_REARMED_DEFINES
     LIGHTREC_NO_DEBUG=1
 )
 list(APPEND PCSX_REARMED_DEFINES DRC_DISABLE)
+endif()
+
+if(WIN32)
+list(REMOVE_ITEM PCSX_REARMED_DEFINES
+    P_HAVE_MMAP=1
+    P_HAVE_POSIX_MEMALIGN=1
+    LIGHTREC_CUSTOM_MAP=1
+)
+list(APPEND PCSX_REARMED_DEFINES
+    P_HAVE_MMAP=0
+    P_HAVE_POSIX_MEMALIGN=0
+    LIGHTREC_CUSTOM_MAP=0
+    # Built-in GPU/SPU plugins are resolved via plugin_link(). Without NO_DYLIB,
+    # frontend/main.c's SysLibError() unconditionally returns "not supported" on
+    # _WIN32, causing LoadSym() to fail GPUinit even when SysLoadSym() succeeds.
+    NO_DYLIB
+)
 endif()
 
 target_compile_definitions(pcsx_rearmed_core PRIVATE ${PCSX_REARMED_DEFINES})
@@ -282,8 +308,8 @@ set_property(SOURCE
     ${PCSX_LIGHTREC_DIR}/regcache.c
     APPEND PROPERTY COMPILE_OPTIONS -Wno-uninitialized)
 
-# GNU-only linker flags (Linux per-core gate); Apple ld does not support them.
-if(NOT APPLE)
+# GNU-only linker flags (Linux per-core gate); Apple/PE ld does not support them.
+if(NOT APPLE AND NOT WIN32)
 target_link_options(pcsx_rearmed_core PRIVATE
     "-Wl,--version-script=${PCSX_FRONTEND_DIR}/libretro-version-script"
     "-Wl,--gc-sections"
@@ -291,6 +317,9 @@ target_link_options(pcsx_rearmed_core PRIVATE
 )
 endif()
 
+if(WIN32)
+target_link_libraries(pcsx_rearmed_core pthread)
+else()
 target_link_libraries(pcsx_rearmed_core
     pthread
     m
@@ -306,4 +335,5 @@ target_link_libraries(pcsx_rearmed_core
     "-framework CoreFoundation"
     "-framework IOKit"
 )
+endif()
 endif()

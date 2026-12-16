@@ -585,7 +585,7 @@ int main() {
     // 4294967297 (2^32+1) wraps to 1 in a 32-bit read; the parser must
     // compare as int64_t and reject it. (v1 requests are ALSO rejected now
     // that the protocol is at v2 — covered by version 1L below.)
-    for (long version : {0L, -1L, 1L, 3L, 99L, 4294967297L}) {
+    for (int64_t version : {0LL, -1LL, 1LL, 3LL, 99LL, 4294967297LL}) {
         json mutated = base;
         mutated["protocolVersion"] = version;
         expectRequestRejected(mutated.dump(), "unknown request version");

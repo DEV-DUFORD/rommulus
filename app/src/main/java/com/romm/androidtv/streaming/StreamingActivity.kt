@@ -207,6 +207,7 @@ internal data class StreamResolutionOption(
 
 internal val STREAM_RESOLUTION_OPTIONS: List<StreamResolutionOption> = listOf(
     StreamResolutionOption("1280 × 720 (16:9 — Default)", "1280×720", 1280, 720),
+    StreamResolutionOption("1280 × 800 (16:10)", "1280×800", 1280, 800),
     StreamResolutionOption("1920 × 1080 (16:9)", "1920×1080", 1920, 1080),
     StreamResolutionOption("1440 × 1080 (4:3)", "1440×1080 (4:3)", 1440, 1080),
     StreamResolutionOption("1280 × 960 (4:3)", "1280×960 (4:3)", 1280, 960),
