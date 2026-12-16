@@ -279,4 +279,43 @@ class DesktopBrowserLauncherTest {
         }
         assertThat(DesktopBrowserLauncher.hasActiveAppWindow()).isFalse()
     }
+
+    @Test
+    fun `remoteDebuggingPort attaches isolated profile and CDP flag to native Chromium`() {
+        val binDir = tempDir.resolve("bin").toFile()
+        val homeDir = tempDir.resolve("home").toFile().apply { mkdirs() }
+        createExecutable(binDir, "google-chrome")
+
+        val uri = URI("http://127.0.0.1:50000/room")
+        val plan = DesktopBrowserLauncher.resolveAppWindowLaunchPlan(
+            safeUri = uri,
+            fullscreen = true,
+            env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
+            pathDirs = listOf(binDir),
+            flatpakBinDirs = emptyList(),
+            osName = "Linux",
+            remoteDebuggingPort = 43210,
+        )
+
+        assertThat(plan).isNotNull
+        assertThat(plan!!.remoteDebuggingPort).isEqualTo(43210)
+        assertThat(plan.profileDir).isEqualTo(File(homeDir, ".cache/rommulus/stream-browser-profile"))
+        assertThat(plan.command).contains("--remote-debugging-port=43210")
+        assertThat(plan.command).anyMatch { it.startsWith("--user-data-dir=") }
+    }
+
+    @Test
+    fun `CDP JSON helpers parse debugger URL, page target id, windowId, and windowState`() {
+        val versionJson = """{"Browser":"Chrome/158.0","webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/browser/abc"}"""
+        assertThat(DesktopBrowserWindowController.parseWebSocketDebuggerUrl(versionJson))
+            .isEqualTo("ws://127.0.0.1:9222/devtools/browser/abc")
+
+        val listJson = """[{"id":"w1","type":"worker"},{"id":"PAGE42","type":"page","title":"Stream"}]"""
+        assertThat(DesktopBrowserWindowController.parseFirstPageTargetId(listJson))
+            .isEqualTo("PAGE42")
+
+        val winJson = """{"id":1,"result":{"windowId":777,"bounds":{"windowState":"fullscreen"}}}"""
+        assertThat(DesktopBrowserWindowController.parseWindowId(winJson)).isEqualTo(777L)
+        assertThat(DesktopBrowserWindowController.parseWindowState(winJson)).isEqualTo("fullscreen")
+    }
 }

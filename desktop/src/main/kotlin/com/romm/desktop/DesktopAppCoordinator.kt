@@ -570,6 +570,7 @@ class DesktopAppCoordinator(
                     }
                 }
             },
+            allowDisplayModeToggle = !displayPolicy.fullscreen,
         )
     }
 
@@ -963,6 +964,7 @@ class DesktopAppCoordinator(
                         scanlines = video.scanlines,
                         integerScaling = video.integerScaling,
                         sharpFilter = video.sharpFilter,
+                        fullscreen = if (displayPolicy.fullscreen) null else video.fullscreen,
                     )
                 }
                 playerLaunchContexts.remove(sessionId)?.let { context ->
@@ -1626,9 +1628,9 @@ class DesktopAppCoordinator(
             expectedSaveSize = expectedSaveSize,
             // Persisted Video Options state (JsonSettingsStore via the settings
             // adapter): the player applies these at launch so a user's
-            // scanlines / integer-scaling / sharp-filter choices survive relaunch.
+            // scanlines / integer-scaling / sharp-filter / fullscreen choices survive relaunch.
             video = VideoSettings(
-                fullscreen = displayPolicy.fullscreen,
+                fullscreen = displayPolicy.fullscreen || settingsAdapter.fullscreenEnabled(default = false),
                 integerScaling = settingsAdapter.integerScalingEnabled(),
                 scanlines = settingsAdapter.scanlinesEnabled(),
                 sharpFilter = settingsAdapter.sharpFilterEnabled(),

@@ -103,6 +103,13 @@ object DesktopBrowserLauncher {
         val command: List<String>,
         val profileDir: File? = null,
         val isChromiumProfile: Boolean = false,
+        val remoteDebuggingPort: Int? = null,
+    )
+
+    /** Handle returned by [openManagedAppWindow]: the tracked process plus optional loopback CDP port. */
+    data class ManagedAppWindow(
+        val process: Process?,
+        val cdpPort: Int? = null,
     )
 
     /**
@@ -110,14 +117,29 @@ object DesktopBrowserLauncher {
      * browser (native or Flatpak) or Firefox is installed, returning the spawned [Process] if
      * directly trackable or `null` when handed off to the OS default browser.
      */
-    fun openAppWindow(url: String, fullscreen: Boolean = true): Result<Process?> = runCatching {
+    fun openAppWindow(url: String, fullscreen: Boolean = true): Result<Process?> =
+        openManagedAppWindow(url = url, fullscreen = fullscreen, enableWindowControl = false)
+            .map { it.process }
+
+    /**
+     * Launches [url] in a chromeless app window and, when [enableWindowControl] is `true` and a
+     * Chromium-family browser is used, binds a loopback-only `--remote-debugging-port` so
+     * [DesktopBrowserWindowController] can toggle fullscreen/windowed in-place without reloading.
+     */
+    fun openManagedAppWindow(
+        url: String,
+        fullscreen: Boolean = true,
+        enableWindowControl: Boolean = true,
+    ): Result<ManagedAppWindow> = runCatching {
         val safeUri = validateHttpUri(url)
         val env = System.getenv()
+        val cdpPort = if (enableWindowControl) allocateLoopbackPort() else null
         val plan = resolveAppWindowLaunchPlan(
             safeUri = safeUri,
             fullscreen = fullscreen,
             env = env,
             screenSize = if (isGamescopeSession(env)) detectScreenSize() else null,
+            remoteDebuggingPort = cdpPort,
         )
         if (plan != null) {
             plan.profileDir?.let { prepareProfileDir(it, isChromium = plan.isChromiumProfile) }
@@ -128,12 +150,16 @@ object DesktopBrowserLauncher {
             sanitizeBrowserEnvironment(pb.environment())
             val proc = pb.start()
             trackAppWindow(proc)
-            return@runCatching proc
+            return@runCatching ManagedAppWindow(process = proc, cdpPort = plan.remoteDebuggingPort)
         }
         log.info("No native or Flatpak Chromium/Firefox browser found; falling back to default browser")
         openInDefaultBrowser(safeUri.toString()).getOrThrow()
-        null
+        ManagedAppWindow(process = null, cdpPort = null)
     }
+
+    private fun allocateLoopbackPort(): Int? = runCatching {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
+    }.getOrNull()
 
     /** Returns `true` while any browser app window launched by [openAppWindow] is still running. */
     fun hasActiveAppWindow(): Boolean {
@@ -239,6 +265,7 @@ object DesktopBrowserLauncher {
         flatpakBinDirs: List<File>? = null,
         osName: String = System.getProperty("os.name").orEmpty(),
         windowsInstallRoots: List<File>? = null,
+        remoteDebuggingPort: Int? = null,
     ): AppWindowLaunchPlan? {
         val isWindows = osName.lowercase().contains("win")
         val resolvedPathDirs = pathDirs ?: pathDirectories(env)
@@ -258,14 +285,17 @@ object DesktopBrowserLauncher {
             // On Windows, Edge/Chrome often keep a background instance running; passing a
             // dedicated --user-data-dir ensures the spawned browser stays as its own trackable
             // process instead of delegating to an existing process and exiting immediately.
-            val profileDir = if (gamescope || isWindows) {
+            // Chromium 136+ also requires a non-default --user-data-dir for --remote-debugging-port.
+            val profileDir = if (gamescope || isWindows || remoteDebuggingPort != null) {
                 nativeProfileDir(env, "stream-browser-profile", isWindows)
             } else {
                 null
             }
+            val effectiveCdpPort = if (profileDir != null) remoteDebuggingPort else null
             val cmd = buildList {
                 add(nativeChromium)
                 if (profileDir != null) add("--user-data-dir=${profileDir.absolutePath}")
+                if (effectiveCdpPort != null) add("--remote-debugging-port=$effectiveCdpPort")
                 if (isWindows && File(nativeChromium).name.equals("msedge.exe", ignoreCase = true)) {
                     // Prevent Windows Edge from spawning a detached child and exiting the initial
                     // stub PID immediately, so DesktopStreamSessionManager can track window close.
@@ -284,6 +314,7 @@ object DesktopBrowserLauncher {
                 command = cmd,
                 profileDir = profileDir,
                 isChromiumProfile = profileDir != null,
+                remoteDebuggingPort = effectiveCdpPort,
             )
         }
 
@@ -294,6 +325,7 @@ object DesktopBrowserLauncher {
                 val flatpakChromium = findFlatpakApp(FLATPAK_CHROMIUM_CANDIDATES, resolvedFlatpakBinDirs)
                 if (flatpakChromium != null) {
                     val profileDir = flatpakProfileDir(env, flatpakChromium)
+                    val effectiveCdpPort = if (profileDir != null) remoteDebuggingPort else null
                     val cmd = buildList {
                         add(flatpak)
                         add("run")
@@ -302,6 +334,7 @@ object DesktopBrowserLauncher {
                         add("--filesystem=/run/udev:ro")
                         add(flatpakChromium)
                         if (profileDir != null) add("--user-data-dir=${profileDir.absolutePath}")
+                        if (effectiveCdpPort != null) add("--remote-debugging-port=$effectiveCdpPort")
                         appendChromiumFlags(
                             safeUri = safeUri,
                             fullscreen = fullscreen,
@@ -315,6 +348,7 @@ object DesktopBrowserLauncher {
                         command = cmd,
                         profileDir = profileDir,
                         isChromiumProfile = true,
+                        remoteDebuggingPort = effectiveCdpPort,
                     )
                 }
 

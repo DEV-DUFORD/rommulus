@@ -44,8 +44,13 @@ class DesktopStreamSessionManager(
     private val originProvider: () -> String,
     private val pauseShortcutProvider: () -> StreamPauseShortcut = { StreamPauseShortcut.DEFAULT },
     private val onPauseShortcutChanged: (StreamPauseShortcut) -> Unit = {},
-    private val launchWindow: (String) -> Result<Process?> = { url ->
-        DesktopBrowserLauncher.openAppWindow(url, fullscreen = true)
+    private val allowDisplayModeToggle: Boolean = true,
+    private val launchWindow: (String, Boolean) -> Result<DesktopBrowserLauncher.ManagedAppWindow> = { url, fullscreen ->
+        DesktopBrowserLauncher.openManagedAppWindow(
+            url = url,
+            fullscreen = fullscreen,
+            enableWindowControl = allowDisplayModeToggle,
+        )
     },
 ) {
     sealed interface UiState {
@@ -107,6 +112,10 @@ class DesktopStreamSessionManager(
     private var activePlatform: String = ""
     @Volatile
     private var browserProcess: Process? = null
+    @Volatile
+    private var browserCdpPort: Int? = null
+    @Volatile
+    private var streamFullscreen: Boolean = true
     @Volatile
     private var streamProxy: DesktopStreamProxy? = null
     @Volatile
@@ -187,6 +196,7 @@ class DesktopStreamSessionManager(
                         romName = resolvedTitle,
                         claimedAt = null,
                     )
+                    streamFullscreen = true
                     val launchTargetUrl = startStreamProxy(
                         origin = origin,
                         romTitle = resolvedTitle,
@@ -198,8 +208,8 @@ class DesktopStreamSessionManager(
                         hostUsername = session.hostUsername,
                     ) ?: resolvedUrl
                     lastWindowLaunchMs = System.currentTimeMillis()
-                    val launchRes = withContext(Dispatchers.IO) { launchWindow(launchTargetUrl) }
-                    trackBrowserProcess(launchRes.getOrNull())
+                    val launchRes = withContext(Dispatchers.IO) { launchWindow(launchTargetUrl, streamFullscreen) }
+                    trackManagedWindow(launchRes.getOrNull())
                     val notice = launchRes.exceptionOrNull()?.let {
                         "Could not launch browser automatically (${it.message}). Use Re-open Stream Window."
                     }
@@ -387,6 +397,7 @@ class DesktopStreamSessionManager(
                     }
                     val resolvedUrl = st.host?.let { RommStreamingApi.resolveRoomUrl(origin, it) }
                     if (resolvedUrl != null) {
+                        streamFullscreen = true
                         val launchTargetUrl = startStreamProxy(
                             origin = origin,
                             romTitle = romTitle,
@@ -396,8 +407,8 @@ class DesktopStreamSessionManager(
                             upstreamRoomUrl = resolvedUrl,
                         ) ?: resolvedUrl
                         lastWindowLaunchMs = System.currentTimeMillis()
-                        val launchRes = withContext(Dispatchers.IO) { launchWindow(launchTargetUrl) }
-                        trackBrowserProcess(launchRes.getOrNull())
+                        val launchRes = withContext(Dispatchers.IO) { launchWindow(launchTargetUrl, streamFullscreen) }
+                        trackManagedWindow(launchRes.getOrNull())
                         val notice = launchRes.exceptionOrNull()?.let {
                             "Could not launch browser automatically (${it.message}). Use Re-open Stream Window."
                         }
@@ -503,8 +514,8 @@ class DesktopStreamSessionManager(
         if (now - lastWindowLaunchMs < REOPEN_DEBOUNCE_MS) return
         lastWindowLaunchMs = now
         scope.launch {
-            val res = withContext(Dispatchers.IO) { launchWindow(current.roomUrl) }
-            res.getOrNull()?.let(::trackBrowserProcess)
+            val res = withContext(Dispatchers.IO) { launchWindow(current.roomUrl, streamFullscreen) }
+            res.getOrNull()?.let(::trackManagedWindow)
             val latest = _uiState.value as? UiState.Active ?: return@launch
             _uiState.value = latest.copy(
                 statusNotice = res.exceptionOrNull()?.let { "Failed to open browser: ${it.message}" }
@@ -681,6 +692,8 @@ class DesktopStreamSessionManager(
                         maxSlots = if (isJoiner) 0 else container.capabilities.maxSlots,
                         initialBitrateKbps = preferredBitrateKbps,
                         initialPauseShortcut = pauseShortcutProvider(),
+                        initialFullscreen = streamFullscreen,
+                        allowDisplayModeToggle = allowDisplayModeToggle,
                     )
                 },
                 onSlotControl = { isSave, slot ->
@@ -706,6 +719,19 @@ class DesktopStreamSessionManager(
                         )
                     }
                 },
+                onQueryDisplayMode = {
+                    val cdpPort = browserCdpPort
+                    if (cdpPort != null) {
+                        DesktopBrowserWindowController.queryFullscreen(cdpPort)?.also { live ->
+                            streamFullscreen = live
+                        } ?: streamFullscreen
+                    } else {
+                        streamFullscreen
+                    }
+                },
+                onDisplayModeToggle = { requestedFullscreen ->
+                    toggleStreamDisplayMode(requestedFullscreen)
+                },
                 onExit = { save -> endStream(save = save) },
             )
             streamProxy = proxy
@@ -721,9 +747,43 @@ class DesktopStreamSessionManager(
         runCatching { proxy.close() }
     }
 
+    private fun toggleStreamDisplayMode(requestedFullscreen: Boolean?): Pair<Boolean, Boolean> {
+        if (!allowDisplayModeToggle) return false to streamFullscreen
+        val cdpPort = browserCdpPort
+        if (cdpPort != null) {
+            val result = DesktopBrowserWindowController.setOrToggleFullscreen(
+                cdpPort = cdpPort,
+                targetFullscreen = requestedFullscreen,
+            )
+            if (result != null && result.applied) {
+                streamFullscreen = result.fullscreen
+                return true to result.fullscreen
+            }
+        }
+        // Fallback for non-CDP browsers (e.g. Firefox): relaunch the tracked browser window
+        // in the requested mode while keeping the container session and proxy alive.
+        val current = _uiState.value as? UiState.Active ?: return false to streamFullscreen
+        val targetFullscreen = requestedFullscreen ?: !streamFullscreen
+        if (browserProcess != null) {
+            streamFullscreen = targetFullscreen
+            lastWindowLaunchMs = System.currentTimeMillis()
+            destroyBrowserProcess()
+            val relaunch = launchWindow(current.roomUrl, targetFullscreen)
+            relaunch.getOrNull()?.let(::trackManagedWindow)
+            return relaunch.isSuccess to streamFullscreen
+        }
+        return false to streamFullscreen
+    }
+
+    private fun trackManagedWindow(handle: DesktopBrowserLauncher.ManagedAppWindow?) {
+        browserCdpPort = handle?.cdpPort
+        trackBrowserProcess(handle?.process)
+    }
+
     private fun trackBrowserProcess(proc: Process?) {
         browserProcess = proc
         if (proc == null) {
+            browserCdpPort = null
             _streamWindowAlive.value = false
             return
         }
@@ -733,6 +793,7 @@ class DesktopStreamSessionManager(
             proc.onExit().thenRun {
                 if (browserProcess === proc) {
                     browserProcess = null
+                    browserCdpPort = null
                     _streamWindowAlive.value = false
                     // Only treat exit as "user closed the stream window" when the process ran
                     // long enough not to be a Chromium IPC handoff to an existing browser instance.
@@ -749,6 +810,7 @@ class DesktopStreamSessionManager(
     private fun destroyBrowserProcess() {
         val proc = browserProcess ?: return
         browserProcess = null
+        browserCdpPort = null
         _streamWindowAlive.value = false
         runCatching {
             proc.descendants().forEach { child ->

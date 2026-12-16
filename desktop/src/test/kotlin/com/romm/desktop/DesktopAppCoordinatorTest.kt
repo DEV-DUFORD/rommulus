@@ -604,6 +604,34 @@ class DesktopAppCoordinatorTest {
         waitForReconciled(c, supervisor, started.sessionId)
     }
 
+    @Test
+    fun `launchPlayer carries persisted desktop fullscreen preference`(@TempDir dir: Path) {
+        val paths = dir.testRoot()
+        installGambatte(paths)
+        val launcher = FakePlayerProcessLauncher()
+        val supervisor = LaunchJournalSupervisor(journalsRoot = paths.stateDir.resolve("journals"), launcher = launcher)
+        val c = DesktopAppCoordinator(
+            paths = paths,
+            secretBackend = FakeSecretBackend(),
+            appVersion = "test",
+            buildDefaultOrigin = "https://demo.romm.app",
+            playerSupervisorOverride = supervisor,
+            romDetailLookup = { testRom(platformSlug = "gb") },
+            romContentStagerOverride = FakeRomContentStager(),
+        )
+        c.settingsAdapter.setVideoOptions(
+            scanlines = false,
+            integerScaling = false,
+            sharpFilter = false,
+            fullscreen = true,
+        )
+
+        val started = c.launchPlayer(romId = 7L) as PlayerLaunchResult.Started
+
+        assertThat(launcher.launches.single().video).isEqualTo(VideoSettings(fullscreen = true))
+        waitForReconciled(c, supervisor, started.sessionId)
+    }
+
     // ---------------------------------------------------------------- controller bindings (Phase 9, §11.9)
 
     /** A sidecar the fake player writes at shutdown: one USB pad with a non-default table. */

@@ -98,6 +98,7 @@ class DesktopStreamProxyTest {
         val slotCall = AtomicReference<Pair<Boolean, Int>>()
         val bitrateCall = AtomicReference<Int?>()
         val shortcutCall = AtomicReference<StreamPauseShortcut>()
+        val fullscreenState = AtomicReference(true)
         val exitLatch = CountDownLatch(1)
         val exitSave = AtomicReference<Boolean>()
 
@@ -107,6 +108,7 @@ class DesktopStreamProxyTest {
             overlayConfigBuilder = { token ->
                 defaultConfig(token).copy(
                     initialPauseShortcut = shortcutCall.get() ?: StreamPauseShortcut.DEFAULT,
+                    initialFullscreen = fullscreenState.get(),
                 )
             },
             onSlotControl = { isSave, slot ->
@@ -115,6 +117,12 @@ class DesktopStreamProxyTest {
             },
             onBitrateSelected = { kbps -> bitrateCall.set(kbps) },
             onPauseShortcutUpdated = { shortcut -> shortcutCall.set(shortcut) },
+            onQueryDisplayMode = { fullscreenState.get() },
+            onDisplayModeToggle = { requested ->
+                val next = requested ?: !fullscreenState.get()
+                fullscreenState.set(next)
+                true to next
+            },
             onExit = { save ->
                 exitSave.set(save)
                 exitLatch.countDown()
@@ -171,13 +179,60 @@ class DesktopStreamProxyTest {
                 ),
             )
 
-            // Re-fetching overlay.js picks up the updated shortcut dynamically.
+            // Re-fetching overlay.js picks up the updated shortcut and display mode toggle.
             client.newCall(Request.Builder().url("${proxy.localOrigin}/__rommulus/overlay.js").get().build()).execute().use { resp ->
                 assertThat(resp.code).isEqualTo(200)
                 val js = resp.body!!.string()
                 assertThat(js).contains(""""index":8,"label":"Select"""")
                 assertThat(js).contains(""""index":9,"label":"Start"""")
+                assertThat(js).contains("Display Mode:")
+                assertThat(js).contains("/__rommulus/api/display-mode")
             }
+
+            // Display mode API enforces token, queries live state, and toggles fullscreen <-> windowed.
+            client.newCall(
+                Request.Builder()
+                    .url("${proxy.localOrigin}/__rommulus/api/display-mode")
+                    .get()
+                    .build(),
+            ).execute().use { resp ->
+                assertThat(resp.code).isEqualTo(403)
+            }
+
+            client.newCall(
+                Request.Builder()
+                    .url("${proxy.localOrigin}/__rommulus/api/display-mode")
+                    .header("X-Rommulus-Token", proxy.sessionControlToken)
+                    .get()
+                    .build(),
+            ).execute().use { resp ->
+                assertThat(resp.code).isEqualTo(200)
+                assertThat(resp.body!!.string()).isEqualTo("""{"ok":true,"fullscreen":true}""")
+            }
+
+            client.newCall(
+                Request.Builder()
+                    .url("${proxy.localOrigin}/__rommulus/api/display-mode")
+                    .header("X-Rommulus-Token", proxy.sessionControlToken)
+                    .post("""{"toggle":true}""".toRequestBody(json))
+                    .build(),
+            ).execute().use { resp ->
+                assertThat(resp.code).isEqualTo(200)
+                assertThat(resp.body!!.string()).isEqualTo("""{"ok":true,"fullscreen":false}""")
+            }
+            assertThat(fullscreenState.get()).isFalse()
+
+            client.newCall(
+                Request.Builder()
+                    .url("${proxy.localOrigin}/__rommulus/api/display-mode")
+                    .header("X-Rommulus-Token", proxy.sessionControlToken)
+                    .post("""{"fullscreen":true}""".toRequestBody(json))
+                    .build(),
+            ).execute().use { resp ->
+                assertThat(resp.code).isEqualTo(200)
+                assertThat(resp.body!!.string()).isEqualTo("""{"ok":true,"fullscreen":true}""")
+            }
+            assertThat(fullscreenState.get()).isTrue()
 
             client.newCall(
                 Request.Builder()

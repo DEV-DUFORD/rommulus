@@ -1092,9 +1092,9 @@ int main(int argc, char* argv[]) {
         romm::player::coreKeyboardRowCount(request.coreId));
     romm::player::PauseOverlay pauseOverlay;
     // Seed the Video Options submenu with the launch request's settings so
-    // its ON/OFF display matches what was applied to the sink at startup.
+    // its ON/OFF display matches what was applied to the sink/window at startup.
     pauseMenu.setVideoToggles(request.video.scanlines, request.video.integerScaling,
-                              request.video.sharpFilter);
+                              request.video.sharpFilter, request.video.fullscreen);
 
 #ifndef ROMM_STEAM_DECK_PLAYER
     // Off-window rasterization of the pause overlay for hardware-rendering
@@ -1172,6 +1172,14 @@ int main(int argc, char* argv[]) {
                     romm::gl::context().setSharpFilter(
                         pauseMenu.sharpFilterEnabled());
                 }
+                break;
+            case romm::player::PauseMenuEffect::kToggleFullscreen:
+                // Apply directly to the SDL_Window so both software and
+                // hardware-rendered cores toggle between fullscreen and
+                // resizable windowed mode immediately.
+                SDL_SetWindowFullscreen(window, pauseMenu.fullscreenEnabled());
+                videoSink->setFullscreen(pauseMenu.fullscreenEnabled());
+                requestRepaint();
                 break;
             case romm::player::PauseMenuEffect::kCycleController:
                 input.cycleGamepadForPort(
@@ -1580,6 +1588,7 @@ int main(int argc, char* argv[]) {
                                                ? romm::player::ExitKind::CoreRequestedShutdown
                                                : romm::player::ExitKind::Completed;
     romm::player::VideoSettings finalVideo = request.video;
+    finalVideo.fullscreen = pauseMenu.fullscreenEnabled();
     finalVideo.integerScaling = pauseMenu.integerScalingEnabled();
     finalVideo.scanlines = pauseMenu.scanlinesEnabled();
     finalVideo.sharpFilter = pauseMenu.sharpFilterEnabled();

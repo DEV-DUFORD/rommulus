@@ -10,6 +10,7 @@ object SettingsKeys {
     const val SCANLINES_ENABLED = "video_scanlines_enabled"
     const val INTEGER_SCALING_ENABLED = "video_integer_scaling_enabled"
     const val SHARP_FILTER_ENABLED = "video_sharp_filter_enabled"
+    const val FULLSCREEN_ENABLED = "video_fullscreen_enabled"
     const val AUTOCLEAN_SAVES_ON_UPLOAD = "autoclean_saves_on_upload"
     const val ONSCREEN_GAME_CONTROLS = "on_screen_game_controls"
     const val ROM_CACHE_DIRECTORY = "rom_cache_directory"
