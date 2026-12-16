@@ -67,21 +67,28 @@ find_program(DOLPHIN_C_COMPILER gcc REQUIRED)
 find_program(DOLPHIN_CXX_COMPILER g++ REQUIRED)
 find_program(DOLPHIN_GIT git REQUIRED)
 
-ExternalProject_Add(dolphin_core
-    SOURCE_DIR ${DOLPHIN_DIR}
-    BINARY_DIR ${DOLPHIN_BUILD_DIR}
-    PATCH_COMMAND
-        ${CMAKE_COMMAND}
-        -DGIT_EXECUTABLE=${DOLPHIN_GIT}
-        -DSOURCE_DIR=${DOLPHIN_DIR}
-        -DPATCH_FILE=${ROMM_REPO_ROOT}/native/cmake/patches/dolphin-save-memory.patch
-        -P ${ROMM_REPO_ROOT}/native/cmake/apply-git-patch.cmake
+set(DOLPHIN_PATCH_COMMAND
+    ${CMAKE_COMMAND}
+    -DGIT_EXECUTABLE=${DOLPHIN_GIT}
+    -DSOURCE_DIR=${DOLPHIN_DIR}
+    -DPATCH_FILE=${ROMM_REPO_ROOT}/native/cmake/patches/dolphin-save-memory.patch
+    -P ${ROMM_REPO_ROOT}/native/cmake/apply-git-patch.cmake
+)
+if(WIN32)
+    list(APPEND DOLPHIN_PATCH_COMMAND
         COMMAND
         ${CMAKE_COMMAND}
         -DGIT_EXECUTABLE=${DOLPHIN_GIT}
         -DSOURCE_DIR=${DOLPHIN_DIR}/Externals/wil
         -DPATCH_FILE=${ROMM_REPO_ROOT}/native/cmake/patches/dolphin-wil-mingw14.patch
         -P ${ROMM_REPO_ROOT}/native/cmake/apply-git-patch.cmake
+    )
+endif()
+
+ExternalProject_Add(dolphin_core
+    SOURCE_DIR ${DOLPHIN_DIR}
+    BINARY_DIR ${DOLPHIN_BUILD_DIR}
+    PATCH_COMMAND ${DOLPHIN_PATCH_COMMAND}
     CMAKE_ARGS
         -DCMAKE_BUILD_TYPE=Release
         # GCC supplies the C++23 std::expected implementation used by current

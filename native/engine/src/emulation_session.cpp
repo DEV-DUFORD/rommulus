@@ -240,7 +240,7 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
     CoreInitParams initParams;
     initParams.contentPath = contentPath;
     initParams.contentBuffer = std::move(contentBuffer);
-    initParams.needFullpath = systemInfo.need_fullpath;
+    initParams.systemInfo = systemInfo;
     initParams.isPcsxRearmed = isPcsxRearmed;
     initParams.isDolphin = isDolphin;
 
@@ -294,6 +294,7 @@ void EmulationSession::emulationThreadMain(CoreInitParams params) {
     const CoreFunctions& fns = core_.functions();
     fns.retro_init();
 
+    const auto& systemInfo = params.systemInfo;
     bool loadedOk = false;
     if (params.contentPath.empty()) {
         // No-content core (the Phase 2/3 synthetic test_core).
@@ -301,8 +302,8 @@ void EmulationSession::emulationThreadMain(CoreInitParams params) {
     } else {
         struct retro_game_info info {};
         info.path = params.contentPath.c_str();
-        info.data = params.needFullpath ? nullptr : params.contentBuffer.data();
-        info.size = params.needFullpath ? 0 : params.contentBuffer.size();
+        info.data = systemInfo.need_fullpath ? nullptr : params.contentBuffer.data();
+        info.size = systemInfo.need_fullpath ? 0 : params.contentBuffer.size();
         info.meta = nullptr;
         loadedOk = fns.retro_load_game(&info);
     }

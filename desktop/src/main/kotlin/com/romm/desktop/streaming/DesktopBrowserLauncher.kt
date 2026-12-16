@@ -52,21 +52,21 @@ object DesktopBrowserLauncher {
     )
 
     private val WINDOWS_CHROMIUM_RELATIVE_PATHS = listOf(
-        "Google\\Chrome\\Application\\chrome.exe",
-        "Google\\Chrome Beta\\Application\\chrome.exe",
-        "Google\\Chrome Dev\\Application\\chrome.exe",
-        "Microsoft\\Edge\\Application\\msedge.exe",
-        "Microsoft\\Edge Beta\\Application\\msedge.exe",
-        "Microsoft\\Edge Dev\\Application\\msedge.exe",
-        "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-        "Vivaldi\\Application\\vivaldi.exe",
-        "Chromium\\Application\\chrome.exe",
+        "Google/Chrome/Application/chrome.exe",
+        "Google/Chrome Beta/Application/chrome.exe",
+        "Google/Chrome Dev/Application/chrome.exe",
+        "Microsoft/Edge/Application/msedge.exe",
+        "Microsoft/Edge Beta/Application/msedge.exe",
+        "Microsoft/Edge Dev/Application/msedge.exe",
+        "BraveSoftware/Brave-Browser/Application/brave.exe",
+        "Vivaldi/Application/vivaldi.exe",
+        "Chromium/Application/chrome.exe",
     )
 
     private val WINDOWS_FIREFOX_RELATIVE_PATHS = listOf(
-        "Mozilla Firefox\\firefox.exe",
-        "Firefox Developer Edition\\firefox.exe",
-        "Firefox Nightly\\firefox.exe",
+        "Mozilla Firefox/firefox.exe",
+        "Firefox Developer Edition/firefox.exe",
+        "Firefox Nightly/firefox.exe",
     )
 
     private val FLATPAK_CHROMIUM_CANDIDATES = listOf(
@@ -471,11 +471,11 @@ object DesktopBrowserLauncher {
     private fun nativeProfileDir(env: Map<String, String>, name: String, isWindows: Boolean = false): File? {
         if (isWindows) {
             val localAppData = env["LOCALAPPDATA"]?.takeIf(String::isNotBlank)
-            if (localAppData != null) return File(localAppData, "RomMulus\\cache\\$name")
+            if (localAppData != null) return File(localAppData, "RomMulus/cache/$name")
             val home = env["USERPROFILE"]?.takeIf(String::isNotBlank)
                 ?: System.getProperty("user.home").orEmpty()
             if (home.isBlank()) return null
-            return File(home, "AppData\\Local\\RomMulus\\cache\\$name")
+            return File(home, "AppData/Local/RomMulus/cache/$name")
         }
         val cacheHome = env["XDG_CACHE_HOME"]?.takeIf(String::isNotBlank)
         if (cacheHome != null) return File(cacheHome, "rommulus/$name")

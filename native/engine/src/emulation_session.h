@@ -198,7 +198,7 @@ private:
     struct CoreInitParams {
         std::string contentPath;
         std::vector<uint8_t> contentBuffer;
-        bool needFullpath = false;
+        struct retro_system_info systemInfo {};
         bool isPcsxRearmed = false;
         bool isDolphin = false;
     };

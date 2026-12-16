@@ -114,6 +114,7 @@ class WindowsPlatformTest {
     fun `findExecutableOnPath appends exe on Windows`(@TempDir dir: Path) {
         val exe = dir.resolve("rommulus_player.exe")
         Files.write(exe, byteArrayOf(1))
+        exe.toFile().setExecutable(true)
         assertThat(findExecutableOnPath("rommulus_player", dir.toString(), isWindows = true))
             .isEqualTo(exe.toAbsolutePath().normalize())
     }
@@ -160,9 +161,10 @@ class WindowsPlatformTest {
     @Test
     fun `DesktopBrowserLauncher discovers Windows Edge in ProgramFiles with isolated profile`(@TempDir dir: Path) {
         val programFiles = dir.resolve("ProgramFiles").toFile()
-        val edgeExe = File(programFiles, "Microsoft\\Edge\\Application\\msedge.exe")
+        val edgeExe = File(programFiles, "Microsoft/Edge/Application/msedge.exe")
         edgeExe.parentFile.mkdirs()
         edgeExe.writeBytes(byteArrayOf(1))
+        edgeExe.setExecutable(true)
         val localAppData = dir.resolve("LocalAppData").toFile()
 
         val plan = DesktopBrowserLauncher.resolveAppWindowLaunchPlan(
@@ -178,7 +180,7 @@ class WindowsPlatformTest {
         assertThat(plan).isNotNull
         assertThat(plan!!.kind).isEqualTo(DesktopBrowserLauncher.BrowserLaunchKind.NATIVE_CHROMIUM)
         assertThat(plan.target).isEqualTo(edgeExe.absolutePath)
-        assertThat(plan.profileDir).isEqualTo(File(localAppData, "RomMulus\\cache\\stream-browser-profile"))
+        assertThat(plan.profileDir).isEqualTo(File(localAppData, "RomMulus/cache/stream-browser-profile"))
         assertThat(plan.command).contains("--app=http://127.0.0.1:42000/stream", "--start-fullscreen", "--edge-skip-compat-layer-relaunch")
         assertThat(plan.command).anyMatch { it.startsWith("--user-data-dir=") }
     }
