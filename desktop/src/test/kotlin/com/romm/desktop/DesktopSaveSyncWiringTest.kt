@@ -80,7 +80,7 @@ class DesktopSaveSyncWiringTest {
         val ROM_HASH: String = sha256Hex("fake-rom-content".toByteArray())
 
         /** SavePathPolicy sanitizes '/' and '\' to '_' — the scope key for [ORIGIN]'s save path. */
-        val SERVER_KEY: String = ORIGIN.map { if (it == '/' || it == '\\') '_' else it }.joinToString("")
+        val SERVER_KEY: String = SavePathPolicy.sanitizeSegment(ORIGIN)
     }
 
     private data class Wired(
@@ -119,11 +119,11 @@ class DesktopSaveSyncWiringTest {
         fileName = fileName,
     )
 
-    /** Installs `libgambatte.so` so the approved gb core resolves. */
+    /** Installs gambatte's host core library so the approved gb core resolves. */
     private fun installGambatte(paths: AppPaths) {
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte").first()), byteArrayOf(0))
     }
 
     /** Gives the coordinator a coherent (non-kiosk) session for [ORIGIN] + [USERNAME]. */
@@ -148,7 +148,9 @@ class DesktopSaveSyncWiringTest {
      */
     private fun wire(paths: AppPaths, store: InMemorySaveStateStore, syncGateway: FakeRommSyncGateway): Wired {
         val playerProcess = try {
-            ProcessBuilder("sleep", "60").start()
+            val isWin = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+            val cmd = if (isWin) listOf("cmd", "/c", "ping", "-n", "61", "127.0.0.1") else listOf("sleep", "60")
+            ProcessBuilder(cmd).start()
         } catch (e: Exception) {
             null // no sleep binary — the watcher reconciles immediately (still correct, racy)
         }

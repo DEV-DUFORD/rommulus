@@ -255,6 +255,10 @@ class RomContentStagerTest {
 
     @Test
     fun `stage accepts a disc image between the old 4 GiB ceiling and the new cap`(@TempDir dir: Path) {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            Files.getFileStore(dir).usableSpace >= 9L * 1024 * 1024 * 1024,
+            "Requires >= 9 GiB free disk space to write and extract a >4 GiB fixture",
+        )
         // The ~4.1 GiB "Kingdom Hearts - Re-Chain of Memories (USA)" PS2 ISO was rejected by the
         // old 4 GiB ceiling; the 5 GiB cap must stage it. Fixture: a STORED (uncompressed,
         // ratio 1) ZIP entry just above the old ceiling, served from disk (never read whole into

@@ -2,48 +2,80 @@ package com.romm.desktop.player
 
 import com.romm.androidtv.emulation.model.CoreManifest
 import com.romm.androidtv.storage.AppPaths
+import com.romm.desktop.currentDesktopAbi
+import com.romm.desktop.isWindowsHost
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Locale
 
 /**
- * The desktop player's host ABI. A core is launchable on the Linux desktop only when its
+ * The Linux desktop player's host ABI. A core is launchable on Linux desktop only when its
  * [com.romm.androidtv.emulation.model.CoreLicenseFinding.supportedAbis] contains this value
  * (plans/LINUX_X64.md §13.1: `linux-x86_64` is a first-class build identity, not an Android ABI).
  */
 const val LINUX_X86_64_ABI = "linux-x86_64"
 
 /**
- * On-disk shared-library file names that may carry [coreId], in preference order.
- *
- * CMake names core targets `<coreId>_core` (e.g. `gambatte_core` → `libgambatte_core.so`),
- * but the synthetic `test_core` target is named `test_core` itself (→ `libtest_core.so`), so
- * both spellings are accepted wherever a core library is resolved.
+ * The Windows desktop player's host ABI.
  */
-fun coreLibraryFileNames(coreId: String): List<String> =
-    listOf("lib$coreId.so", "lib${coreId}_core.so")
+const val WINDOWS_X86_64_ABI = "windows-x86_64"
 
 /**
- * Scans [coresDir] for installed core shared libraries (`lib*.so` regular files) and returns
- * the extracted core ids, sorted for determinism. A missing (or non-directory) [coresDir]
- * yields an empty list.
+ * On-disk shared-library file names that may carry [coreId], in preference order.
  *
- * Extraction: strip the `lib` prefix and `.so` suffix, then a trailing `_core` CMake target
- * suffix (`libgambatte_core.so` → `gambatte`). Note the `_core` strip is lossy for the
- * synthetic `test_core` (`libtest_core.so` → `test`); [deriveAllowedCores] resolves that
- * ambiguity against [CoreManifest].
+ * CMake names core targets `<coreId>_core` (e.g. `gambatte_core` → `libgambatte_core.so` on
+ * Linux, `libgambatte_core.dll` or `gambatte_core.dll` on Windows), while the synthetic
+ * `test_core` target is named `test_core` itself, so both spellings are accepted wherever a
+ * core library is resolved.
  */
-fun scanInstalledCoreIds(coresDir: Path): List<String> {
+fun coreLibraryFileNames(coreId: String, isWindows: Boolean = isWindowsHost()): List<String> =
+    if (isWindows) {
+        listOf(
+            "$coreId.dll",
+            "${coreId}_core.dll",
+            "lib$coreId.dll",
+            "lib${coreId}_core.dll",
+        )
+    } else {
+        listOf("lib$coreId.so", "lib${coreId}_core.so")
+    }
+
+/**
+ * Scans [coresDir] for installed core shared libraries (`lib*.so` on Linux, `*.dll` on Windows)
+ * and returns the extracted core ids, sorted for determinism. A missing (or non-directory)
+ * [coresDir] yields an empty list.
+ *
+ * Extraction: strip the optional `lib` prefix and platform extension (`.so` / `.dll`), then a
+ * trailing `_core` CMake target suffix (`libgambatte_core.so` / `gambatte_core.dll` → `gambatte`).
+ * Note the `_core` strip is lossy for the synthetic `test_core`; [deriveAllowedCores] resolves
+ * that ambiguity against [CoreManifest].
+ */
+fun scanInstalledCoreIds(coresDir: Path, isWindows: Boolean = isWindowsHost()): List<String> {
     if (!Files.isDirectory(coresDir)) return emptyList()
     val names = Files.list(coresDir).use { stream ->
         stream
             .filter { Files.isRegularFile(it) }
             .map { it.fileName.toString() }
-            .filter { it.startsWith("lib") && it.endsWith(".so") }
+            .filter { name ->
+                if (isWindows) {
+                    name.lowercase(Locale.ROOT).endsWith(".dll")
+                } else {
+                    name.startsWith("lib") && name.endsWith(".so")
+                }
+            }
             .toList()
     }
     return names
-        .map { it.removePrefix("lib").removeSuffix(".so").removeSuffix("_core") }
+        .map { name ->
+            if (isWindows) {
+                name.dropLast(".dll".length)
+                    .removePrefix("lib")
+                    .removeSuffix("_core")
+            } else {
+                name.removePrefix("lib").removeSuffix(".so").removeSuffix("_core")
+            }
+        }
         .filter { it.isNotEmpty() }
         .distinct()
         .sorted()
@@ -53,32 +85,39 @@ fun scanInstalledCoreIds(coresDir: Path): List<String> {
  * Derives the `ROMM_PLAYER_ALLOWED_CORES` value from the installed [installedCoreIds]:
  * `coreId=revision` pairs, semicolon-joined, sorted by coreId for determinism.
  *
- * Only cores that exist in [CoreManifest], are approved, AND support [LINUX_X86_64_ABI] are
+ * Only cores that exist in [CoreManifest], are approved, AND support [hostAbi] are
  * emitted. The revision is the manifest's [com.romm.androidtv.emulation.model.CoreLicenseFinding.releaseTag],
  * falling back to [com.romm.androidtv.emulation.model.CoreLicenseFinding.commitSha] when the tag
  * is blank (gambatte carries no upstream release tags). Unknown ids are dropped.
  */
-fun deriveAllowedCores(installedCoreIds: Collection<String>): String =
+fun deriveAllowedCores(
+    installedCoreIds: Collection<String>,
+    hostAbi: String = currentDesktopAbi(),
+): String =
     installedCoreIds.distinct()
         .mapNotNull { id ->
             // The scan's `_core` strip is lossy for the synthetic test_core (libtest_core.so →
             // "test"); recover it by retrying with the CMake target suffix.
             CoreManifest.findById(id) ?: CoreManifest.findById("${id}_core")
         }
-        .filter { it.approved && LINUX_X86_64_ABI in it.supportedAbis }
+        .filter { it.approved && hostAbi in it.supportedAbis }
         .sortedBy { it.coreId }
         .joinToString(";") { core -> "${core.coreId}=${core.releaseTag.ifBlank { core.commitSha }}" }
 
 /**
  * Resolves the on-disk core library for [coreId] under [coresDir]: the first existing
  * candidate from [coreLibraryFileNames]. When nothing is installed, falls back to the
- * canonical `lib<coreId>.so` so the player rejects the request with a clear missing-file
+ * canonical shared-library name so the player rejects the request with a clear missing-file
  * error instead of the desktop failing to compose a path.
  */
-fun resolveCoreLibraryPath(coresDir: Path, coreId: String): Path =
+fun resolveCoreLibraryPath(
+    coresDir: Path,
+    coreId: String,
+    isWindows: Boolean = isWindowsHost(),
+): Path =
     coresDir.resolve(
-        coreLibraryFileNames(coreId).firstOrNull { Files.exists(coresDir.resolve(it)) }
-            ?: "lib$coreId.so",
+        coreLibraryFileNames(coreId, isWindows).firstOrNull { Files.exists(coresDir.resolve(it)) }
+            ?: if (isWindows) "$coreId.dll" else "lib$coreId.so",
     )
 
 /**
@@ -199,28 +238,38 @@ class ProcessBuilderPlayerLauncher(
     companion object {
         /**
          * Resolves the locally built player for development runs; release bundles put
-         * `rommulus_player` on PATH through their launcher.
+         * `rommulus_player` (`rommulus_player.exe` on Windows) on PATH through their launcher.
          */
         fun defaultFor(
             journalsRoot: Path,
             appPaths: AppPaths,
-            playerBinaryPath: Path = Path.of("rommulus_player"),
+            playerBinaryPath: Path = Path.of(defaultPlayerBinaryName()),
         ): ProcessBuilderPlayerLauncher {
-            val resolvedPlayer = if (playerBinaryPath == Path.of("rommulus_player")) {
-                findExecutableOnPath(playerBinaryPath.fileName.toString())
+            val defaultName = defaultPlayerBinaryName()
+            val isDefaultRequest = playerBinaryPath == Path.of("rommulus_player") ||
+                playerBinaryPath == Path.of(defaultName)
+            val resolvedPlayer = if (isDefaultRequest) {
+                findExecutableOnPath(defaultName)
                     ?: findDevelopmentPlayer()
-                    ?: playerBinaryPath
+                    ?: Path.of(defaultName)
             } else {
                 playerBinaryPath
             }
             return ProcessBuilderPlayerLauncher(resolvedPlayer, journalsRoot, appPaths)
         }
 
+        internal fun defaultPlayerBinaryName(isWindows: Boolean = isWindowsHost()): String =
+            if (isWindows) "rommulus_player.exe" else "rommulus_player"
+
         private fun findDevelopmentPlayer(): Path? {
+            val binaryName = defaultPlayerBinaryName()
             var directory = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
             while (true) {
-                val candidate = directory.resolve("build").resolve("player").resolve("rommulus_player")
-                if (Files.isExecutable(candidate)) return candidate
+                val candidates = listOf(
+                    directory.resolve("build").resolve("player").resolve(binaryName),
+                    directory.resolve("build").resolve("player").resolve("Release").resolve(binaryName),
+                )
+                candidates.firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }?.let { return it }
                 directory = directory.parent ?: return null
             }
         }
@@ -230,11 +279,20 @@ class ProcessBuilderPlayerLauncher(
 internal fun findExecutableOnPath(
     executableName: String,
     pathValue: String? = System.getenv("PATH"),
+    isWindows: Boolean = isWindowsHost(),
 ): Path? {
     if (pathValue.isNullOrBlank()) return null
+    val candidateNames = if (isWindows && !executableName.lowercase(Locale.ROOT).endsWith(".exe")) {
+        listOf("$executableName.exe", executableName)
+    } else {
+        listOf(executableName)
+    }
     return pathValue.split(File.pathSeparatorChar)
         .asSequence()
         .filter { it.isNotBlank() }
-        .map { Path.of(it).toAbsolutePath().normalize().resolve(executableName) }
+        .flatMap { entry ->
+            val dir = Path.of(entry).toAbsolutePath().normalize()
+            candidateNames.asSequence().map { dir.resolve(it) }
+        }
         .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
 }

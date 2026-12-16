@@ -31,6 +31,10 @@ class FileSecretBackendTest {
 
     @Test
     fun `file backend enforces owner-only permissions`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+            "POSIX permissions require a POSIX filesystem",
+        )
         val file = tempDir.resolve("credentials/tokens.properties")
         val backend = FileSecretBackend(file)
 

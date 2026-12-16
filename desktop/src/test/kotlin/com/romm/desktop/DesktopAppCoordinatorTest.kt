@@ -133,7 +133,11 @@ class DesktopAppCoordinatorTest {
         Files.write(outsideFile, byteArrayOf(1, 2, 3))
         val linkedOrigin = paths.romCacheDir().resolve("linked")
         Files.createDirectories(linkedOrigin.parent)
-        Files.createSymbolicLink(linkedOrigin, outside)
+        try {
+            Files.createSymbolicLink(linkedOrigin, outside)
+        } catch (e: java.nio.file.FileSystemException) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "Symlinks require privilege on Windows: ${e.message}")
+        }
         val indexedPath = linkedOrigin.resolve("7/game.gb")
         c.contentIndexStore.upsert(
             cachedRomRecord("escaped", serverKey, "anonymous", indexedPath),
@@ -461,25 +465,25 @@ class DesktopAppCoordinatorTest {
         romContentStagerOverride = stager,
     )
 
-    /** Installs `libgambatte.so` so the approved gb/gbc core resolves to a real-content core. */
+    /** Installs gambatte's host core library so the approved gb/gbc core resolves to a real-content core. */
     private fun installGambatte(paths: AppPaths) {
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte").first()), byteArrayOf(0))
     }
 
     /** Installs `libgenesis_plus_gx.so` so the approved segacd core resolves to a real-content core. */
     private fun installGenesisPlusGx(paths: AppPaths) {
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgenesis_plus_gx.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("genesis_plus_gx").first()), byteArrayOf(0))
     }
 
     /** Installs `libpcsx_rearmed.so` so the approved psx core resolves to a real-content core. */
     private fun installPcsxRearmed(paths: AppPaths) {
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libpcsx_rearmed.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("pcsx_rearmed").first()), byteArrayOf(0))
     }
 
     @Test
@@ -1133,7 +1137,7 @@ class DesktopAppCoordinatorTest {
             val savesRoot = paths.dataDir.toAbsolutePath().normalize().toString() + java.io.File.separator + "saves"
             assertThat(firstSave).startsWith(savesRoot)
             // Server segment sanitized exactly like SavePathPolicy (only '/' and '\' → '_').
-            assertThat(firstSave).contains(server.origin.replace('/', '_').replace('\\', '_'))
+            assertThat(firstSave).contains(SavePathPolicy.sanitizeSegment(server.origin))
             assertThat(firstSave).contains(sha256Hex(chdBytes))
             assertThat(firstSave).endsWith("autosave" + java.io.File.separator + "srm.srm")
         } finally {
@@ -1206,7 +1210,7 @@ class DesktopAppCoordinatorTest {
             val savesRoot = paths.dataDir.toAbsolutePath().normalize().toString() + java.io.File.separator + "saves"
             assertThat(firstSave).startsWith(savesRoot)
             // Server segment sanitized exactly like SavePathPolicy (only '/' and '\' → '_').
-            assertThat(firstSave).contains(server.origin.replace('/', '_').replace('\\', '_'))
+            assertThat(firstSave).contains(SavePathPolicy.sanitizeSegment(server.origin))
             // The romId segment scopes the save per ROM.
             assertThat(firstSave).contains(java.io.File.separator + "7" + java.io.File.separator)
             assertThat(firstSave).contains(sha256Hex(chdBytes))
@@ -1222,7 +1226,7 @@ class DesktopAppCoordinatorTest {
         // gambatte is the approved core for gb/gbc; install its shared library in the cores root.
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte").first()), byteArrayOf(0))
         val launcher = FakePlayerProcessLauncher()
         val supervisor = LaunchJournalSupervisor(journalsRoot = paths.stateDir.resolve("journals"), launcher = launcher)
         val c = launchCoordinator(paths, platformSlug = "gb", supervisor = supervisor)
@@ -1250,10 +1254,10 @@ class DesktopAppCoordinatorTest {
     @Test
     fun `launchPlayer selects gambatte when its CMake-suffixed library is installed`(@TempDir dir: Path) {
         val paths = dir.testRoot()
-        // The Linux player build names the core target `gambatte_core` → libgambatte_core.so.
+        // The player build names the core target `gambatte_core` (libgambatte_core.so / gambatte_core.dll).
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte_core.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte")[1]), byteArrayOf(0))
         val launcher = FakePlayerProcessLauncher()
         val supervisor = LaunchJournalSupervisor(journalsRoot = paths.stateDir.resolve("journals"), launcher = launcher)
         val c = launchCoordinator(paths, platformSlug = "gb", supervisor = supervisor)
@@ -1270,7 +1274,7 @@ class DesktopAppCoordinatorTest {
         val paths = dir.testRoot()
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libmupen64plus_next.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("mupen64plus_next").first()), byteArrayOf(0))
         val launcher = FakePlayerProcessLauncher()
         val supervisor = LaunchJournalSupervisor(journalsRoot = paths.stateDir.resolve("journals"), launcher = launcher)
         val c = launchCoordinator(paths, platformSlug = "n64", supervisor = supervisor)
@@ -1287,7 +1291,7 @@ class DesktopAppCoordinatorTest {
         val paths = dir.testRoot()
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libdolphin_core.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("dolphin")[1]), byteArrayOf(0))
         val launcher = FakePlayerProcessLauncher()
         val supervisor = LaunchJournalSupervisor(
             journalsRoot = paths.stateDir.resolve("journals"),

@@ -178,14 +178,20 @@ std::vector<unsigned char> readFile(const std::filesystem::path& path) {
 std::vector<std::filesystem::path> fontCandidates() {
     std::vector<std::filesystem::path> paths;
     if (const char* base = SDL_GetBasePath(); base != nullptr) {
+        paths.emplace_back(std::filesystem::path(base) / "share/rommulus/font.ttf");
         paths.emplace_back(std::filesystem::path(base) / "../share/rommulus/font.ttf");
     }
 #ifdef ROMM_PAUSE_FONT_PATH
     paths.emplace_back(ROMM_PAUSE_FONT_PATH);
 #endif
+#ifdef _WIN32
+    paths.emplace_back("C:/Windows/Fonts/segoeui.ttf");
+    paths.emplace_back("C:/Windows/Fonts/arial.ttf");
+#else
     paths.emplace_back("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf");
     paths.emplace_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     paths.emplace_back("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf");
+#endif
     return paths;
 }
 
@@ -543,6 +549,9 @@ const char* artworkNameForCore(const char* coreId) {
 std::vector<std::filesystem::path> artworkCandidates(const char* fileName) {
     std::vector<std::filesystem::path> paths;
     if (const char* base = SDL_GetBasePath(); base != nullptr) {
+        paths.emplace_back(
+            std::filesystem::path(base) / "share/rommulus/controllers" / fileName
+        );
         paths.emplace_back(
             std::filesystem::path(base) / "../share/rommulus/controllers" / fileName
         );

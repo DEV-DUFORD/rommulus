@@ -45,6 +45,7 @@ class DesktopBrowserLauncherTest {
             screenSize = 1280 to 800,
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -88,6 +89,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -122,6 +124,7 @@ class DesktopBrowserLauncherTest {
             screenSize = 1280 to 800,
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -147,6 +150,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "gamescope"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -166,6 +170,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = emptyList(),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -189,6 +194,7 @@ class DesktopBrowserLauncherTest {
             env = mapOf("HOME" to homeDir.absolutePath, "XDG_CURRENT_DESKTOP" to "gamescope"),
             pathDirs = listOf(binDir),
             flatpakBinDirs = listOf(flatpakExports),
+            osName = "Linux",
         )
 
         assertThat(plan).isNotNull
@@ -261,7 +267,9 @@ class DesktopBrowserLauncherTest {
 
     @Test
     fun `hasActiveAppWindow tracks live browser processes and clears after exit`() {
-        val proc = ProcessBuilder("/bin/sh", "-c", "sleep 5").start()
+        val isWin = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+        val cmd = if (isWin) listOf("cmd", "/c", "ping", "-n", "6", "127.0.0.1") else listOf("/bin/sh", "-c", "sleep 5")
+        val proc = ProcessBuilder(cmd).start()
         try {
             DesktopBrowserLauncher.trackAppWindow(proc)
             assertThat(DesktopBrowserLauncher.hasActiveAppWindow()).isTrue()

@@ -1974,7 +1974,7 @@ class DesktopAppCoordinator(
             repository = network.libraryRepository,
             hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
             hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
-            supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+            supportedCoreAbis = setOf(currentDesktopAbi()),
             extraSupportedSlugs = ::currentStreamablePlatformSlugs,
             extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
         ).also {
@@ -1991,7 +1991,7 @@ class DesktopAppCoordinator(
         repository = network.libraryRepository,
         hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
         hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
-        supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+        supportedCoreAbis = setOf(currentDesktopAbi()),
         extraSupportedSlugs = ::currentStreamablePlatformSlugs,
         extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
     )
@@ -2002,7 +2002,7 @@ class DesktopAppCoordinator(
         query = query,
         hideUnsupportedSystems = { settingsAdapter.hideUnsupportedSystems() },
         hideUnsupportedSystemsFlow = settingsAdapter.hideUnsupportedSystemsFlow,
-        supportedCoreAbis = setOf(LINUX_X86_64_ABI),
+        supportedCoreAbis = setOf(currentDesktopAbi()),
         extraSupportedSlugs = ::currentStreamablePlatformSlugs,
         extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
     )
@@ -2464,12 +2464,13 @@ class DesktopAppCoordinator(
      */
     private fun resolveLaunchCore(platformSlug: String): CoreLicenseFinding? {
         val coresDir = paths.dataDir.resolve("cores")
+        val hostAbi = currentDesktopAbi()
         val installed: (CoreLicenseFinding) -> Boolean = { core ->
             coreLibraryFileNames(core.coreId).any { Files.exists(coresDir.resolve(it)) }
         }
         return CoreManifest.approvedEntries().firstOrNull {
             it.supportedSystems.contains(platformSlug) &&
-                LINUX_X86_64_ABI in it.supportedAbis &&
+                hostAbi in it.supportedAbis &&
                 installed(it)
         }
     }
@@ -2586,6 +2587,12 @@ class DesktopAppCoordinator(
                 appVersion = appVersion,
                 buildDefaultOrigin = buildDefaultOrigin,
             )
+
+    /** Releases native resources (background sync scheduler, SQLite connection). Idempotent. */
+    fun close() {
+        runCatching { scheduler.shutdown() }
+        runCatching { database.close() }
+    }
 
     private companion object {
         const val DB_FILE_NAME = "rommulus.db"

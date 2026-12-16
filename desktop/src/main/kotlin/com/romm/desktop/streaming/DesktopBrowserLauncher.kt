@@ -43,6 +43,32 @@ object DesktopBrowserLauncher {
         "vivaldi",
     )
 
+    private val WINDOWS_CHROMIUM_PATH_CANDIDATES = listOf(
+        "chrome.exe",
+        "msedge.exe",
+        "brave.exe",
+        "vivaldi.exe",
+        "chromium.exe",
+    )
+
+    private val WINDOWS_CHROMIUM_RELATIVE_PATHS = listOf(
+        "Google\\Chrome\\Application\\chrome.exe",
+        "Google\\Chrome Beta\\Application\\chrome.exe",
+        "Google\\Chrome Dev\\Application\\chrome.exe",
+        "Microsoft\\Edge\\Application\\msedge.exe",
+        "Microsoft\\Edge Beta\\Application\\msedge.exe",
+        "Microsoft\\Edge Dev\\Application\\msedge.exe",
+        "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+        "Vivaldi\\Application\\vivaldi.exe",
+        "Chromium\\Application\\chrome.exe",
+    )
+
+    private val WINDOWS_FIREFOX_RELATIVE_PATHS = listOf(
+        "Mozilla Firefox\\firefox.exe",
+        "Firefox Developer Edition\\firefox.exe",
+        "Firefox Nightly\\firefox.exe",
+    )
+
     private val FLATPAK_CHROMIUM_CANDIDATES = listOf(
         "com.google.Chrome",
         "com.google.ChromeDev",
@@ -61,6 +87,7 @@ object DesktopBrowserLauncher {
 
     private val FIREFOX_CANDIDATES = listOf(
         "firefox",
+        "firefox.exe",
     )
 
     internal enum class BrowserLaunchKind {
@@ -210,17 +237,40 @@ object DesktopBrowserLauncher {
         screenSize: Pair<Int, Int>? = null,
         pathDirs: List<File>? = null,
         flatpakBinDirs: List<File>? = null,
+        osName: String = System.getProperty("os.name").orEmpty(),
+        windowsInstallRoots: List<File>? = null,
     ): AppWindowLaunchPlan? {
+        val isWindows = osName.lowercase().contains("win")
         val resolvedPathDirs = pathDirs ?: pathDirectories(env)
-        val gamescope = isGamescopeSession(env)
+        val gamescope = !isWindows && isGamescopeSession(env)
         val effectiveSize = screenSize ?: (DEFAULT_GAMESCOPE_WIDTH to DEFAULT_GAMESCOPE_HEIGHT)
 
-        val nativeChromium = findExecutableInDirs(CHROMIUM_CANDIDATES, resolvedPathDirs)
+        val nativeChromium = if (isWindows) {
+            findExecutableInDirs(WINDOWS_CHROMIUM_PATH_CANDIDATES, resolvedPathDirs)
+                ?: findWindowsBrowserExecutable(
+                    WINDOWS_CHROMIUM_RELATIVE_PATHS,
+                    windowsInstallRoots ?: windowsProgramRoots(env),
+                )
+        } else {
+            findExecutableInDirs(CHROMIUM_CANDIDATES, resolvedPathDirs)
+        }
         if (nativeChromium != null) {
-            val profileDir = if (gamescope) nativeProfileDir(env, "stream-browser-profile") else null
+            // On Windows, Edge/Chrome often keep a background instance running; passing a
+            // dedicated --user-data-dir ensures the spawned browser stays as its own trackable
+            // process instead of delegating to an existing process and exiting immediately.
+            val profileDir = if (gamescope || isWindows) {
+                nativeProfileDir(env, "stream-browser-profile", isWindows)
+            } else {
+                null
+            }
             val cmd = buildList {
                 add(nativeChromium)
                 if (profileDir != null) add("--user-data-dir=${profileDir.absolutePath}")
+                if (isWindows && File(nativeChromium).name.equals("msedge.exe", ignoreCase = true)) {
+                    // Prevent Windows Edge from spawning a detached child and exiting the initial
+                    // stub PID immediately, so DesktopStreamSessionManager can track window close.
+                    add("--edge-skip-compat-layer-relaunch")
+                }
                 appendChromiumFlags(
                     safeUri = safeUri,
                     fullscreen = fullscreen,
@@ -237,61 +287,71 @@ object DesktopBrowserLauncher {
             )
         }
 
-        val flatpak = findExecutableInDirs(listOf("flatpak"), resolvedPathDirs)
-        val resolvedFlatpakBinDirs = flatpakBinDirs ?: flatpakExportBinDirs(env)
-        if (flatpak != null) {
-            val flatpakChromium = findFlatpakApp(FLATPAK_CHROMIUM_CANDIDATES, resolvedFlatpakBinDirs)
-            if (flatpakChromium != null) {
-                val profileDir = flatpakProfileDir(env, flatpakChromium)
-                val cmd = buildList {
-                    add(flatpak)
-                    add("run")
-                    add("--die-with-parent")
-                    add("--device=all")
-                    add("--filesystem=/run/udev:ro")
-                    add(flatpakChromium)
-                    if (profileDir != null) add("--user-data-dir=${profileDir.absolutePath}")
-                    appendChromiumFlags(
-                        safeUri = safeUri,
-                        fullscreen = fullscreen,
-                        gamescope = gamescope,
-                        screenSize = effectiveSize,
+        if (!isWindows) {
+            val flatpak = findExecutableInDirs(listOf("flatpak"), resolvedPathDirs)
+            val resolvedFlatpakBinDirs = flatpakBinDirs ?: flatpakExportBinDirs(env)
+            if (flatpak != null) {
+                val flatpakChromium = findFlatpakApp(FLATPAK_CHROMIUM_CANDIDATES, resolvedFlatpakBinDirs)
+                if (flatpakChromium != null) {
+                    val profileDir = flatpakProfileDir(env, flatpakChromium)
+                    val cmd = buildList {
+                        add(flatpak)
+                        add("run")
+                        add("--die-with-parent")
+                        add("--device=all")
+                        add("--filesystem=/run/udev:ro")
+                        add(flatpakChromium)
+                        if (profileDir != null) add("--user-data-dir=${profileDir.absolutePath}")
+                        appendChromiumFlags(
+                            safeUri = safeUri,
+                            fullscreen = fullscreen,
+                            gamescope = gamescope,
+                            screenSize = effectiveSize,
+                        )
+                    }
+                    return AppWindowLaunchPlan(
+                        kind = BrowserLaunchKind.FLATPAK_CHROMIUM,
+                        target = flatpakChromium,
+                        command = cmd,
+                        profileDir = profileDir,
+                        isChromiumProfile = true,
                     )
                 }
-                return AppWindowLaunchPlan(
-                    kind = BrowserLaunchKind.FLATPAK_CHROMIUM,
-                    target = flatpakChromium,
-                    command = cmd,
-                    profileDir = profileDir,
-                    isChromiumProfile = true,
-                )
-            }
 
-            val flatpakFirefox = findFlatpakApp(FLATPAK_FIREFOX_CANDIDATES, resolvedFlatpakBinDirs)
-            if (flatpakFirefox != null) {
-                val profileDir = flatpakProfileDir(env, flatpakFirefox)
-                val cmd = buildList {
-                    add(flatpak)
-                    add("run")
-                    add("--die-with-parent")
-                    add("--device=all")
-                    add("--filesystem=/run/udev:ro")
-                    add(flatpakFirefox)
-                    appendFirefoxFlags(safeUri = safeUri, fullscreen = fullscreen, profileDir = profileDir)
+                val flatpakFirefox = findFlatpakApp(FLATPAK_FIREFOX_CANDIDATES, resolvedFlatpakBinDirs)
+                if (flatpakFirefox != null) {
+                    val profileDir = flatpakProfileDir(env, flatpakFirefox)
+                    val cmd = buildList {
+                        add(flatpak)
+                        add("run")
+                        add("--die-with-parent")
+                        add("--device=all")
+                        add("--filesystem=/run/udev:ro")
+                        add(flatpakFirefox)
+                        appendFirefoxFlags(safeUri = safeUri, fullscreen = fullscreen, profileDir = profileDir)
+                    }
+                    return AppWindowLaunchPlan(
+                        kind = BrowserLaunchKind.FLATPAK_FIREFOX,
+                        target = flatpakFirefox,
+                        command = cmd,
+                        profileDir = profileDir,
+                        isChromiumProfile = false,
+                    )
                 }
-                return AppWindowLaunchPlan(
-                    kind = BrowserLaunchKind.FLATPAK_FIREFOX,
-                    target = flatpakFirefox,
-                    command = cmd,
-                    profileDir = profileDir,
-                    isChromiumProfile = false,
-                )
             }
         }
 
         val nativeFirefox = findExecutableInDirs(FIREFOX_CANDIDATES, resolvedPathDirs)
+            ?: if (isWindows) {
+                findWindowsBrowserExecutable(
+                    WINDOWS_FIREFOX_RELATIVE_PATHS,
+                    windowsInstallRoots ?: windowsProgramRoots(env),
+                )
+            } else {
+                null
+            }
         if (nativeFirefox != null) {
-            val profileDir = nativeProfileDir(env, "stream-firefox-profile")
+            val profileDir = nativeProfileDir(env, "stream-firefox-profile", isWindows)
             val cmd = buildList {
                 add(nativeFirefox)
                 appendFirefoxFlags(safeUri = safeUri, fullscreen = fullscreen, profileDir = profileDir)
@@ -374,12 +434,39 @@ object DesktopBrowserLauncher {
         return File(home, ".var/app/$appId/config/rommulus-stream")
     }
 
-    private fun nativeProfileDir(env: Map<String, String>, name: String): File? {
+    private fun nativeProfileDir(env: Map<String, String>, name: String, isWindows: Boolean = false): File? {
+        if (isWindows) {
+            val localAppData = env["LOCALAPPDATA"]?.takeIf(String::isNotBlank)
+            if (localAppData != null) return File(localAppData, "RomMulus\\cache\\$name")
+            val home = env["USERPROFILE"]?.takeIf(String::isNotBlank)
+                ?: System.getProperty("user.home").orEmpty()
+            if (home.isBlank()) return null
+            return File(home, "AppData\\Local\\RomMulus\\cache\\$name")
+        }
         val cacheHome = env["XDG_CACHE_HOME"]?.takeIf(String::isNotBlank)
         if (cacheHome != null) return File(cacheHome, "rommulus/$name")
         val home = env["HOME"]?.takeIf(String::isNotBlank) ?: System.getProperty("user.home").orEmpty()
         if (home.isBlank()) return null
         return File(home, ".cache/rommulus/$name")
+    }
+
+    internal fun windowsProgramRoots(env: Map<String, String>): List<File> {
+        val roots = LinkedHashSet<File>()
+        listOf("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA").forEach { key ->
+            val value = env.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+            if (!value.isNullOrBlank()) roots += File(value)
+        }
+        return roots.toList()
+    }
+
+    private fun findWindowsBrowserExecutable(relativePaths: List<String>, roots: List<File>): String? {
+        for (rel in relativePaths) {
+            for (root in roots) {
+                val candidate = File(root, rel)
+                if (candidate.isFile && candidate.canExecute()) return candidate.absolutePath
+            }
+        }
+        return null
     }
 
     private fun detectScreenSize(): Pair<Int, Int>? = runCatching {

@@ -51,6 +51,10 @@ class LaunchJournalStoreTest {
 
     @Test
     fun `journal file is mode 0600`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+            "POSIX permissions require a POSIX filesystem",
+        )
         val store = store()
         store.write(journal())
         val perms = Files.getPosixFilePermissions(store.journalPath("abc-123"))
@@ -70,6 +74,10 @@ class LaunchJournalStoreTest {
 
     @Test
     fun `failed overwrite preserves previous file and leaves no temp files`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+            "POSIX read-only directory test requires a POSIX filesystem",
+        )
         val store = store()
         store.write(journal(JournalState.PENDING))
         val root = tempDir.resolve("journals")

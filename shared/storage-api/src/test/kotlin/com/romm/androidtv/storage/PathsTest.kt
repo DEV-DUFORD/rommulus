@@ -16,7 +16,11 @@ class PathsTest {
         val real = tempDir.resolve("real")
         Files.createDirectories(real)
         val link = tempDir.resolve("link")
-        Files.createSymbolicLink(link, real)
+        try {
+            Files.createSymbolicLink(link, real)
+        } catch (e: java.nio.file.FileSystemException) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "Symlinks require privilege on Windows: ${e.message}")
+        }
 
         val result = rejectIfSymlink(link)
         assertThat(result.isFailure).isTrue()
@@ -43,13 +47,14 @@ class PathsTest {
     @Test
     fun `derived paths resolve correctly`() {
         val paths = TestAppPaths(tempDir)
-        assertThat(paths.settingsFile().toString()).endsWith("config/settings.json")
-        assertThat(paths.databaseDir().toString()).endsWith("data/database")
-        assertThat(paths.savesDir().toString()).endsWith("data/saves")
-        assertThat(paths.journalsDir().toString()).endsWith("state/journals")
-        assertThat(paths.logsDir().toString()).endsWith("state/logs")
-        assertThat(paths.romCacheDir().toString()).endsWith("cache/roms")
-        assertThat(paths.artworkCacheDir().toString()).endsWith("cache/artwork")
+        val sep = java.io.File.separator
+        assertThat(paths.settingsFile().toString()).endsWith("config${sep}settings.json")
+        assertThat(paths.databaseDir().toString()).endsWith("data${sep}database")
+        assertThat(paths.savesDir().toString()).endsWith("data${sep}saves")
+        assertThat(paths.journalsDir().toString()).endsWith("state${sep}journals")
+        assertThat(paths.logsDir().toString()).endsWith("state${sep}logs")
+        assertThat(paths.romCacheDir().toString()).endsWith("cache${sep}roms")
+        assertThat(paths.artworkCacheDir().toString()).endsWith("cache${sep}artwork")
     }
 
     @Test

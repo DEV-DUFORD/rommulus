@@ -3,7 +3,12 @@
 #include "native/player/overlay_pixels.h"
 
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#include <SDL3/SDL_opengl.h>
+#include <SDL3/SDL_opengl_glext.h>
+#else
 #include <GLES3/gl3.h>
+#endif
 
 #include <native/engine/LogSink.h>
 
@@ -19,6 +24,88 @@
 namespace romm::player {
 
 namespace {
+
+#ifdef _WIN32
+// opengl32.dll on Windows only statically exports OpenGL 1.1. Load the
+// OpenGL 2.0/3.0 entry points used by this file via SDL_GL_GetProcAddress
+// once the context is current.
+#define ROMM_WIN_GL_FUNCS(X) \
+    X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer) \
+    X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer) \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus) \
+    X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) \
+    X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers) \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D) \
+    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer) \
+    X(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers) \
+    X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer) \
+    X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage) \
+    X(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers) \
+    X(PFNGLCREATESHADERPROC, glCreateShader) \
+    X(PFNGLSHADERSOURCEPROC, glShaderSource) \
+    X(PFNGLCOMPILESHADERPROC, glCompileShader) \
+    X(PFNGLGETSHADERIVPROC, glGetShaderiv) \
+    X(PFNGLDELETESHADERPROC, glDeleteShader) \
+    X(PFNGLCREATEPROGRAMPROC, glCreateProgram) \
+    X(PFNGLATTACHSHADERPROC, glAttachShader) \
+    X(PFNGLLINKPROGRAMPROC, glLinkProgram) \
+    X(PFNGLGETPROGRAMIVPROC, glGetProgramiv) \
+    X(PFNGLDELETEPROGRAMPROC, glDeleteProgram) \
+    X(PFNGLUSEPROGRAMPROC, glUseProgram) \
+    X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
+    X(PFNGLUNIFORM1FPROC, glUniform1f) \
+    X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays) \
+    X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) \
+    X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays) \
+    X(PFNGLBLENDEQUATIONPROC, glBlendEquation) \
+    X(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate) \
+    X(PFNGLBLENDEQUATIONSEPARATEPROC, glBlendEquationSeparate)
+
+#define ROMM_DECL_GL_FN(type, name) type pfn_##name = nullptr;
+ROMM_WIN_GL_FUNCS(ROMM_DECL_GL_FN)
+#undef ROMM_DECL_GL_FN
+
+bool loadWindowsGlFunctions() {
+    bool ok = true;
+#define ROMM_LOAD_GL_FN(type, name) \
+    pfn_##name = reinterpret_cast<type>(SDL_GL_GetProcAddress(#name)); \
+    if (pfn_##name == nullptr) ok = false;
+    ROMM_WIN_GL_FUNCS(ROMM_LOAD_GL_FN)
+#undef ROMM_LOAD_GL_FN
+    return ok;
+}
+
+#define glBindFramebuffer pfn_glBindFramebuffer
+#define glBlitFramebuffer pfn_glBlitFramebuffer
+#define glCheckFramebufferStatus pfn_glCheckFramebufferStatus
+#define glGenFramebuffers pfn_glGenFramebuffers
+#define glDeleteFramebuffers pfn_glDeleteFramebuffers
+#define glFramebufferTexture2D pfn_glFramebufferTexture2D
+#define glFramebufferRenderbuffer pfn_glFramebufferRenderbuffer
+#define glGenRenderbuffers pfn_glGenRenderbuffers
+#define glBindRenderbuffer pfn_glBindRenderbuffer
+#define glRenderbufferStorage pfn_glRenderbufferStorage
+#define glDeleteRenderbuffers pfn_glDeleteRenderbuffers
+#define glCreateShader pfn_glCreateShader
+#define glShaderSource pfn_glShaderSource
+#define glCompileShader pfn_glCompileShader
+#define glGetShaderiv pfn_glGetShaderiv
+#define glDeleteShader pfn_glDeleteShader
+#define glCreateProgram pfn_glCreateProgram
+#define glAttachShader pfn_glAttachShader
+#define glLinkProgram pfn_glLinkProgram
+#define glGetProgramiv pfn_glGetProgramiv
+#define glDeleteProgram pfn_glDeleteProgram
+#define glUseProgram pfn_glUseProgram
+#define glGetUniformLocation pfn_glGetUniformLocation
+#define glUniform1f pfn_glUniform1f
+#define glGenVertexArrays pfn_glGenVertexArrays
+#define glBindVertexArray pfn_glBindVertexArray
+#define glDeleteVertexArrays pfn_glDeleteVertexArrays
+#define glBlendEquation pfn_glBlendEquation
+#define glBlendFuncSeparate pfn_glBlendFuncSeparate
+#define glBlendEquationSeparate pfn_glBlendEquationSeparate
+#endif
 
 constexpr const char* kTag = "sdl_gl_context";
 // Opt-in diagnostics for the offscreen-FBO present path (core renders into an
@@ -99,6 +186,14 @@ bool SdlHardwareContext::createContext() {
         logSdlError("SDL_GL_MakeCurrent");
         return false;
     }
+#ifdef _WIN32
+    if (!loadWindowsGlFunctions()) {
+        romm::log::sink().log(
+            romm::log::Severity::Error, kTag,
+            "failed to resolve OpenGL 3.0+ entry points on Windows");
+        return false;
+    }
+#endif
     if (useOffscreenPresentation_ && !createFramebufferLocked()) {
         return false;
     }

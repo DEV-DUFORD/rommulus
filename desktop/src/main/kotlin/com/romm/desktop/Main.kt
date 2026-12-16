@@ -1,8 +1,11 @@
 package com.romm.desktop
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
@@ -10,32 +13,32 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.romm.desktop.log.DesktopLogger
 import com.romm.desktop.storage.FileLockAppInstanceLock
-import com.romm.desktop.storage.paths.XdgAppPaths
 import com.romm.desktop.storage.settings.JsonSettingsStore
 import com.romm.androidtv.storage.ports.SettingsKeys
 import com.romm.androidtv.storage.settingsFile
-import com.romm.desktop.storage.secret.FileSecretBackend
-import com.romm.desktop.storage.secret.UnavailableSecretServiceFallback
-import com.romm.desktop.storage.secret.dbus.SecretServiceDbusBackend
 import com.romm.desktop.streaming.DesktopBrowserLauncher
 import com.romm.desktop.ui.image.loadBundledImage
+import java.awt.Image
 import java.util.logging.Level
 import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * Desktop entry point: builds the real XDG [XdgAppPaths], the freedesktop Secret Service
- * backend, and the [DesktopAppCoordinator], then hosts the Compose shell in a Window.
+ * Desktop entry point: builds the OS-appropriate [com.romm.androidtv.storage.AppPaths]
+ * (XDG on Linux/macOS, Known Folders on Windows), the platform secret backend (freedesktop
+ * Secret Service on Linux, DPAPI on Windows), and the [DesktopAppCoordinator], then hosts
+ * the Compose shell in a Window.
  *
  * Single-instance enforcement (plans/LINUX_X64.md §10.4): if the advisory file lock cannot
  * be acquired, another instance is already running — print an explanatory message and exit.
  */
 fun main() {
+    setWindowsAppUserModelId()
     val desktopEnvironment = System.getenv()
     val displayPolicy = desktopDisplayPolicy(desktopEnvironment)
 
     application {
-        val defaultPaths = XdgAppPaths()
+        val defaultPaths = defaultDesktopAppPaths()
         val configuredCacheDir = runCatching {
             JsonSettingsStore(defaultPaths.settingsFile())
                 .snapshot()
@@ -56,7 +59,7 @@ fun main() {
             )
             null
         }
-        val paths = XdgAppPaths(cacheDirOverride = configuredCacheDir)
+        val paths = defaultDesktopAppPaths(cacheDirOverride = configuredCacheDir)
         val lock = FileLockAppInstanceLock(null, paths.stateDir)
         if (!lock.acquire()) {
             println("RomMulus is already running. Only one instance may run at a time; exiting.")
@@ -65,16 +68,17 @@ fun main() {
 
         val coordinator = DesktopAppCoordinator(
             paths = paths,
-            secretBackend = UnavailableSecretServiceFallback(
-                primary = SecretServiceDbusBackend(),
-                fallback = FileSecretBackend(
-                    paths.stateDir.resolve("credentials").resolve("client-tokens.properties"),
-                ),
-            ),
+            secretBackend = defaultDesktopSecretBackend(paths),
             appVersion = APP_VERSION,
             buildDefaultOrigin = BUILD_DEFAULT_ORIGIN,
             desktopEnvironment = desktopEnvironment,
         )
+        DisposableEffect(Unit) {
+            onDispose {
+                coordinator.close()
+                lock.release()
+            }
+        }
         // Phase 8 Wave 2: crash-recovery scan over incomplete player launch journals
         // (plans/LINUX_X64.md §12.5). Runs before the first composition; diagnostics are logged now
         // and will be surfaced in the launch screen UI (Phase 8 Wave 3+).
@@ -89,8 +93,13 @@ fun main() {
         coordinator.appMode = coordinator.computeStartupAppMode()
 
         // Window icon: the bundled RomMulus mark (desktop port of Android's ic_launcher.xml),
-        // rasterized once from the classpath SVG. `null` keeps Compose's default icon if the
-        // asset is ever missing.
+        // rasterized at multiple standard sizes so Windows taskbar (ICON_BIG) and titlebar
+        // (ICON_SMALL) both pick sharp native resolutions instead of falling back to javaw.exe.
+        val windowIconImages: List<Image> = remember {
+            listOf(16, 24, 32, 48, 64, 128, 256).mapNotNull { px ->
+                loadBundledImage("/icons/rommulus_icon.svg", size = px)?.toAwtImage()
+            }
+        }
         val windowIcon: Painter? = remember {
             loadBundledImage("/icons/rommulus_icon.svg", size = 256)?.let(::BitmapPainter)
         }
@@ -111,6 +120,11 @@ fun main() {
             icon = windowIcon,
             undecorated = displayPolicy.undecorated,
         ) {
+            LaunchedEffect(window, windowIconImages) {
+                if (windowIconImages.isNotEmpty()) {
+                    window.iconImages = windowIconImages
+                }
+            }
             RommulusDesktopApp(
                 coordinator = coordinator,
                 onCloseRequest = ::exitApplication,

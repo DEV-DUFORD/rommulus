@@ -98,10 +98,25 @@ object SavePathPolicy {
      * path by a raw origin/username (e.g. the desktop save-status lookup)
      * must apply this too — an unsanitized query can never match.
      */
-    fun sanitizeSegment(segment: String): String =
-        segment.map { c -> if (c == '/' || c == '\\' || c == '\u0000') '_' else c }
-            .joinToString("")
-            .let { if (it == "." || it == "..") "_" else it }
+    fun sanitizeSegment(segment: String): String {
+        val windows = isWindowsHost()
+        val replaced = segment.map { c ->
+            if (c == '/' || c == '\\' || c == '\u0000' ||
+                (windows && c in WINDOWS_ILLEGAL_CHARS)
+            ) {
+                '_'
+            } else {
+                c
+            }
+        }.joinToString("")
+        val trimmed = if (windows) replaced.trimEnd('.', ' ').ifEmpty { "_" } else replaced
+        return if (trimmed == "." || trimmed == "..") "_" else trimmed
+    }
+
+    private val WINDOWS_ILLEGAL_CHARS: Set<Char> = setOf(':', '*', '?', '"', '<', '>', '|')
+
+    private fun isWindowsHost(): Boolean =
+        System.getProperty("os.name").orEmpty().lowercase().contains("win")
 
     /**
      * Converts a ROM filename (e.g. `"Super Mario 64 (USA).z64"`) into a canonical

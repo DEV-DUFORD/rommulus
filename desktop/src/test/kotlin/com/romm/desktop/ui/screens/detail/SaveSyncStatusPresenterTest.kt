@@ -20,8 +20,8 @@ import java.nio.file.Path
 class SaveSyncStatusPresenterTest {
 
     private companion object {
-        /** Sanitized form of https://demo.romm.app (each '/' → '_'), as replicas persist it. */
-        const val SERVER_KEY = "https:__demo.romm.app"
+        /** Sanitized form of https://demo.romm.app, as replicas persist it. */
+        val SERVER_KEY = SavePathPolicy.sanitizeSegment("https://demo.romm.app")
         const val USER_KEY = "zack"
         const val ROM_ID = 7L
         const val ROM_HASH = "abc123"

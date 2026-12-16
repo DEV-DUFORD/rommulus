@@ -89,10 +89,10 @@ class DesktopSavePickerWiringTest {
     /** Coordinator wired with fake-seamed sync gateway + identity loader + launch seams (no network). */
     private fun wire(dir: Path, defaultOrigin: String = ORIGIN): Wired {
         val paths = TestAppPaths(dir)
-        // Install libgambatte.so so the approved gb core resolves to a real-content core.
+        // Install gambatte's host core library so the approved gb core resolves to a real-content core.
         val coresDir = paths.dataDir.resolve("cores")
         Files.createDirectories(coresDir)
-        Files.write(coresDir.resolve("libgambatte.so"), byteArrayOf(0))
+        Files.write(coresDir.resolve(com.romm.desktop.player.coreLibraryFileNames("gambatte").first()), byteArrayOf(0))
 
         val sync = FakeRommSyncGateway()
         val identityLoader = FakeDeviceIdentityLoader(DeviceIdentity("install-1", "device-1"))

@@ -279,6 +279,17 @@ list(REMOVE_ITEM M64_SOURCES_C ${M64_CORE_DIR}/src/device/r4300/new_dynarec/new_
 list(APPEND M64_LINUX_DEFINES NO_ASM)
 endif()
 
+if(WIN32)
+list(REMOVE_ITEM M64_LINUX_DEFINES OS_LINUX HAVE_POSIX_MEMALIGN=1)
+list(APPEND M64_LINUX_DEFINES OS_WINDOWS _CRT_RAND_S)
+list(REMOVE_ITEM M64_SOURCES_C ${M64_GLIDEN64_DIR}/src/osal/osal_files_unix.c)
+list(APPEND M64_SOURCES_C ${M64_GLIDEN64_DIR}/src/osal/osal_files_win32.c)
+set_source_files_properties(
+    ${M64_GLIDEN64_DIR}/src/Log.cpp
+    PROPERTIES COMPILE_DEFINITIONS "UNICODE;_UNICODE"
+)
+endif()
+
 set(M64_ASM_DIR ${CMAKE_CURRENT_BINARY_DIR}/mupen64plus_next_asm)
 set(M64_DYNAREC_OBJECT ${M64_ASM_DIR}/linkage_x64.o)
 find_program(M64_NASM_EXECUTABLE nasm REQUIRED)
@@ -319,6 +330,15 @@ target_compile_options(mupen64plus_next_asm_defines PRIVATE -msse -msse2)
 endif()
 
 if(NOT APPLE)
+if(WIN32)
+    set(M64_NASM_FORMAT win64)
+    set(M64_NASM_DEFINES -d WIN64)
+    set(M64_GEN_ASM_SCRIPT ${M64_CORE_DIR}/tools/gen_asm_script.sh)
+else()
+    set(M64_NASM_FORMAT elf64)
+    set(M64_NASM_DEFINES -d ELF_TYPE)
+    set(M64_GEN_ASM_SCRIPT ${M64_CORE_DIR}/tools/gen_asm_script.sh)
+endif()
 add_custom_command(
     OUTPUT
         ${M64_ASM_DIR}/asm_defines_nasm.h
@@ -326,18 +346,18 @@ add_custom_command(
         ${M64_DYNAREC_OBJECT}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${M64_ASM_DIR}
     COMMAND bash
-        ${M64_CORE_DIR}/tools/gen_asm_script.sh
+        ${M64_GEN_ASM_SCRIPT}
         ${M64_ASM_DIR}
         $<TARGET_OBJECTS:mupen64plus_next_asm_defines>
     COMMAND ${M64_NASM_EXECUTABLE}
         -i${M64_ASM_DIR}/
-        -f elf64
-        -d ELF_TYPE
+        -f ${M64_NASM_FORMAT}
+        ${M64_NASM_DEFINES}
         ${M64_CORE_DIR}/src/device/r4300/new_dynarec/x64/linkage_x64.asm
         -o ${M64_DYNAREC_OBJECT}
     DEPENDS
         mupen64plus_next_asm_defines
-        ${M64_CORE_DIR}/tools/gen_asm_script.sh
+        ${M64_GEN_ASM_SCRIPT}
         ${M64_CORE_DIR}/src/device/r4300/new_dynarec/x64/linkage_x64.asm
     VERBATIM
 )
@@ -406,8 +426,8 @@ target_compile_options(mupen64plus_next_core PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fvisibility-inlines-hidden>
 )
 
-# GNU-only linker flags (Linux per-core gate); Apple ld does not support them.
-if(NOT APPLE)
+# GNU-only linker flags (Linux per-core gate); Apple/PE ld does not support them.
+if(NOT APPLE AND NOT WIN32)
 target_link_options(mupen64plus_next_core PRIVATE
     "-Wl,--version-script=${M64_LIBRETRO_DIR}/link.T"
     "-Wl,--no-undefined"
@@ -415,9 +435,16 @@ target_link_options(mupen64plus_next_core PRIVATE
 endif()
 
 find_package(OpenGL REQUIRED)
+if(WIN32)
+target_link_libraries(mupen64plus_next_core PRIVATE
+    OpenGL::GL
+    pthread
+)
+else()
 target_link_libraries(mupen64plus_next_core PRIVATE
     OpenGL::GL
     m
     dl
     pthread
 )
+endif()

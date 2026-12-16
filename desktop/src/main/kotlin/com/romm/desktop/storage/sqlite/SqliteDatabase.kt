@@ -115,7 +115,12 @@ class SqliteDatabase private constructor(
         }
     }
 
+    init {
+        openDatabases.add(this)
+    }
+
     override fun close() {
+        openDatabases.remove(this)
         synchronized(lock) { runCatching { connection.close() } }
     }
 
@@ -133,6 +138,12 @@ class SqliteDatabase private constructor(
     companion object {
         private const val MIGRATIONS_RESOURCE_DIR = "db/migrations"
         private val MIGRATION_FILE_NAME = Regex("^V(\\d+)__[^/]+\\.sql$")
+        private val openDatabases: MutableSet<SqliteDatabase> =
+            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
+        internal fun closeAllOpenForTests() {
+            openDatabases.toList().forEach { runCatching { it.close() } }
+        }
 
         /** Opens [path], applies any pending classpath migrations, and returns the ready database. */
         fun open(path: Path): Result<SqliteDatabase> = open(path, discoverClasspathMigrations())

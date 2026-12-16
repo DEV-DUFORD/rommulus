@@ -57,7 +57,7 @@ fun ControllerConsoleListScreen(
     val colors = LocalRommulusColors.current
     val navigator = LocalFocusNavigator.current
     val profiles = remember {
-        CoreControllerProfiles.forApprovedCores(setOf(com.romm.desktop.player.LINUX_X86_64_ABI))
+        CoreControllerProfiles.forApprovedCores(setOf(com.romm.desktop.currentDesktopAbi()))
     }
     val streamingConfig by coordinator.controllerConfigRepository
         .observeCore(CoreControllerProfiles.STREAMING_CORE_ID)

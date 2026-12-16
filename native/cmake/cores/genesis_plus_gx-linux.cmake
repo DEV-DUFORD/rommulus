@@ -173,8 +173,34 @@ target_compile_definitions(genesis_plus_gx_core PRIVATE
     _7ZIP_ST
     ZSTD_DISABLE_ASM
     MAXROMSIZE=16777216
-    INLINE=static\ inline
 )
+if(WIN32)
+    # libchdr's coretypes.h writes `static INLINE`, which fails with duplicate
+    # `static` on modern GCC when INLINE expands to `static inline`. Using
+    # `INLINE=inline` satisfies libchdr and libretro-common; m68k/s68k keep
+    # `static inline` for internal linkage, and z80.c uses `-fgnu89-inline`
+    # so its `INLINE` helpers emit local definitions.
+    target_compile_definitions(genesis_plus_gx_core PRIVATE INLINE=inline)
+    set_source_files_properties(
+        ${GENESIS_PLUS_GX_DIR}/core/m68k/m68kcpu.c
+        ${GENESIS_PLUS_GX_DIR}/core/m68k/s68kcpu.c
+        PROPERTIES COMPILE_DEFINITIONS "INLINE=static inline"
+    )
+    set_source_files_properties(
+        ${GENESIS_PLUS_GX_DIR}/core/z80/z80.c
+        ${GENESIS_PLUS_GX_DIR}/core/sound/ym2612.c
+        ${GENESIS_PLUS_GX_DIR}/libretro/libretro.c
+        PROPERTIES COMPILE_OPTIONS "-fgnu89-inline"
+    )
+    set_source_files_properties(
+        ${GENESIS_PLUS_GX_DIR}/core/sound/ym2413.c
+        PROPERTIES
+            COMPILE_OPTIONS "-fgnu89-inline"
+            COMPILE_DEFINITIONS "set_sl_rr=ym2413_set_sl_rr;advance_lfo=ym2413_advance_lfo;op_calc=ym2413_op_calc;op_calc1=ym2413_op_calc1;chan_calc=ym2413_chan_calc"
+    )
+else()
+    target_compile_definitions(genesis_plus_gx_core PRIVATE INLINE=static\ inline)
+endif()
 
 target_compile_options(genesis_plus_gx_core PRIVATE -ffast-math -funroll-loops)
 
@@ -182,13 +208,15 @@ target_compile_options(genesis_plus_gx_core PRIVATE -ffast-math -funroll-loops)
 # (matches sameboy_core), linked with upstream's own version script so only
 # the standard retro_* Libretro ABI is exported.
 # GNU-only linker flags (Linux per-core gate); Apple ld does not support them.
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
 target_link_options(genesis_plus_gx_core PRIVATE
     "-Wl,--version-script=${GENESIS_PLUS_GX_DIR}/libretro/link.T"
     "-Wl,--no-undefined"
 )
 endif()
 
+if(NOT WIN32)
 target_link_libraries(genesis_plus_gx_core
     m
 )
+endif()
