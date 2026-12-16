@@ -27,6 +27,10 @@ jobs:
     env:
       SDL_VERSION: 3.4.14
       SDL_SHA256: 30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1500M
+      CCACHE_COMPRESS: "1"
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime
 
     steps:
       - name: Check out repository
@@ -49,11 +53,20 @@ jobs:
           update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ccache
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-nasm
             mingw-w64-ucrt-x86_64-pkgconf
             make
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ccache
+          key: windows-ccache-ucrt64-${{ github.sha }}
+          restore-keys: |
+            windows-ccache-ucrt64-
 
       - name: Run shared + desktop JVM tests
         shell: pwsh
@@ -63,7 +76,9 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
-          cmake -S native/tests -B build/engine-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S native/tests -B build/engine-tests -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build/engine-tests -j 4
           ctest --test-dir build/engine-tests --output-on-failure
 
@@ -90,6 +105,7 @@ jobs:
           $sdlInstall = ($env:GITHUB_WORKSPACE -replace '\\', '/') + "/build/sdl-install"
           cmake -S $srcDir -B build/sdl -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache `
             "-DCMAKE_INSTALL_PREFIX=$sdlInstall" `
             -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
           cmake --build build/sdl -j 4
@@ -101,13 +117,17 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+          ccache -z
           $sdlInstall = ($env:GITHUB_WORKSPACE -replace '\\', '/') + "/build/sdl-install"
           cmake -S native/player -B build/player -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
             "-DCMAKE_PREFIX_PATH=$sdlInstall" `
             -DDOLPHIN_BUILD_PARALLEL_JOBS=2 `
             -DLRPS2_BUILD_PARALLEL_JOBS=2
           cmake --build build/player -j 4
+          ccache -s
 
       - name: Build desktop jar and jlink runtime
         shell: pwsh

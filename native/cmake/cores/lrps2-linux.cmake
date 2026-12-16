@@ -49,6 +49,17 @@ find_program(LRPS2_CXX_COMPILER g++ REQUIRED)
 find_program(LRPS2_GIT git REQUIRED)
 find_program(LRPS2_MAKE make REQUIRED)
 
+if(CMAKE_C_COMPILER_LAUNCHER)
+    set(LRPS2_CC_CMD "${CMAKE_C_COMPILER_LAUNCHER} ${LRPS2_C_COMPILER}")
+else()
+    set(LRPS2_CC_CMD "${LRPS2_C_COMPILER}")
+endif()
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+    set(LRPS2_CXX_CMD "${CMAKE_CXX_COMPILER_LAUNCHER} ${LRPS2_CXX_COMPILER}")
+else()
+    set(LRPS2_CXX_CMD "${LRPS2_CXX_COMPILER}")
+endif()
+
 ExternalProject_Add(lrps2_core
     SOURCE_DIR ${LRPS2_DIR}
     BINARY_DIR ${LRPS2_BUILD_DIR}
@@ -108,8 +119,8 @@ ExternalProject_Add(lrps2_core
     # cc1plus once several of them compile at once.
     BUILD_COMMAND
         ${LRPS2_MAKE} -C <SOURCE_DIR> platform=${LRPS2_PLATFORM}
-        CC=${LRPS2_C_COMPILER}
-        CXX=${LRPS2_CXX_COMPILER}
+        "CC=${LRPS2_CC_CMD}"
+        "CXX=${LRPS2_CXX_CMD}"
         HAVE_VULKAN=0
         HAVE_OPENGL=1
         HAVE_CHD=1
