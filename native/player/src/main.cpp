@@ -949,7 +949,11 @@ int main(int argc, char* argv[]) {
         session.stop();               // cleans up a partially-loaded core
         session.releaseProcessSlot(); // stop() already released; idempotent
         cleanupSdl();
-        return quitBeforeStart ? 0 : 1;
+        std::fflush(stderr);
+        // Result is already durably committed; exit directly so broken
+        // third-party core static destructors (e.g. Dolphin's DllMain after a
+        // failed retro_load_game) cannot abort with std::terminate().
+        ::_exit(quitBeforeStart ? 0 : 1);
     }
 
     if (quitBeforeStart) {

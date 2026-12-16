@@ -1414,7 +1414,7 @@ class DesktopAppCoordinator(
             ?: return PlayerLaunchResult.Failed("console is not supported on desktop")
 
         val staged: StagedContent = try {
-            cachedStagedContent(romId, detail.fileName)
+            cachedStagedContent(romId, detail.fileName, core.supportedExtensions.toSet())
                 ?: romContentStager.stage(
                     romId,
                     detail.fileName,
@@ -2045,8 +2045,15 @@ class DesktopAppCoordinator(
         }
     }
 
-    private fun cachedStagedContent(romId: Long, fileName: String): StagedContent? {
+    private fun cachedStagedContent(
+        romId: Long,
+        fileName: String,
+        supportedExtensions: Set<String> = emptySet(),
+    ): StagedContent? {
         val (serverKey, userKey) = activeCacheScope()
+        val normalizedExtensions = supportedExtensions
+            .map { ext -> ext.lowercase(java.util.Locale.ROOT).let { if (it.startsWith('.')) it else ".$it" } }
+            .toSet()
         return contentIndexStore.allRecords()
             .filter {
                 it.kind == ContentIndexKind.ROM &&
@@ -2067,6 +2074,18 @@ class DesktopAppCoordinator(
                         )
                     ) {
                         return@runCatching null
+                    }
+                    // If a previously cached disc image lacks its extension (e.g. from an earlier
+                    // version before disc-signature suffixing), fall through to RomContentStager so
+                    // it adds the suffixed hardlink without re-downloading.
+                    if (normalizedExtensions.isNotEmpty()) {
+                        val lowerName = path.fileName.toString().lowercase(java.util.Locale.ROOT)
+                        if (normalizedExtensions.none { ext -> lowerName.endsWith(ext) }) {
+                            val detected = OkHttpRomContentStager.detectDiscImageExtension(path)
+                            if (detected != null && detected in normalizedExtensions) {
+                                return@runCatching null
+                            }
+                        }
                     }
                     StagedContent(path, it.contentHash)
                 }.getOrNull()
