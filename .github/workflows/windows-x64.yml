@@ -43,7 +43,7 @@ jobs:
           cache: gradle
 
       - name: Set up MSYS2 UCRT64 toolchain
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           update: false
@@ -123,7 +123,7 @@ jobs:
       - name: Package portable Windows zip and installer exe
         shell: pwsh
         env:
-          BUILD_VERSION: ${{ inputs.version || '0.4.4' }}
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.4.4' }}
         run: |
           $ErrorActionPreference = "Stop"
           .\packaging\build-windows-zip.ps1 -Version "$env:BUILD_VERSION" -OutDir "build\dist"
