@@ -223,11 +223,13 @@ builds always use an empty origin and connect via the in-app onboarding flow.
 
 Maintainers can run the **Release builds** workflow
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) from the repository's Actions tab
-with a new `X.Y.Z` version. The workflow validates the version, builds the signed Android APK/AAB
-and the self-contained Linux x86_64 AppImage (with SHA-256 checksum), commits and tags `vX.Y.Z`,
-and publishes `rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`,
-`rommulus-X.Y.Z-linux-x86_64.AppImage`, and `rommulus-X.Y.Z-linux-x86_64.AppImage.sha256` to GitHub
-Releases. Upload the AAB to Google Play and use the APK for direct Android installation.
+with a new `X.Y.Z` version. The workflow validates the version, builds the signed Android APK/AAB,
+the self-contained Linux x86_64 AppImage, and the Windows x86_64 installer &amp; portable zip (with
+SHA-256 checksums), commits and tags `vX.Y.Z`, and publishes `rommulus-X.Y.Z-arm.apk`,
+`rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
+`rommulus-X.Y.Z-windows-x86_64-setup.exe`, `rommulus-X.Y.Z-windows-x86_64.zip`, and their
+`.sha256` checksum files to GitHub Releases. Upload the AAB to Google Play and use the APK for
+direct Android installation.
 
 ## Permissions
 
