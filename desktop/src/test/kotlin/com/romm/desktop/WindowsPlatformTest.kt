@@ -68,6 +68,26 @@ class WindowsPlatformTest {
     }
 
     @Test
+    @EnabledOnOs(OS.WINDOWS)
+    fun `WindowsAppPaths enforces owner-only ACL even when launcher pre-created data cores`(@TempDir dir: Path) {
+        val localAppData = dir.resolve("local")
+        Files.createDirectories(localAppData.resolve("RomMulus").resolve("data").resolve("cores"))
+
+        val paths = WindowsAppPaths(
+            env = mapOf("LOCALAPPDATA" to localAppData.toString()),
+            homeDir = dir,
+        )
+        val dataDir = paths.dataDir
+        val view = Files.getFileAttributeView(
+            dataDir,
+            java.nio.file.attribute.AclFileAttributeView::class.java,
+        )
+        assertThat(view).isNotNull
+        assertThat(view!!.acl).hasSize(1)
+        assertThat(view.acl.single().principal()).isEqualTo(view.owner)
+    }
+
+    @Test
     fun `Windows core scanning and resolution accept both bare and lib-prefixed DLLs`(@TempDir dir: Path) {
         Files.write(dir.resolve("gambatte_core.dll"), byteArrayOf(1))
         Files.write(dir.resolve("libmgba_core.dll"), byteArrayOf(2))

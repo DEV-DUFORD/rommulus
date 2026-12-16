@@ -665,40 +665,34 @@ int main(int argc, char* argv[]) {
 #endif
     SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
     if (useHardwareRendering) {
-        // N64 (GLideN64) and lrps2 use desktop OpenGL 3.3 on Linux. GLideN64's
-        // GLES path targets mobile GPUs and produces incorrect depth ordering
-        // on desktop drivers. Dolphin uses desktop GL 4.5 so its backend can
-        // use buffer-storage and other capabilities unavailable in GL 3.3.
-        // lrps2's GS OpenGL renderer hard-requires desktop OpenGL 3.3: its feature gate
-        // (GSDeviceOGL::CheckFeatures) accepts only GLAD_GL_VERSION_3_3 or
-        // GLAD_GL_ES_VERSION_3_1, and this core build always loads glad's
-        // DESKTOP loader (GLContext::m_version is never set, so IsGLES() is
-        // false and the ES flags are never populated) — meaning no GLES
-        // context (even 3.1/3.2) can pass the gate. Its shaders are likewise
-        // "#version 330 core" with a required ARB_shading_language_420pack.
-        // lrps2 still nominally negotiates OPENGLES3, but glad resolves
-        // against its actual desktop context. Dolphin explicitly negotiates
-        // OPENGL_CORE through the environment handler.
-        const bool useDolphinDesktopGl = request.coreId == "dolphin";
+        // N64 (GLideN64) uses desktop OpenGL 3.3 Core. Dolphin and lrps2 use
+        // desktop OpenGL 4.5 Core (with automatic fallback to 3.3 Core in
+        // SdlHardwareContext if a driver does not support 4.5): Dolphin needs
+        // buffer-storage and modern GL features, and lrps2 emits GLSL 4.30
+        // SSBO vertex shaders (`readonly buffer`) whenever the driver advertises
+        // GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS > 0 — on strict GLSL compilers
+        // (e.g. AMD Windows OpenGL) a 3.3 context forces `#version 330 core`
+        // and causes every vertex/pixel shader to fail compilation.
+        const bool useDesktopGl45 =
+            request.coreId == "dolphin" || request.coreId == "lrps2";
         const bool useDesktopGlProfile =
-            useDolphinDesktopGl || request.coreId == "lrps2" ||
-            request.coreId == "mupen64plus_next";
+            useDesktopGl45 || request.coreId == "mupen64plus_next";
         SDL_GL_SetAttribute(
             SDL_GL_CONTEXT_PROFILE_MASK,
             useDesktopGlProfile ? SDL_GL_CONTEXT_PROFILE_CORE
                                 : SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(
-            SDL_GL_CONTEXT_MAJOR_VERSION, useDolphinDesktopGl ? 4 : 3);
+            SDL_GL_CONTEXT_MAJOR_VERSION, useDesktopGl45 ? 4 : 3);
         SDL_GL_SetAttribute(
             SDL_GL_CONTEXT_MINOR_VERSION,
-            useDolphinDesktopGl ? 5 : (useDesktopGlProfile ? 3 : 0));
+            useDesktopGl45 ? 5 : (useDesktopGlProfile ? 3 : 0));
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
         windowFlags |= SDL_WINDOW_OPENGL;
     }
     if (request.video.fullscreen) windowFlags |= SDL_WINDOW_FULLSCREEN;
-    SDL_Window* window = SDL_CreateWindow("rommulus_player", 1280, 720, windowFlags);
+    SDL_Window* window = SDL_CreateWindow("RomMulus", 1280, 720, windowFlags);
     if (window == nullptr) {
         const std::string error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
         std::fprintf(stderr, "error: %s\n", error.c_str());
@@ -774,9 +768,29 @@ int main(int argc, char* argv[]) {
         romm::gl::context().setSharpFilter(request.video.sharpFilter);
         std::fprintf(
             stderr, "info: hardware presentation path: %s\n",
-            useSteamDeckHardwarePath ? "Steam Deck direct framebuffer"
-                                     : "Linux offscreen compositor");
+            useSteamDeckHardwarePath
+                ? "Steam Deck direct framebuffer"
+#ifdef _WIN32
+                : "Windows offscreen compositor");
+#else
+                : "Linux offscreen compositor");
+#endif
     }
+
+    // Tears down the global hardware context and SDL window BEFORE SDL_Quit()
+    // so SdlHardwareContext's destructor never runs after SDL has already shut
+    // down (which caused abnormal termination on early launch failures).
+    auto cleanupSdl = [&]() {
+        if (useHardwareRendering) {
+            romm::gl::setContext(nullptr);
+        }
+        videoSink->detachWindow();
+        if (window != nullptr) {
+            SDL_DestroyWindow(window);
+            window = nullptr;
+        }
+        SDL_Quit();
+    };
 
     // Give the window manager one chance to deliver an early close/quit
     // before committing to loading the core — a user who already asked to
@@ -816,7 +830,7 @@ int main(int argc, char* argv[]) {
                 "software_hw renderer override is only supported by lrps2";
             std::fprintf(stderr, "error: %s\n", error.c_str());
             writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
-            SDL_Quit();
+            cleanupSdl();
             return 1;
         }
         session.setCoreOptionOverride("pcsx2_renderer", "Software (HW)");
@@ -826,7 +840,7 @@ int main(int argc, char* argv[]) {
         const std::string error = "another emulation session is already active in this process";
         std::fprintf(stderr, "error: %s\n", error.c_str());
         writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
-        SDL_Quit();
+        cleanupSdl();
         return 1;
     }
     // The save directory is the directory containing the requested save
@@ -849,7 +863,7 @@ int main(int argc, char* argv[]) {
             std::fprintf(stderr, "error: %s\n", error.c_str());
             writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
             session.releaseProcessSlot();
-            SDL_Quit();
+            cleanupSdl();
             return 1;
         }
         systemDir = *dolphinSystem;
@@ -876,7 +890,7 @@ int main(int argc, char* argv[]) {
             std::fprintf(stderr, "error: %s\n", error.c_str());
             writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
             session.releaseProcessSlot();
-            SDL_Quit();
+            cleanupSdl();
             return 1;
         }
         const std::filesystem::path stagedBios = std::filesystem::path(systemDir) / "bios_PS2.bin";
@@ -891,7 +905,7 @@ int main(int argc, char* argv[]) {
                 std::fprintf(stderr, "error: %s\n", error.c_str());
                 writeResult(request, romm::player::ExitKind::LaunchFailed, false, 0, 0, 0, &error);
                 session.releaseProcessSlot();
-                SDL_Quit();
+                cleanupSdl();
                 return 1;
             }
             std::fprintf(
@@ -934,7 +948,7 @@ int main(int argc, char* argv[]) {
                     false, 0, 0, 0, &error);
         session.stop();               // cleans up a partially-loaded core
         session.releaseProcessSlot(); // stop() already released; idempotent
-        SDL_Quit();
+        cleanupSdl();
         return quitBeforeStart ? 0 : 1;
     }
 
@@ -944,7 +958,7 @@ int main(int argc, char* argv[]) {
         writeResult(request, romm::player::ExitKind::UserCancelledBeforeStart, false, 0, 0, 0, nullptr);
         session.stop();
         session.releaseProcessSlot();
-        SDL_Quit();
+        cleanupSdl();
         return 0;
     }
 
@@ -1597,7 +1611,6 @@ int main(int argc, char* argv[]) {
 #endif
 
     session.releaseProcessSlot();  // stop() already released; idempotent no-op
-    videoSink->detachWindow();
-    SDL_Quit();
+    cleanupSdl();
     return 0;
 }

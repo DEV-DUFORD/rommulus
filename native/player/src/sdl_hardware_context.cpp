@@ -167,6 +167,24 @@ SdlHardwareContext::SdlHardwareContext(
     // takes ownership with SDL_GL_MakeCurrent() in createContext().
     context_ = SDL_GL_CreateContext(window_);
     if (context_ == nullptr) {
+        int major = 0;
+        int minor = 0;
+        int profile = 0;
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major);
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &minor);
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &profile);
+        if (profile == SDL_GL_CONTEXT_PROFILE_CORE &&
+            (major > 3 || (major == 3 && minor > 3))) {
+            romm::log::sink().log(
+                romm::log::Severity::Warn, kTag,
+                "OpenGL " + std::to_string(major) + "." + std::to_string(minor) +
+                " Core creation failed (" + SDL_GetError() + "); retrying with OpenGL 3.3 Core");
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+            context_ = SDL_GL_CreateContext(window_);
+        }
+    }
+    if (context_ == nullptr) {
         logSdlError("SDL_GL_CreateContext");
     } else {
         SDL_GL_MakeCurrent(window_, nullptr);

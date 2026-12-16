@@ -144,6 +144,62 @@ class RomContentStagerTest {
     }
 
     @Test
+    fun `stage adds an ISO or RVZ suffix when RomM metadata omits it for GameCube, Wii, and PS2 images`(@TempDir dir: Path) {
+        val gcIso = ByteArray(64).also {
+            it[0x1C] = 0xC2.toByte()
+            it[0x1D] = 0x33
+            it[0x1E] = 0x9F.toByte()
+            it[0x1F] = 0x3D
+        }
+        val gcHttp = StubHttp { req -> StubHttp.response(req.url.toString(), body = gcIso) }
+        val gcStaged = stager(gcHttp, dir).stage(
+            romId = 20143L,
+            fileName = "Kirby Air Ride (USA)",
+            expectedSizeBytes = gcIso.size.toLong(),
+            supportedExtensions = setOf(".iso", ".rvz", ".gcz"),
+        )
+        assertThat(gcStaged.path.fileName.toString()).isEqualTo("Kirby Air Ride (USA).iso")
+        assertThat(Files.readAllBytes(gcStaged.path)).containsExactly(*gcIso)
+
+        val wiiIso = ByteArray(64).also {
+            it[0x18] = 0x5D
+            it[0x19] = 0x1C
+            it[0x1A] = 0x9E.toByte()
+            it[0x1B] = 0xA3.toByte()
+        }
+        val wiiHttp = StubHttp { req -> StubHttp.response(req.url.toString(), body = wiiIso) }
+        val wiiStaged = stager(wiiHttp, dir).stage(
+            romId = 20144L,
+            fileName = "Mario Kart Wii (USA)",
+            expectedSizeBytes = wiiIso.size.toLong(),
+            supportedExtensions = setOf(".iso", ".rvz", ".wbfs"),
+        )
+        assertThat(wiiStaged.path.fileName.toString()).isEqualTo("Mario Kart Wii (USA).iso")
+
+        val rvz = byteArrayOf('R'.code.toByte(), 'V'.code.toByte(), 'Z'.code.toByte(), 0x01) + ByteArray(60)
+        val rvzHttp = StubHttp { req -> StubHttp.response(req.url.toString(), body = rvz) }
+        val rvzStaged = stager(rvzHttp, dir).stage(
+            romId = 20145L,
+            fileName = "Kururin Squash",
+            expectedSizeBytes = rvz.size.toLong(),
+            supportedExtensions = setOf(".iso", ".rvz"),
+        )
+        assertThat(rvzStaged.path.fileName.toString()).isEqualTo("Kururin Squash.rvz")
+
+        val ps2Iso = ByteArray(0x8010).also {
+            "CD001".toByteArray(Charsets.US_ASCII).copyInto(it, destinationOffset = 0x8001)
+        }
+        val ps2Http = StubHttp { req -> StubHttp.response(req.url.toString(), body = ps2Iso) }
+        val ps2Staged = stager(ps2Http, dir).stage(
+            romId = 20146L,
+            fileName = "Super Bust-A-Move (USA)",
+            expectedSizeBytes = ps2Iso.size.toLong(),
+            supportedExtensions = setOf(".iso", ".chd"),
+        )
+        assertThat(ps2Staged.path.fileName.toString()).isEqualTo("Super Bust-A-Move (USA).iso")
+    }
+
+    @Test
     fun `stage rejects a chd-named file without the MComprHD signature and leaves no cache behind`(@TempDir dir: Path) {
         val notChd = "definitely-not-a-chd".toByteArray()
         val http = StubHttp { req -> StubHttp.response(req.url.toString(), body = notChd) }

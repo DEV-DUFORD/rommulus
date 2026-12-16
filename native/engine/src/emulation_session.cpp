@@ -109,7 +109,7 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
     // saveDir; contentPath's own parent directory is the honest answer for
     // both the no-content and real-content cases.
     environment_.setContentDirectory(
-        contentPath.empty() ? saveDir : contentPath.substr(0, contentPath.find_last_of('/')));
+        contentPath.empty() ? saveDir : contentPath.substr(0, contentPath.find_last_of("/\\")));
 
     const bool isPcsxRearmed = systemInfo.library_name != nullptr &&
         std::strcmp(systemInfo.library_name, "PCSX-ReARMed") == 0;
@@ -228,32 +228,102 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
     fns.retro_set_input_state(&EmulationSession::inputStateTrampoline);
 
     state_ = SessionState::kLoaded;
+    threadShouldRun_ = true;
+    {
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        initDone_ = false;
+        initOk_ = false;
+        audioReady_ = false;
+        teardownRequested_ = false;
+    }
 
-    fns.retro_init();
+    CoreInitParams initParams;
+    initParams.contentPath = contentPath;
+    initParams.contentBuffer = std::move(contentBuffer);
+    initParams.needFullpath = systemInfo.need_fullpath;
+    initParams.isPcsxRearmed = isPcsxRearmed;
+    initParams.isDolphin = isDolphin;
 
-    bool loadedOk;
-    if (contentPath.empty()) {
-        // No-content core (the Phase 2/3 synthetic test_core).
-        loadedOk = fns.retro_load_game(nullptr);
-    } else {
-        struct retro_game_info info {};
-        info.path = contentPath.c_str();
-        info.data = systemInfo.need_fullpath ? nullptr : contentBuffer.data();
-        info.size = systemInfo.need_fullpath ? 0 : contentBuffer.size();
-        info.meta = nullptr;
-        loadedOk = fns.retro_load_game(&info);
+    // Run the entire Libretro core lifecycle (retro_init, retro_load_game,
+    // context_reset, retro_run, context_destroy, retro_unload_game,
+    // retro_deinit) on the single emulation thread. Cores using libco Windows
+    // Fibers (e.g. mupen64plus_next) bind their main coroutine to the thread
+    // that runs retro_load_game(); running retro_run() on a different thread
+    // crashes in SwitchToFiber on Windows.
+    thread_ = std::thread(&EmulationSession::emulationThreadMain, this, std::move(initParams));
+
+    bool loadedOk = false;
+    {
+        std::unique_lock<std::mutex> lock(lifecycleMutex_);
+        lifecycleCv_.wait(lock, [this] { return initDone_; });
+        loadedOk = initOk_;
     }
 
     if (!loadedOk) {
-        lastError_ = "retro_load_game failed";
-        LOGE("%s", lastError_.c_str());
-        fns.retro_deinit();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
         core_.unload();
         state_ = SessionState::kUninitialized;
         return false;
     }
 
-    if (isPcsxRearmed) {
+    state_ = SessionState::kRunning;
+
+    romm::audio::StartConfig audioConfig;
+    audioConfig.sampleRate = avSampleRate_;
+    audioConfig.prebufferSeconds = isMupen64PlusNext ? 0.1 : 0.0;
+    if (!romm::audio::sink().start(audioConfig)) {
+        // Audio failing to open is not fatal to the session — video and
+        // input still work, and diagnostics/logs make the failure visible.
+        LOGE("audio output failed to start; continuing without audio");
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        audioReady_ = true;
+    }
+    lifecycleCv_.notify_all();
+
+    LOGI("session started, core=%s, content=%s", corePath.c_str(),
+         contentPath.empty() ? "(none)" : contentPath.c_str());
+    return true;
+}
+
+void EmulationSession::emulationThreadMain(CoreInitParams params) {
+    const CoreFunctions& fns = core_.functions();
+    fns.retro_init();
+
+    bool loadedOk = false;
+    if (params.contentPath.empty()) {
+        // No-content core (the Phase 2/3 synthetic test_core).
+        loadedOk = fns.retro_load_game(nullptr);
+    } else {
+        struct retro_game_info info {};
+        info.path = params.contentPath.c_str();
+        info.data = params.needFullpath ? nullptr : params.contentBuffer.data();
+        info.size = params.needFullpath ? 0 : params.contentBuffer.size();
+        info.meta = nullptr;
+        loadedOk = fns.retro_load_game(&info);
+    }
+    // Release the ROM buffer once retro_load_game() has copied what it needs.
+    params.contentBuffer.clear();
+    params.contentBuffer.shrink_to_fit();
+
+    if (!loadedOk) {
+        lastError_ = "retro_load_game failed";
+        LOGE("%s", lastError_.c_str());
+        fns.retro_deinit();
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex_);
+            initOk_ = false;
+            initDone_ = true;
+        }
+        lifecycleCv_.notify_all();
+        return;
+    }
+
+    if (params.isPcsxRearmed) {
         // PCSX-ReARMed resets every port to a digital pad during retro_load_game().
         // Select its advertised DualShock subclass afterward so the analog values
         // already supplied by InputState are actually polled by PlayStation games.
@@ -262,7 +332,7 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
         }
         LOGI("configured PCSX-ReARMed ports 1-2 as DualShock");
     }
-    if (isDolphin) {
+    if (params.isDolphin) {
         // Dolphin constructs the GameCube pad's button and analog expressions
         // only when the frontend selects a device for the port.
         for (unsigned port = 0; port < kGameCubeControllerPorts; ++port) {
@@ -270,9 +340,6 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
         }
         LOGI("configured Dolphin ports 1-4 as GameCube controllers");
     }
-
-    threadShouldRun_ = true;
-    state_ = SessionState::kRunning;
 
     struct retro_system_av_info av {};
     fns.retro_get_system_av_info(&av);
@@ -291,22 +358,55 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
     romm::video::sink().setDisplayAspectRatio(displayAspect);
     romm::gl::context().setBufferGeometry(av.geometry.base_width, av.geometry.base_height);
 
-    romm::audio::StartConfig audioConfig;
-    audioConfig.sampleRate = avSampleRate_;
-    audioConfig.prebufferSeconds = isMupen64PlusNext ? 0.1 : 0.0;
-    if (!romm::audio::sink().start(audioConfig)) {
-        // Audio failing to open is not fatal to the session — video and
-        // input still work, and diagnostics/logs make the failure visible.
-        LOGE("audio output failed to start; continuing without audio");
+    {
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        initOk_ = true;
+        initDone_ = true;
+    }
+    lifecycleCv_.notify_all();
+
+    {
+        std::unique_lock<std::mutex> lock(lifecycleMutex_);
+        lifecycleCv_.wait(lock, [this] { return audioReady_ || teardownRequested_; });
+        if (teardownRequested_) {
+            fns.retro_unload_game();
+            fns.retro_deinit();
+            return;
+        }
     }
 
-    thread_ = std::thread(&EmulationSession::runLoop, this);
-    LOGI("session started, core=%s, content=%s", corePath.c_str(),
-         contentPath.empty() ? "(none)" : contentPath.c_str());
-    return true;
+    bool contextCreated = false;
+    bool contextReleasedForPause = false;
+    runLoop(contextCreated, contextReleasedForPause);
+
+    // Wait for stop() before unloading the core so a core-requested shutdown
+    // still lets the host checkpoint SRAM before retro_unload_game().
+    {
+        std::unique_lock<std::mutex> lock(lifecycleMutex_);
+        lifecycleCv_.wait(lock, [this] { return teardownRequested_; });
+    }
+
+    if (environment_.isHardwareRendering() && contextCreated) {
+        if (contextReleasedForPause && !romm::gl::context().makeCurrent()) {
+            LOGE("HW render: failed to reacquire context for teardown");
+        }
+        hardwareContextReleasedForPause_.store(false);
+        auto& cb = environment_.hwRenderCallbackMutable();
+        if (cb.context_destroy) {
+            std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+            cb.context_destroy();
+        }
+        romm::gl::context().unmakeCurrent();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+        fns.retro_unload_game();
+        fns.retro_deinit();
+    }
 }
 
-void EmulationSession::runLoop() {
+void EmulationSession::runLoop(bool& contextCreatedOut, bool& contextReleasedForPauseOut) {
     FrameScheduler scheduler(avFps_);
     AdaptiveFrameSkip frameSkip(avFps_);
     std::chrono::seconds initialAutosaveInterval;
@@ -328,6 +428,7 @@ void EmulationSession::runLoop() {
             LOGE("HW render: failed to create render context");
             return;
         }
+        contextCreatedOut = true;
 
         // Make the negotiated render context available to the environment
         // handler for RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE queries.
@@ -351,6 +452,7 @@ void EmulationSession::runLoop() {
             romm::gl::HardwareContext::WindowUpdateResult::kAttached) {
             auto& cb = environment_.hwRenderCallbackMutable();
             if (cb.context_reset) {
+                std::lock_guard<std::mutex> lock(coreExecutionMutex_);
                 cb.context_reset();
             }
             coreContextInitialized = true;
@@ -366,6 +468,7 @@ void EmulationSession::runLoop() {
                 !coreContextInitialized) {
                 auto& cb = environment_.hwRenderCallbackMutable();
                 if (cb.context_reset) {
+                    std::lock_guard<std::mutex> lock(coreExecutionMutex_);
                     cb.context_reset();
                 }
                 coreContextInitialized = true;
@@ -491,17 +594,7 @@ void EmulationSession::runLoop() {
         }
     }
 
-    if (hwRender) {
-        if (contextReleasedForPause && !romm::gl::context().makeCurrent()) {
-            LOGE("HW render: failed to reacquire context for teardown");
-        }
-        hardwareContextReleasedForPause_.store(false);
-        auto& cb = environment_.hwRenderCallbackMutable();
-        if (cb.context_destroy) {
-            cb.context_destroy();
-        }
-        romm::gl::context().unmakeCurrent();
-    }
+    contextReleasedForPauseOut = contextReleasedForPause;
 }
 
 void EmulationSession::stop() {
@@ -517,6 +610,11 @@ void EmulationSession::stop() {
     }
 
     threadShouldRun_ = false;
+    {
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        teardownRequested_ = true;
+    }
+    lifecycleCv_.notify_all();
     if (thread_.joinable()) {
         thread_.join();
     }
@@ -539,14 +637,11 @@ void EmulationSession::stop() {
     }
 
     if (core_.isLoaded()) {
-        // The emulation thread already invoked the core's context_destroy
-        // callback while its GL context was current.
+        // The emulation thread already invoked context_destroy,
+        // retro_unload_game, and retro_deinit on its own thread.
         if (environment_.isHardwareRendering()) {
             romm::gl::context().destroyContext();
         }
-
-        core_.functions().retro_unload_game();
-        core_.functions().retro_deinit();
     }
     core_.unload();
 

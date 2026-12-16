@@ -42,9 +42,19 @@ object DesktopLogger {
         PosixFilePermission.OWNER_EXECUTE,
     )
 
-    /** Default log directory (XDG state + "rommulus"/logs). Used when no AppPaths is available. */
-    private fun defaultLogsDir(): Path =
-        Paths.get(System.getProperty("user.home"), ".local", "state", "rommulus", "logs")
+    /**
+     * Default log directory: OS-appropriate state directory + `logs`
+     * (`%LOCALAPPDATA%\RomMulus\state\logs` on Windows, `$XDG_STATE_HOME/rommulus/logs` on Linux).
+     */
+    internal fun defaultLogsDir(
+        env: Map<String, String?> = System.getenv(),
+        homeDir: Path = Paths.get(System.getProperty("user.home")),
+        osName: String = System.getProperty("os.name").orEmpty(),
+    ): Path = com.romm.desktop.defaultDesktopAppPaths(
+        env = env,
+        homeDir = homeDir,
+        osName = osName,
+    ).stateDir.resolve("logs")
 
     /**
      * Create a fully configured Logger bound to [logsDir] (or default).
@@ -136,10 +146,15 @@ internal class RedactingFormatter : java.util.logging.Formatter() {
         val timeMillis = record.millis
         val simpleDoc = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(java.util.Date(timeMillis))
         val formattedMsg = if (redactedParams != null && redactedParams.isNotEmpty()) {
-            // Parameterized message: format with redacted params.
+            // Parameterized message: format with redacted params. Support both JUL
+            // MessageFormat placeholders (`{0}`, `{1}`) and printf-style (`%s`) call sites.
+            val formatString = msg ?: ""
             try {
-                val formatString = msg ?: ""
-                formatString.format(*redactedParams)
+                if (JUL_PLACEHOLDER.containsMatchIn(formatString)) {
+                    java.text.MessageFormat.format(formatString, *redactedParams)
+                } else {
+                    formatString.format(*redactedParams)
+                }
             } catch (_: Exception) {
                 msg
             }
@@ -147,8 +162,21 @@ internal class RedactingFormatter : java.util.logging.Formatter() {
             msg
         }
 
-        val result = "$levelStr $loggerName - $threadID - $simpleDoc - $formattedMsg"
-        return result
+        val sb = StringBuilder()
+            .append(levelStr).append(' ')
+            .append(loggerName).append(" - ")
+            .append(threadID).append(" - ")
+            .append(simpleDoc).append(" - ")
+            .append(formattedMsg)
+            .append(System.lineSeparator())
+        if (redactedThrown != null) {
+            sb.append(redactedThrown.toString()).append(System.lineSeparator())
+        }
+        return sb.toString()
+    }
+
+    private companion object {
+        val JUL_PLACEHOLDER = Regex("""\{\d+(?:,[^}]*)?}""")
     }
 
     /** Wraps a throwable to redact its message without mutating the original. */

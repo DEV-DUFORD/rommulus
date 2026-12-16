@@ -43,22 +43,30 @@ class WindowsAppPaths(
         cacheDirOverride?.toAbsolutePath()?.normalize() ?: localRoot.resolve("cache")
     }
 
-    override val configDir: Path get() = ensureDirectory(configBase, ownerOnly = false)
-    override val dataDir: Path get() = ensureDirectory(dataBase, ownerOnly = true)
-    override val stateDir: Path get() = ensureDirectory(stateBase, ownerOnly = true)
-    override val cacheDir: Path get() = ensureDirectory(cacheBase, ownerOnly = true)
+    private val dataAclApplied = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val stateAclApplied = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val cacheAclApplied = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    override val configDir: Path get() = ensureDirectory(configBase, ownerOnly = false, aclApplied = null)
+    override val dataDir: Path get() = ensureDirectory(dataBase, ownerOnly = true, aclApplied = dataAclApplied)
+    override val stateDir: Path get() = ensureDirectory(stateBase, ownerOnly = true, aclApplied = stateAclApplied)
+    override val cacheDir: Path get() = ensureDirectory(cacheBase, ownerOnly = true, aclApplied = cacheAclApplied)
 
     private fun resolveEnvOrFallback(envVar: String, fallback: Path): Path {
         val value = env[envVar]?.takeIf { it.isNotBlank() }
         return if (value != null) Path.of(value) else fallback
     }
 
-    private fun ensureDirectory(base: Path, ownerOnly: Boolean): Path {
+    private fun ensureDirectory(
+        base: Path,
+        ownerOnly: Boolean,
+        aclApplied: java.util.concurrent.atomic.AtomicBoolean?,
+    ): Path {
         if (!Files.exists(base)) {
             Files.createDirectories(base)
-            if (ownerOnly) {
-                applyOwnerOnlyAclQuietly(base)
-            }
+        }
+        if (ownerOnly && (aclApplied == null || aclApplied.compareAndSet(false, true))) {
+            applyOwnerOnlyAclQuietly(base)
         }
         return base
     }

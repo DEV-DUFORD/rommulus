@@ -492,7 +492,8 @@ class OkHttpRomContentStager(
         safeName: String,
         supportedExtensions: Set<String>,
     ): Path {
-        if (safeName.lowercase(Locale.ROOT).endsWith(CHD_EXTENSION)) {
+        val lowerName = safeName.lowercase(Locale.ROOT)
+        if (lowerName.endsWith(CHD_EXTENSION)) {
             if (!hasChdSignature(downloadedFile)) {
                 throw RomContentStagingException(
                     "ROM content '$safeName' is not a valid CHD file (missing MComprHD signature)",
@@ -501,34 +502,84 @@ class OkHttpRomContentStager(
             }
             return downloadedFile
         }
-        if (CHD_EXTENSION !in supportedExtensions.map { it.lowercase(Locale.ROOT) }) {
-            return downloadedFile
-        }
-        if (!hasChdSignature(downloadedFile)) {
+        val normalizedExtensions = supportedExtensions
+            .map { ext -> ext.lowercase(Locale.ROOT).let { if (it.startsWith('.')) it else ".$it" } }
+            .toSet()
+        if (normalizedExtensions.any { lowerName.endsWith(it) }) {
             return downloadedFile
         }
 
-        val corePath = downloadedFile.resolveSibling("$safeName$CHD_EXTENSION")
+        val detectedExtension = detectDiscImageExtension(downloadedFile)
+            ?.takeIf { it in normalizedExtensions }
+            ?: return downloadedFile
+
+        val corePath = downloadedFile.resolveSibling("$safeName$detectedExtension")
         if (!Files.isRegularFile(corePath) || Files.size(corePath) != Files.size(downloadedFile)) {
-            Files.copy(downloadedFile, corePath, StandardCopyOption.REPLACE_EXISTING)
+            Files.deleteIfExists(corePath)
+            runCatching { Files.createLink(corePath, downloadedFile) }.getOrElse {
+                Files.copy(downloadedFile, corePath, StandardCopyOption.REPLACE_EXISTING)
+            }
         }
         return corePath
     }
 
+    /**
+     * Detects raw optical disc image formats whose libretro cores dispatch by file extension
+     * (Dolphin, LRPS2, PCSX-ReARMed, Genesis Plus GX Sega CD, Beetle PCE).
+     */
+    private fun detectDiscImageExtension(path: Path): String? {
+        val header = readBytesAt(path, 0L, 32)
+        if (header.size >= CHD_SIGNATURE.size && header.copyOf(CHD_SIGNATURE.size).contentEquals(CHD_SIGNATURE)) {
+            return CHD_EXTENSION
+        }
+        if (header.size >= RVZ_SIGNATURE.size && header.copyOf(RVZ_SIGNATURE.size).contentEquals(RVZ_SIGNATURE)) {
+            return ".rvz"
+        }
+        if (header.size >= GCZ_SIGNATURE.size && header.copyOf(GCZ_SIGNATURE.size).contentEquals(GCZ_SIGNATURE)) {
+            return ".gcz"
+        }
+        if (header.size >= CISO_SIGNATURE.size && header.copyOf(CISO_SIGNATURE.size).contentEquals(CISO_SIGNATURE)) {
+            return ".ciso"
+        }
+        if (header.size >= WBFS_SIGNATURE.size && header.copyOf(WBFS_SIGNATURE.size).contentEquals(WBFS_SIGNATURE)) {
+            return ".wbfs"
+        }
+        // GameCube disc header magic at 0x1C (0xC2339F3D) or Wii magic at 0x18 (0x5D1C9EA3).
+        if (header.size >= 0x20 &&
+            (header.copyOfRange(0x1C, 0x20).contentEquals(GAMECUBE_ISO_MAGIC) ||
+                header.copyOfRange(0x18, 0x1C).contentEquals(WII_ISO_MAGIC))
+        ) {
+            return ".iso"
+        }
+        // Standard ISO-9660 Primary Volume Descriptor identifier ("CD001") at sector 16 + 1 (0x8001),
+        // used by PS2 DVD/CD ISOs and other raw optical images.
+        val pvd = readBytesAt(path, ISO9660_MAGIC_OFFSET, ISO9660_MAGIC.size)
+        if (pvd.size == ISO9660_MAGIC.size && pvd.contentEquals(ISO9660_MAGIC)) {
+            return ".iso"
+        }
+        return null
+    }
+
     /** True when [path] starts with the CHD magic ("MComprHD"). */
     private fun hasChdSignature(path: Path): Boolean {
-        val signature = ByteArray(CHD_SIGNATURE.size)
-        // readNBytes-equivalent loop: a single read() may return fewer bytes than requested.
-        val bytesRead = Files.newInputStream(path).use { input ->
-            var offset = 0
-            while (offset < signature.size) {
-                val count = input.read(signature, offset, signature.size - offset)
-                if (count < 0) break
-                offset += count
+        val signature = readBytesAt(path, 0L, CHD_SIGNATURE.size)
+        return signature.size == CHD_SIGNATURE.size && signature.contentEquals(CHD_SIGNATURE)
+    }
+
+    /** Reads up to [length] bytes starting at [offset] without reading the entire file. */
+    private fun readBytesAt(path: Path, offset: Long, length: Int): ByteArray {
+        val fileSize = runCatching { Files.size(path) }.getOrDefault(0L)
+        if (fileSize <= offset) return ByteArray(0)
+        val toRead = minOf(length.toLong(), fileSize - offset).toInt()
+        val buf = java.nio.ByteBuffer.allocate(toRead)
+        return Files.newByteChannel(path, StandardOpenOption.READ).use { channel ->
+            channel.position(offset)
+            while (buf.hasRemaining()) {
+                val n = channel.read(buf)
+                if (n < 0) break
             }
-            offset
+            buf.array().copyOf(buf.position())
         }
-        return bytesRead == CHD_SIGNATURE.size && signature.contentEquals(CHD_SIGNATURE)
     }
 
     @Suppress("DEPRECATION")
@@ -688,6 +739,14 @@ class OkHttpRomContentStager(
         // ZIP end-of-central-directory signature (PK\x05\x06), accepted for empty/edge archives.
         val ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x05, 0x06)
         val CHD_SIGNATURE = "MComprHD".toByteArray(Charsets.US_ASCII)
+        val RVZ_SIGNATURE = byteArrayOf('R'.code.toByte(), 'V'.code.toByte(), 'Z'.code.toByte(), 0x01)
+        val GCZ_SIGNATURE = byteArrayOf(0x01, 0xC0.toByte(), 0x0B, 0xB1.toByte())
+        val CISO_SIGNATURE = "CISO".toByteArray(Charsets.US_ASCII)
+        val WBFS_SIGNATURE = "WBFS".toByteArray(Charsets.US_ASCII)
+        val GAMECUBE_ISO_MAGIC = byteArrayOf(0xC2.toByte(), 0x33, 0x9F.toByte(), 0x3D)
+        val WII_ISO_MAGIC = byteArrayOf(0x5D, 0x1C, 0x9E.toByte(), 0xA3.toByte())
+        val ISO9660_MAGIC = "CD001".toByteArray(Charsets.US_ASCII)
+        const val ISO9660_MAGIC_OFFSET = 0x8001L
         const val CHD_EXTENSION = ".chd"
         /** Playlist metadata, never playable content (RomM synthesizes one into every multi-file package). */
         const val M3U_EXTENSION = ".m3u"

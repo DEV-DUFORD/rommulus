@@ -226,6 +226,10 @@ list(APPEND PCSX_REARMED_DEFINES
     P_HAVE_MMAP=0
     P_HAVE_POSIX_MEMALIGN=0
     LIGHTREC_CUSTOM_MAP=0
+    # Built-in GPU/SPU plugins are resolved via plugin_link(). Without NO_DYLIB,
+    # frontend/main.c's SysLibError() unconditionally returns "not supported" on
+    # _WIN32, causing LoadSym() to fail GPUinit even when SysLoadSym() succeeds.
+    NO_DYLIB
 )
 endif()
 
