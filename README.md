@@ -5,7 +5,7 @@
 <h1 align="center">RomMulus</h1>
 
 <p align="center">
-  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on Android TV, phones, tablets, Linux, and Steam Deck.</strong>
+  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on Android TV, phones, tablets, Windows, Linux, and Steam Deck.</strong>
 </p>
 
 <p align="center">
@@ -39,9 +39,10 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 
 > [!NOTE]
 > RomMulus supports ARM-based Android TV devices, Android phones/tablets/foldables (`armeabi-v7a`
-> and `arm64-v8a`), and x86_64 Linux desktop / Steam Deck (Desktop Mode and Steam Game Mode via a
-> self-contained AppImage). See [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md)
-> for Linux distribution and GPU notes.
+> and `arm64-v8a`), **Windows x86_64** (self-contained installer `.exe` and portable `.zip`), and
+> **Linux x86_64 / Steam Deck** (Desktop Mode and Steam Game Mode via a self-contained AppImage).
+> See [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution
+> and GPU notes.
 
 ## Screenshots
 
@@ -81,16 +82,17 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 - **Native on-device emulation**: Download, extract (including `.7z` and multi-disc archives), and
   play supported systems locally via vendored libretro cores (see
   [Supported systems](#supported-systems)) with customizable on-screen touch controls on mobile,
-  physical gamepad support, and **BIOS management** for systems that require it (e.g. Sega CD,
-  PlayStation, PlayStation 2).
+  physical gamepad and keyboard support, **Video Options** (Scanlines, Integer Scaling, Sharp
+  Filter, and a live **Fullscreen / Windowed** toggle on desktop), and **BIOS management** for
+  systems that require it (e.g. Sega CD, PlayStation, PlayStation 2).
 - **Remote Container Streaming (RomM 5.1+ / 5.4+)**: Stream games directly from RomM containers on
-  Android TV, Android phones/tablets/foldables, Linux desktop, and Steam Deck Game Mode
-  (`gamescope` with Flatpak browser support). Includes a controller-driven in-stream **Pause Menu**
-  (customizable controller shortcut — default `L3 + R3`, compact mobile menu icon, or `F9` on
-  desktop) with live **Video Bitrate**, `4:3` &amp; `16:9` **Stream Resolution** presets, **Live
-  Save States**, an Android **Controller Rumble** toggle (with an Android 14 safeguard), **Save
-  &amp; Exit**, and **Exit Without Save State**, plus a **Show streamable games** toggle in
-  Settings.
+  Android TV, Android phones/tablets/foldables, Windows desktop, Linux desktop, and Steam Deck Game
+  Mode (`gamescope` with Flatpak browser support). Includes a controller-driven in-stream **Pause
+  Menu** (customizable controller shortcut — default `L3 + R3`, compact mobile menu icon, or `F9` /
+  `Shift+Esc` on desktop) with a live **Display Mode (Fullscreen / Windowed)** toggle on desktop,
+  **Video Bitrate**, `4:3` &amp; `16:9` **Stream Resolution** presets, **Live Save States**, an
+  Android **Controller Rumble** toggle (with an Android 14 safeguard), **Save &amp; Exit**, and
+  **Exit Without Save State**, plus a **Show streamable games** toggle in Settings.
 - **Live Multiplayer Streaming**: Automatically surfaces joinable multiplayer sessions hosted on
   your RomM server in a **Live Multiplayer** shelf on Home, with one-click / D-pad joining and host
   **Controller Ports 1–4** assignment (including multi-slot controller ports on
@@ -126,7 +128,7 @@ each with its own `VENDORING.md` and license record in
 (and Linux enablement details in
 [`docs/linux-support-manifest.md`](docs/linux-support-manifest.md)):
 
-| System | Vendored Core | Android (`armeabi-v7a`, `arm64-v8a`) | Linux x86_64 / Steam Deck |
+| System | Vendored Core | Android (`armeabi-v7a`, `arm64-v8a`) | Windows &amp; Linux x86_64 / Steam Deck |
 | :--- | :--- | :---: | :---: |
 | Atari 2600 | Stella | ✅ | ✅ |
 | Atari 7800 | ProSystem | ✅ | ✅ |
@@ -159,6 +161,11 @@ Pre-built binaries are published on
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
+- **Windows x86_64**: Run `rommulus-X.Y.Z-windows-x86_64-setup.exe` for a standard per-user
+  installer (Start Menu &amp; optional Desktop shortcut), or extract
+  `rommulus-X.Y.Z-windows-x86_64.zip` and launch `RomMulus.exe` directly. Both packages bundle the
+  Java runtime, native SDL3 player, and all 15 libretro cores with zero external runtime
+  dependencies; credentials are protected per-user with Windows DPAPI.
 - **Linux x86_64**: Download `rommulus-X.Y.Z-linux-x86_64.AppImage`, make it executable
   (`chmod +x`), and run it.
 - **Steam Deck**: Use the one-line installer below (recommended) or add the AppImage as a Non-Steam
@@ -184,9 +191,10 @@ artwork, or Steam Input controller layout. See
 as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
 
 > [!NOTE]
-> **Remote Container Streaming on Linux / Steam Deck requires a Chromium-based browser** (such as
-> **Google Chrome**, Chrome Dev, Chromium, Brave, Microsoft Edge / Edge Dev, or Vivaldi — native or
-> Flatpak). On Steam Deck, install **Google Chrome** from the **Discover** store in Desktop Mode
+> **Remote Container Streaming on Windows, Linux, and Steam Deck requires a Chromium-based browser**
+> (such as **Google Chrome**, Chrome Dev, **Microsoft Edge** / Edge Dev, Chromium, Brave, or
+> Vivaldi — native on Windows/Linux or Flatpak on Linux). Windows 10/11 includes Microsoft Edge out
+> of the box; on Steam Deck, install **Google Chrome** from the **Discover** store in Desktop Mode
 > (or run `flatpak install flathub com.google.Chrome`). Without a Chromium-based browser installed,
 > RomMulus falls back to Firefox, which may get stuck on a **"Play Stream"** screen with audio
 > but no video.
@@ -195,12 +203,18 @@ as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
 
 - **Android**: `./gradlew assembleRelease` (NDK r27.2.12479018, CMake 3.22.1; the libretro cores
   build as pinned shared libraries for `armeabi-v7a` and `arm64-v8a`).
+- **Windows desktop**: Build static SDL3, `rommulus_player.exe`, `RomMulus.exe`, and all vendored
+  cores under `native/player` with the MSYS2 UCRT64 toolchain (GCC, CMake, Ninja, NASM), build the
+  desktop JVM app with `.\gradlew.bat -c settings-desktop-only.gradle.kts :desktop:jar :desktop:copyRuntimeClasspath`,
+  and package via `packaging/build-windows-zip.ps1` / `packaging/build-windows-installer.ps1`
+  (Inno Setup 6; see [`.github/workflows/windows-x64.yml`](.github/workflows/windows-x64.yml)).
 - **Linux desktop**: Build the native SDL3 player and cores under `native/player`, build the desktop
   JVM app with `./gradlew :desktop:jar :desktop:copyRuntimeClasspath`, and package via
   `packaging/build-tarball.sh` / `packaging/build-appimage.sh` (see
   [`.github/workflows/release.yml`](.github/workflows/release.yml)).
 - **Tests**: `./gradlew test` (JVM unit tests across shared, Android, and desktop modules),
-  `./gradlew :desktop:test`, and `./gradlew connectedAndroidTest` (Android instrumented).
+  `./gradlew :desktop:test`, `ctest --test-dir build/engine-tests` (native C++ engine/player tests),
+  and `./gradlew connectedAndroidTest` (Android instrumented).
 
 A RomM server URL is read from `local.properties` (`romm.origin`) for local debug only; release
 builds always use an empty origin and connect via the in-app onboarding flow.
@@ -265,10 +279,10 @@ Several vendored cores carry their own copyleft or non-commercial terms; see the
 | Path | Description |
 | :--- | :--- |
 | [`app/`](app) | Android application (Compose + Leanback), including Android remote streaming and native libretro host |
-| [`desktop/`](desktop) | Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming and Steam Deck support |
-| [`shared/`](shared) | Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and Linux desktop |
-| [`native/`](native) | Shared native CMake configuration and Linux SDL3 player (`native/player/`) |
-| [`packaging/`](packaging) | Linux tarball/AppImage packaging scripts, Steam Deck installer (`install-steamdeck.sh`), and Linux support docs |
+| [`desktop/`](desktop) | Windows &amp; Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming, DPAPI/Secret Service storage, and Steam Deck support |
+| [`shared/`](shared) | Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and desktop |
+| [`native/`](native) | Shared native engine, CMake core definitions, and Windows/Linux SDL3 player (`native/player/`) |
+| [`packaging/`](packaging) | Windows portable zip / Inno Setup installer scripts, Linux tarball/AppImage packaging scripts, Steam Deck installer (`install-steamdeck.sh`), and support docs |
 | [`third_party/cores/`](third_party/cores) | Vendored libretro emulator cores (each with `VENDORING.md`) |
 | [`third_party/libretro/`](third_party/libretro) | Canonical `libretro.h` API header |
 | [`third_party/oboe/`](third_party/oboe) | Oboe C++ audio backend for low-latency Android emulator audio |
