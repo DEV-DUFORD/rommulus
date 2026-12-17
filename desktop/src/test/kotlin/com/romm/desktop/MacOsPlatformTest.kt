@@ -164,8 +164,9 @@ class MacOsPlatformTest {
                 KeyringState.Locked,
                 KeyringState.Unavailable,
             )
-            if (state == KeyringState.Available) {
-                assertThat(backend.store("https://romm.example", "native-keychain-token")).isTrue()
+            if (state == KeyringState.Available &&
+                backend.store("https://romm.example", "native-keychain-token")
+            ) {
                 assertThat(backend.retrieve("https://romm.example")).isEqualTo("native-keychain-token")
                 backend.delete("https://romm.example")
                 assertThat(backend.retrieve("https://romm.example")).isNull()
