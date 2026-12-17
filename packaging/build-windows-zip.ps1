@@ -18,7 +18,7 @@ Mirrors packaging/build-tarball.sh for Windows x86_64:
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = $(if ($env:ROMMULUS_VERSION) { $env:ROMMULUS_VERSION } else { "0.4.4" }),
+    [string]$Version = $env:ROMMULUS_VERSION,
     [string]$PlayerBuildDir = "",
     [string]$AppJar = "",
     [string]$AppLibDir = "",
@@ -30,6 +30,15 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
+
+if (-not $Version) {
+    $mainKt = Join-Path $RepoRoot "desktop\src\main\kotlin\com\romm\desktop\Main.kt"
+    if ((Test-Path $mainKt) -and ((Get-Content $mainKt -Raw) -match 'private const val APP_VERSION = "([^"]+)"')) {
+        $Version = $Matches[1]
+    } else {
+        throw "Version not specified and APP_VERSION could not be read from $mainKt"
+    }
+}
 
 if (-not $PlayerBuildDir) { $PlayerBuildDir = Join-Path $RepoRoot "build\player" }
 if (-not $AppJar)         { $AppJar         = Join-Path $RepoRoot "desktop\build\libs\desktop.jar" }

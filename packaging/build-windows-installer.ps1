@@ -10,7 +10,7 @@ a staging directory and compiles packaging/windows/rommulus.iss via ISCC.exe.
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = $(if ($env:ROMMULUS_VERSION) { $env:ROMMULUS_VERSION } else { "0.4.4" }),
+    [string]$Version = $env:ROMMULUS_VERSION,
     [string]$ZipPath = "",
     [string]$OutDir = "",
     [string]$IsccPath = ""
@@ -20,6 +20,15 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..")).Path
+
+if (-not $Version) {
+    $mainKt = Join-Path $RepoRoot "desktop\src\main\kotlin\com\romm\desktop\Main.kt"
+    if ((Test-Path $mainKt) -and ((Get-Content $mainKt -Raw) -match 'private const val APP_VERSION = "([^"]+)"')) {
+        $Version = $Matches[1]
+    } else {
+        throw "Version not specified and APP_VERSION could not be read from $mainKt"
+    }
+}
 
 if (-not $OutDir)  { $OutDir  = Join-Path $RepoRoot "build\dist" }
 if (-not $ZipPath) { $ZipPath = Join-Path $OutDir "rommulus-$Version-windows-x86_64.zip" }

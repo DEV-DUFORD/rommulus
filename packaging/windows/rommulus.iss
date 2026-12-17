@@ -1,9 +1,9 @@
 ; Inno Setup 6 installer script for RomMulus (Windows x86_64)
 ; Invoked by packaging/build-windows-installer.ps1 with:
-;   ISCC.exe /DAppVersion=0.4.4 /DStageDir=... /DOutDir=... /DIconFile=... rommulus.iss
+;   ISCC.exe /DAppVersion=0.5.0 /DStageDir=... /DOutDir=... /DIconFile=... rommulus.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.4.4"
+  #define AppVersion "0.0.0-dev"
 #endif
 
 [Setup]

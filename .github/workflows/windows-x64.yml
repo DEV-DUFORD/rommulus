@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Artifact version (defaults to 0.4.4-dev)
+        description: Artifact version override (defaults to APP_VERSION from desktop Main.kt)
         required: false
-        default: "0.4.4-dev"
+        default: ""
         type: string
 
 permissions:
@@ -143,14 +143,15 @@ jobs:
       - name: Package portable Windows zip and installer exe
         shell: pwsh
         env:
-          BUILD_VERSION: ${{ github.event.inputs.version || '0.4.4' }}
+          BUILD_VERSION: ${{ github.event.inputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
-          .\packaging\build-windows-zip.ps1 -Version "$env:BUILD_VERSION" -OutDir "build\dist"
+          $versionArgs = if ($env:BUILD_VERSION) { @("-Version", $env:BUILD_VERSION) } else { @() }
+          .\packaging\build-windows-zip.ps1 @versionArgs -OutDir "build\dist"
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -and -not (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue)) {
             choco install innosetup --no-progress -y
           }
-          .\packaging\build-windows-installer.ps1 -Version "$env:BUILD_VERSION" -OutDir "build\dist"
+          .\packaging\build-windows-installer.ps1 @versionArgs -OutDir "build\dist"
 
       - name: Upload Windows installer (.exe)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
