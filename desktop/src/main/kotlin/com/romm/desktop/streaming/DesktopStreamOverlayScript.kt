@@ -108,6 +108,13 @@ internal object DesktopStreamOverlayScript {
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', injectHideCss, { once: true });
   }
+  // Nudge Selkies layout & browser video compositor after initial load so macOS
+  // Chrome `--app=` windows never stall on a black video frame before a resize.
+  [600, 1800, 3500].forEach(function(ms) {
+    setTimeout(function() {
+      try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+    }, ms);
+  });
 
   // ── 2. Neutralizing navigator.getGamepads() gate (runs in top + child iframes) ──
   var origGetGamepads = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : function() { return []; };

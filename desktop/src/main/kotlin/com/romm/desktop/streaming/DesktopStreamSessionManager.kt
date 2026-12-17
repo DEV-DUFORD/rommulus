@@ -124,6 +124,7 @@ class DesktopStreamSessionManager(
     private var lastWindowLaunchMs: Long = 0L
     private var sessionJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var initialFullscreenJob: Job? = null
 
     fun joinSession(session: JoinableStreamSession) {
         val origin = originProvider().trim()
@@ -776,8 +777,31 @@ class DesktopStreamSessionManager(
     }
 
     private fun trackManagedWindow(handle: DesktopBrowserLauncher.ManagedAppWindow?) {
+        initialFullscreenJob?.cancel()
+        initialFullscreenJob = null
         browserCdpPort = handle?.cdpPort
         trackBrowserProcess(handle?.process)
+        val cdpPort = handle?.cdpPort
+        if (cdpPort != null && streamFullscreen && com.romm.desktop.isMacOsHost()) {
+            // Google Chrome on macOS ignores `--start-fullscreen` on `--app=` windows and
+            // can leave the initial WebRTC `<video>` layer black until the window transitions
+            // size. Applying fullscreen via CDP once Chrome's page target is ready fixes both.
+            initialFullscreenJob = scope.launch(Dispatchers.IO) {
+                for (attempt in 0 until 20) {
+                    if (!isActive || browserCdpPort != cdpPort) break
+                    delay(250L)
+                    val currentlyFullscreen =
+                        DesktopBrowserWindowController.queryFullscreen(cdpPort) ?: continue
+                    if (!currentlyFullscreen) {
+                        DesktopBrowserWindowController.setOrToggleFullscreen(
+                            cdpPort = cdpPort,
+                            targetFullscreen = true,
+                        )
+                    }
+                    break
+                }
+            }
+        }
     }
 
     private fun trackBrowserProcess(proc: Process?) {
@@ -808,6 +832,8 @@ class DesktopStreamSessionManager(
     }
 
     private fun destroyBrowserProcess() {
+        initialFullscreenJob?.cancel()
+        initialFullscreenJob = null
         val proc = browserProcess ?: return
         val cdpPort = browserCdpPort
         browserProcess = null
