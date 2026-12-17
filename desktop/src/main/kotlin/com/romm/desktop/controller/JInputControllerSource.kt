@@ -157,6 +157,14 @@ class JInputControllerSource : JInputSource {
                         .getDeclaredConstructor()
                         .newInstance() as ControllerEnvironment
                 }.getOrElse { ControllerEnvironment.getDefaultEnvironment() }
+            os.lowercase().contains("mac") ->
+                // OSXEnvironmentPlugin can be re-instantiated cleanly for hot-plug rescans on
+                // macOS without mutating JInput's static singleton.
+                runCatching {
+                    Class.forName("net.java.games.input.OSXEnvironmentPlugin")
+                        .getDeclaredConstructor()
+                        .newInstance() as ControllerEnvironment
+                }.getOrElse { ControllerEnvironment.getDefaultEnvironment() }
             else -> ControllerEnvironment.getDefaultEnvironment()
         }
     }
@@ -260,12 +268,13 @@ class JInputControllerSource : JInputSource {
         if (now < nextRescanAllowedNanos) return false
         nextRescanAllowedNanos = now + 2_000_000_000L
         val env = currentEnvironment()
-        if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+        val osLower = System.getProperty("os.name").orEmpty().lowercase()
+        if (osLower.contains("win") || osLower.contains("mac")) {
             return runCatching {
                 environmentInstance = createPlatformEnvironment()
                 true
             }.getOrElse { e ->
-                logger.log(Level.WARNING, "JInput Windows controller rescan failed", e)
+                logger.log(Level.WARNING, "JInput desktop controller rescan failed", e)
                 false
             }
         }
@@ -351,8 +360,17 @@ class JInputControllerSource : JInputSource {
             var extracted = 0
             for (resource in JINPUT_NATIVE_RESOURCES) {
                 loader.getResourceAsStream(resource)?.use { input ->
-                    Files.copy(input, dir.resolve(resource), StandardCopyOption.REPLACE_EXISTING)
+                    val target = dir.resolve(resource)
+                    Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING)
                     extracted++
+                    // On modern JDKs (JDK 17+) on macOS, System.mapLibraryName("jinput-osx")
+                    // returns "libjinput-osx.dylib" whereas the jinput-2.0.10 natives-all jar
+                    // ships "libjinput-osx.jnilib". Mirror it under the .dylib name so
+                    // OSXEnvironmentPlugin.loadLibrary("jinput-osx") succeeds on Apple Silicon
+                    // and Intel macOS alike.
+                    if (resource == "libjinput-osx.jnilib") {
+                        Files.copy(target, dir.resolve("libjinput-osx.dylib"), StandardCopyOption.REPLACE_EXISTING)
+                    }
                 }
             }
             if (extracted == 0) {

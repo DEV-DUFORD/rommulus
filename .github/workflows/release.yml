@@ -514,6 +514,151 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  macos-arm64:
+    name: Build macOS Apple Silicon DMG
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SDL_VERSION: 3.4.14
+      SDL_SHA256: 30d4aa2b3037718142b32dffd4e72f917ebb6cc5227150e7bb9c45efb2153aeb
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1500M
+      CCACHE_COMPRESS: "1"
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install native build tools
+        run: brew install ninja ccache pkg-config
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ccache
+          key: macos-ccache-arm64-${{ needs.prepare.outputs.source_sha }}
+          restore-keys: |
+            macos-ccache-arm64-
+
+      - name: Run shared + desktop JVM tests
+        run: ./gradlew --no-daemon -c settings-desktop-only.gradle.kts test
+
+      - name: Build and run native CTest suite
+        run: |
+          set -euo pipefail
+          cmake -S native/tests -B build/engine-tests -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build/engine-tests -j "$(sysctl -n hw.ncpu)"
+          ctest --test-dir build/engine-tests --output-on-failure --repeat until-pass:3
+
+      - name: Restore cached SDL3
+        id: sdl-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/sdl-install
+          key: macos-sdl3-${{ env.SDL_VERSION }}-arm64-static-v1
+
+      - name: Build static SDL3
+        if: steps.sdl-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/SDL3-${SDL_VERSION}.tar.gz"
+          src_dir="${RUNNER_TEMP}/sdl3-src"
+          mkdir -p "$src_dir"
+          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz" -o "$archive"
+          actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+          if [ "$actual" != "$SDL_SHA256" ]; then
+            echo "SDL3 SHA-256 mismatch: $actual" >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$src_dir" --strip-components=1
+          cmake -S "$src_dir" -B build/sdl -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_INSTALL_PREFIX="${GITHUB_WORKSPACE}/build/sdl-install" \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build build/sdl -j "$(sysctl -n hw.ncpu)"
+          cmake --install build/sdl
+          rm -rf build/sdl "$src_dir" "$archive"
+
+      - name: Build macOS player, launcher, and libretro cores
+        run: |
+          set -euo pipefail
+          ccache -z
+          cmake -S native/player -B build/player -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_PREFIX_PATH="${GITHUB_WORKSPACE}/build/sdl-install" \
+            -DROMM_BUILD_HEAVY_CORES=OFF
+          cmake --build build/player -j "$(sysctl -n hw.ncpu)"
+          ccache -s
+
+      - name: Apply desktop release version
+        run: |
+          set -euo pipefail
+          sed -i '' -E \
+            "s/private const val APP_VERSION = \"[^\"]+\"/private const val APP_VERSION = \"$VERSION\"/" \
+            desktop/src/main/kotlin/com/romm/desktop/Main.kt
+          grep -q "APP_VERSION = \"$VERSION\"" desktop/src/main/kotlin/com/romm/desktop/Main.kt
+
+      - name: Build desktop jar and jlink runtime
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon -c settings-desktop-only.gradle.kts :desktop:jar :desktop:copyRuntimeClasspath
+          rm -rf build/runtime
+          "${JAVA_HOME}/bin/jlink" \
+            --add-modules java.base,java.datatransfer,java.desktop,java.logging,java.management,java.naming,java.net.http,java.prefs,java.sql,java.xml,jdk.crypto.ec,jdk.unsupported \
+            --output build/runtime \
+            --strip-debug --no-header-files --no-man-pages
+
+      - name: Package macOS DMG
+        run: |
+          set -euo pipefail
+          OUT_DIR=dist packaging/build-macos-dmg.sh "$VERSION"
+
+      - name: Verify macOS release artifacts
+        run: |
+          set -euo pipefail
+          dmg="dist/rommulus-${VERSION}-macos-arm64.dmg"
+          for f in "$dmg" "${dmg}.sha256"; do
+            [ -f "$f" ] || { echo "::error::Missing macOS release artifact: $f"; exit 1; }
+          done
+          codesign --verify --deep --strict --verbose=2 dist/RomMulus.app
+          size="$(stat -f%z "$dmg")"
+          if [ "$size" -lt 31457280 ]; then
+            echo "::error::macOS DMG unexpectedly small ($size bytes): $dmg"
+            exit 1
+          fi
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-arm64-release
+          path: |
+            dist/*-macos-arm64.dmg
+            dist/*-macos-arm64.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
@@ -521,6 +666,7 @@ jobs:
       - android
       - linux-x86_64
       - windows-x86_64
+      - macos-arm64
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -584,7 +730,9 @@ jobs:
           win_setup_sha="$win_setup.sha256"
           win_zip="release-artifacts/rommulus-$VERSION-windows-x86_64.zip"
           win_zip_sha="$win_zip.sha256"
-          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha"; do
+          mac_dmg="release-artifacts/rommulus-$VERSION-macos-arm64.dmg"
+          mac_dmg_sha="$mac_dmg.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha"; do
             [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
           done
           release_args=()
@@ -600,6 +748,8 @@ jobs:
             "$win_setup_sha" \
             "$win_zip" \
             "$win_zip_sha" \
+            "$mac_dmg" \
+            "$mac_dmg_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \

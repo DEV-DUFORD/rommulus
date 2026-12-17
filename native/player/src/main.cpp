@@ -24,6 +24,9 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -222,6 +225,7 @@ std::string homeDirectory() {
 #endif
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
 // XDG base-directory lookup with the standard per-variable default under
 // $HOME.
 std::string xdgHome(const char* name, const std::string& home, const char* relativeDefault) {
@@ -229,6 +233,7 @@ std::string xdgHome(const char* name, const std::string& home, const char* relat
     if (!value.empty()) return value;
     return home + relativeDefault;
 }
+#endif
 
 std::string parentDirectory(const std::string& path) {
     const std::size_t pos = path.find_last_of("/\\");
@@ -252,6 +257,17 @@ std::optional<std::filesystem::path> currentExecutablePath() {
         }
         buf.resize(buf.size() * 2);
     }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size == 0) return std::nullopt;
+    std::string buf(size, '\0');
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return std::nullopt;
+    std::error_code pathError;
+    const std::filesystem::path executable =
+        std::filesystem::canonical(std::filesystem::path(buf.c_str()), pathError);
+    if (pathError) return std::filesystem::path(buf.c_str());
+    return executable;
 #else
     std::error_code pathError;
     const std::filesystem::path executable =
@@ -287,9 +303,10 @@ std::optional<std::string> dolphinSystemDirectory() {
     const auto executable = currentExecutablePath();
     if (!executable.has_value()) return std::nullopt;
 
-    const std::array<std::filesystem::path, 2> roots = {
+    const std::array<std::filesystem::path, 3> roots = {
         executable->parent_path() / "share/rommulus",
         executable->parent_path() / "../share/rommulus",
+        executable->parent_path() / "../Resources/share/rommulus",
     };
     for (const auto& root : roots) {
         if (std::filesystem::is_directory(root / "dolphin-emu/Sys")) {
@@ -303,15 +320,17 @@ std::optional<std::string> dolphinSystemDirectory() {
 
 // Locates the packaged lrps2 GameIndex.yaml relative to the player
 // executable, mirroring dolphinSystemDirectory(): share/rommulus under the
-// bin directory or its parent. Returns nullopt when this build does not ship
-// it (the core then falls back to its built-in compatibility database).
+// bin directory, its parent, or macOS .app Contents/Resources. Returns nullopt
+// when this build does not ship it (the core then falls back to its built-in
+// compatibility database).
 std::optional<std::string> lrps2GameIndexPath() {
     const auto executable = currentExecutablePath();
     if (!executable.has_value()) return std::nullopt;
 
-    const std::array<std::filesystem::path, 2> roots = {
+    const std::array<std::filesystem::path, 3> roots = {
         executable->parent_path() / "share/rommulus/lrps2/resources",
         executable->parent_path() / "../share/rommulus/lrps2/resources",
+        executable->parent_path() / "../Resources/share/rommulus/lrps2/resources",
     };
     for (const auto& root : roots) {
         const std::filesystem::path candidate = root / "GameIndex.yaml";
@@ -347,6 +366,16 @@ romm::player::TrustedRoots trustedRootsFromEnv() {
     if (roots.dataRoot.empty()) roots.dataRoot = winBase + "\\data";
     roots.stateRoot = envVar("ROMM_PLAYER_STATE_ROOT");
     if (roots.stateRoot.empty()) roots.stateRoot = winBase + "\\state";
+#elif defined(__APPLE__)
+    const std::string macBase = home + "/Library/Application Support/RomMulus";
+    roots.coreRoot = envVar("ROMM_PLAYER_CORE_ROOT");
+    if (roots.coreRoot.empty()) roots.coreRoot = macBase + "/data/cores";
+    roots.cacheRoot = envVar("ROMM_PLAYER_CACHE_ROOT");
+    if (roots.cacheRoot.empty()) roots.cacheRoot = home + "/Library/Caches/RomMulus";
+    roots.dataRoot = envVar("ROMM_PLAYER_DATA_ROOT");
+    if (roots.dataRoot.empty()) roots.dataRoot = macBase + "/data";
+    roots.stateRoot = envVar("ROMM_PLAYER_STATE_ROOT");
+    if (roots.stateRoot.empty()) roots.stateRoot = macBase + "/state";
 #else
     const std::string dataHome = xdgHome("XDG_DATA_HOME", home, "/.local/share");
     const std::string cacheHome = xdgHome("XDG_CACHE_HOME", home, "/.cache");
@@ -573,7 +602,7 @@ int main(int argc, char* argv[]) {
     const std::optional<romm::player::PlayerRequest> parsed =
             romm::player::parseRequest(requestText, &parseError);
 
-#if !defined(ROMM_STEAM_DECK_PLAYER) && !defined(_WIN32)
+#if !defined(ROMM_STEAM_DECK_PLAYER) && !defined(_WIN32) && !defined(__APPLE__)
     if (parsed.has_value() &&
         isHardwareRenderingCore(parsed->coreId) &&
         romm::player::shouldUseSteamDeckPlayer()) {
@@ -665,8 +694,17 @@ int main(int argc, char* argv[]) {
 #endif
     SDL_WindowFlags windowFlags = SDL_WINDOW_RESIZABLE;
     if (useHardwareRendering) {
+#ifdef __APPLE__
+        // macOS supports desktop OpenGL up to 4.1 Core Profile (no OpenGL ES,
+        // no OpenGL 4.5). Request 4.1 Core + forward-compatible for all
+        // hardware-rendering cores (N64 GLideN64, Dolphin, lrps2).
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#else
         // N64 (GLideN64) uses desktop OpenGL 3.3 Core. Dolphin and lrps2 use
-        // desktop OpenGL 4.5 Core (with automatic fallback to 3.3 Core in
+        // desktop OpenGL 4.5 Core (with automatic fallback to 4.1 / 3.3 Core in
         // SdlHardwareContext if a driver does not support 4.5): Dolphin needs
         // buffer-storage and modern GL features, and lrps2 emits GLSL 4.30
         // SSBO vertex shaders (`readonly buffer`) whenever the driver advertises
@@ -686,6 +724,7 @@ int main(int argc, char* argv[]) {
         SDL_GL_SetAttribute(
             SDL_GL_CONTEXT_MINOR_VERSION,
             useDesktopGl45 ? 5 : (useDesktopGlProfile ? 3 : 0));
+#endif
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
@@ -772,6 +811,8 @@ int main(int argc, char* argv[]) {
                 ? "Steam Deck direct framebuffer"
 #ifdef _WIN32
                 : "Windows offscreen compositor");
+#elif defined(__APPLE__)
+                : "macOS offscreen compositor");
 #else
                 : "Linux offscreen compositor");
 #endif
@@ -820,6 +861,13 @@ int main(int argc, char* argv[]) {
     // RSP path. Other cores ignore these Mupen64Plus-specific options.
     session.setCoreOptionOverride("mupen64plus-rdp-plugin", "gliden64");
     session.setCoreOptionOverride("mupen64plus-rsp-plugin", "hle");
+#ifdef __APPLE__
+    // GLideN64's ThreadedOpenGl worker thread has no current NSOpenGLContext on
+    // macOS, causing GL_INVALID_OPERATION / black frames and null glMapBufferRange
+    // crashes. Keep GLideN64 synchronous on the emulation thread where the
+    // OpenGL 4.1 Core context is current.
+    session.setCoreOptionOverride("mupen64plus-ThreadedRenderer", "False");
+#endif
     if (!hardwareRenderSize.empty()) {
         session.setCoreOptionOverride("mupen64plus-43screensize", hardwareRenderSize);
     }

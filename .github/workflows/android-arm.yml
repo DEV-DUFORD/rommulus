@@ -1,0 +1,94 @@
+name: Android ARM (Debug APK)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact version (defaults to 0.5.0-dev)
+        required: false
+        default: "0.5.0-dev"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-arm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-arm:
+    name: Build & test Android ARM (Debug APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1500M
+      CCACHE_COMPRESS: "1"
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime
+      ROMMULUS_NDK_CCACHE: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android build tools
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Install ccache
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ccache
+
+      - name: Restore ccache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .ccache
+          key: android-ccache-${{ github.sha }}
+          restore-keys: |
+            android-ccache-
+
+      - name: Run Android unit tests and build debug APK
+        run: |
+          set -euo pipefail
+          ccache -z
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+          ccache -s
+
+      - name: Prepare Android debug APK artifact
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.0-dev' }}
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          [ -f "$apk" ] || { echo "::error::Debug APK was not produced: $apk"; exit 1; }
+          mkdir -p build/dist
+          out="rommulus-${BUILD_VERSION}-android-debug.apk"
+          cp "$apk" "build/dist/${out}"
+          ( cd build/dist && sha256sum "${out}" > "${out}.sha256" )
+
+      - name: Upload Android debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-android-arm-debug-apk
+          path: |
+            build/dist/*-android-debug.apk
+            build/dist/*-android-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14

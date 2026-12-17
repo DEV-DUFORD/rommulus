@@ -1315,6 +1315,7 @@ class DesktopAppCoordinatorTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
     fun `launchPlayer selects Dolphin for GameCube on Linux`(@TempDir dir: Path) {
         val paths = dir.testRoot()
         val coresDir = paths.dataDir.resolve("cores")

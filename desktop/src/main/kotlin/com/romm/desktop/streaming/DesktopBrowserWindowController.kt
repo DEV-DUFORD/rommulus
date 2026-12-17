@@ -83,6 +83,23 @@ internal object DesktopBrowserWindowController {
         log.log(Level.FINE, "CDP window state control failed on port $cdpPort", e)
     }.getOrNull()
 
+    /** Closes the Chromium instance cleanly via CDP `Browser.close` (needed on macOS LaunchServices launches). */
+    fun closeBrowser(cdpPort: Int, client: OkHttpClient = cdpHttpClient): Boolean = runCatching {
+        val versionBody = httpGet(client, "http://127.0.0.1:$cdpPort/json/version") ?: return false
+        val wsUrl = parseWebSocketDebuggerUrl(versionBody) ?: return false
+        val session = CdpSession()
+        val ws = client.newWebSocket(Request.Builder().url(wsUrl).build(), session)
+        try {
+            if (!session.awaitOpen(CDP_TIMEOUT_SECONDS)) return false
+            val resp = sendCdpCommand(session, id = 1, method = "Browser.close", paramsJson = "{}")
+            resp != null && !resp.contains(""""error"""")
+        } finally {
+            runCatching { ws.close(1000, "done") }
+        }
+    }.onFailure { e ->
+        log.log(Level.FINE, "CDP Browser.close failed on port $cdpPort", e)
+    }.getOrDefault(false)
+
     private fun <T> withBrowserWebSocket(
         cdpPort: Int,
         client: OkHttpClient,

@@ -4,7 +4,13 @@
 #define HOST_REGS 29
 #define HOST_CCREG 20 /* callee-save */
 #define HOST_BTREG 19 /* callee-save */
+#ifdef __APPLE__
+#define EXCLUDE_REG 18 /* macOS arm64 reserves x18 as the OS platform register */
+#define TRAMPOLINE_REG 16 /* ARM64 IP0 intra-procedure scratch register */
+#else
 #define EXCLUDE_REG 29 /* FP */
+#define TRAMPOLINE_REG 18
+#endif
 
 //#define DISABLE_BLOCK_LINKING 1
 #define NATIVE_64 1
@@ -36,7 +42,11 @@
 #define LR 30
 #define WZR 31
 #define XZR WZR
+#ifdef __APPLE__
+#define CALLER_SAVED_REGS 0x3ffff
+#else
 #define CALLER_SAVED_REGS 0x7ffff
+#endif
 #define HOST_TEMPREG 30
 
 // Note: FP is set to &dynarec_local when executing generated code.

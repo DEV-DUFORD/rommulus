@@ -3,6 +3,7 @@ package com.romm.desktop.player
 import com.romm.androidtv.emulation.model.CoreManifest
 import com.romm.androidtv.storage.AppPaths
 import com.romm.desktop.currentDesktopAbi
+import com.romm.desktop.isMacOsHost
 import com.romm.desktop.isWindowsHost
 import java.io.File
 import java.nio.file.Files
@@ -22,58 +23,78 @@ const val LINUX_X86_64_ABI = "linux-x86_64"
 const val WINDOWS_X86_64_ABI = "windows-x86_64"
 
 /**
+ * The macOS Apple Silicon desktop player's host ABI.
+ */
+const val MACOS_ARM64_ABI = "macos-arm64"
+
+/**
  * On-disk shared-library file names that may carry [coreId], in preference order.
  *
  * CMake names core targets `<coreId>_core` (e.g. `gambatte_core` → `libgambatte_core.so` on
- * Linux, `libgambatte_core.dll` or `gambatte_core.dll` on Windows), while the synthetic
- * `test_core` target is named `test_core` itself, so both spellings are accepted wherever a
- * core library is resolved.
+ * Linux, `libgambatte_core.dylib` on macOS, `libgambatte_core.dll` or `gambatte_core.dll` on
+ * Windows), while the synthetic `test_core` target is named `test_core` itself, so both
+ * spellings are accepted wherever a core library is resolved.
  */
-fun coreLibraryFileNames(coreId: String, isWindows: Boolean = isWindowsHost()): List<String> =
-    if (isWindows) {
-        listOf(
+fun coreLibraryFileNames(
+    coreId: String,
+    isWindows: Boolean = isWindowsHost(),
+    isMacOs: Boolean = isMacOsHost(),
+): List<String> =
+    when {
+        isWindows -> listOf(
             "$coreId.dll",
             "${coreId}_core.dll",
             "lib$coreId.dll",
             "lib${coreId}_core.dll",
         )
-    } else {
-        listOf("lib$coreId.so", "lib${coreId}_core.so")
+        isMacOs -> listOf(
+            "lib$coreId.dylib",
+            "lib${coreId}_core.dylib",
+            "$coreId.dylib",
+            "${coreId}_core.dylib",
+        )
+        else -> listOf("lib$coreId.so", "lib${coreId}_core.so")
     }
 
 /**
- * Scans [coresDir] for installed core shared libraries (`lib*.so` on Linux, `*.dll` on Windows)
- * and returns the extracted core ids, sorted for determinism. A missing (or non-directory)
- * [coresDir] yields an empty list.
+ * Scans [coresDir] for installed core shared libraries (`lib*.so` on Linux, `*.dylib` on macOS,
+ * `*.dll` on Windows) and returns the extracted core ids, sorted for determinism. A missing (or
+ * non-directory) [coresDir] yields an empty list.
  *
- * Extraction: strip the optional `lib` prefix and platform extension (`.so` / `.dll`), then a
- * trailing `_core` CMake target suffix (`libgambatte_core.so` / `gambatte_core.dll` → `gambatte`).
+ * Extraction: strip the optional `lib` prefix and platform extension (`.so` / `.dylib` / `.dll`),
+ * then a trailing `_core` CMake target suffix (`libgambatte_core.dylib` → `gambatte`).
  * Note the `_core` strip is lossy for the synthetic `test_core`; [deriveAllowedCores] resolves
  * that ambiguity against [CoreManifest].
  */
-fun scanInstalledCoreIds(coresDir: Path, isWindows: Boolean = isWindowsHost()): List<String> {
+fun scanInstalledCoreIds(
+    coresDir: Path,
+    isWindows: Boolean = isWindowsHost(),
+    isMacOs: Boolean = isMacOsHost(),
+): List<String> {
     if (!Files.isDirectory(coresDir)) return emptyList()
     val names = Files.list(coresDir).use { stream ->
         stream
             .filter { Files.isRegularFile(it) }
             .map { it.fileName.toString() }
             .filter { name ->
-                if (isWindows) {
-                    name.lowercase(Locale.ROOT).endsWith(".dll")
-                } else {
-                    name.startsWith("lib") && name.endsWith(".so")
+                when {
+                    isWindows -> name.lowercase(Locale.ROOT).endsWith(".dll")
+                    isMacOs -> name.endsWith(".dylib")
+                    else -> name.startsWith("lib") && name.endsWith(".so")
                 }
             }
             .toList()
     }
     return names
         .map { name ->
-            if (isWindows) {
-                name.dropLast(".dll".length)
+            when {
+                isWindows -> name.dropLast(".dll".length)
                     .removePrefix("lib")
                     .removeSuffix("_core")
-            } else {
-                name.removePrefix("lib").removeSuffix(".so").removeSuffix("_core")
+                isMacOs -> name.removeSuffix(".dylib")
+                    .removePrefix("lib")
+                    .removeSuffix("_core")
+                else -> name.removePrefix("lib").removeSuffix(".so").removeSuffix("_core")
             }
         }
         .filter { it.isNotEmpty() }
@@ -114,10 +135,16 @@ fun resolveCoreLibraryPath(
     coresDir: Path,
     coreId: String,
     isWindows: Boolean = isWindowsHost(),
+    isMacOs: Boolean = isMacOsHost(),
 ): Path =
     coresDir.resolve(
-        coreLibraryFileNames(coreId, isWindows).firstOrNull { Files.exists(coresDir.resolve(it)) }
-            ?: if (isWindows) "$coreId.dll" else "lib$coreId.so",
+        coreLibraryFileNames(coreId, isWindows = isWindows, isMacOs = isMacOs)
+            .firstOrNull { Files.exists(coresDir.resolve(it)) }
+            ?: when {
+                isWindows -> "$coreId.dll"
+                isMacOs -> "lib$coreId.dylib"
+                else -> "lib$coreId.so"
+            },
     )
 
 /**

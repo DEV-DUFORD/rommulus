@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <assert.h>
 #ifdef __MACH__
+#include <TargetConditionals.h>
 #include <unistd.h>
 #include <sys/syscall.h>
 #endif
@@ -3900,7 +3901,7 @@ void retro_init(void)
    msg_interface_version = 0;
    environ_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION, &msg_interface_version);
 
-#if defined(__MACH__) && !defined(TVOS)
+#if defined(__MACH__) && !defined(TVOS) && (!defined(TARGET_OS_OSX) || !TARGET_OS_OSX)
    // magic sauce to make the dynarec work on iOS
    syscall(SYS_ptrace, 0 /*PTRACE_TRACEME*/, 0, 0, 0);
 #endif

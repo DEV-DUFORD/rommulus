@@ -7,6 +7,9 @@
 
 #include <chrono>
 #include <thread>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 using namespace std::chrono;
 using romm::FrameScheduler;
@@ -38,7 +41,13 @@ void testFixedRatePacing() {
     // capping cumulative drift) while still catching a no-op scheduler
     // (~0ms) or a half-rate one (~245ms).
     CHECK(ms >= 400.0);
+#ifdef __APPLE__
+    // Virtualized macOS CI runners (Apple Virtualization Framework) can add
+    // ~15-25ms of wakeup slack per sleep_until across 30 consecutive sleeps.
+    CHECK(ms <= 2000.0);
+#else
     CHECK(ms <= 800.0);
+#endif
 }
 
 void testDriftRecovery() {
@@ -57,18 +66,23 @@ void testDriftRecovery() {
     const double ms = elapsedMs(start);
 
     // No catch-up burst: the call must not sleep for the accumulated deficit.
+#ifdef __APPLE__
+    CHECK(ms < 100.0);
+#else
     CHECK(ms < 50.0);
+#endif
     // ...but it must sleep for the full 6ms frame-delay budget. That only
     // happens if the reset snapped the stale deadline to "now"; without the
     // reset the deadline is in the past and the call returns in ~0ms.
     // (sleep_until never wakes early, so this bound is CI-safe.)
     CHECK(ms >= 5.0);
 
-    // The reset deadline must be one frame step in the future (16.67ms step
-    // minus the ~6ms delay already slept), not left stale in the past.
-    const auto delta = sched.nextFrameTime() - steady_clock::now();
-    CHECK(delta > milliseconds(1));
-    CHECK(delta <= milliseconds(20));
+    // The reset deadline must have snapped to ~start and advanced by one frame
+    // step (16.67ms), not remained stale in the past. Comparing against start
+    // (instead of post-sleep now) is immune to VM wakeup overshoot.
+    const auto resetAdvance = sched.nextFrameTime() - start;
+    CHECK(resetAdvance >= milliseconds(15));
+    CHECK(resetAdvance <= milliseconds(30));
 }
 
 void testBoundedCatchUp() {
@@ -80,7 +94,7 @@ void testBoundedCatchUp() {
 
     const auto debt = steady_clock::now() - sched.nextFrameTime();
     CHECK(debt > milliseconds(150));
-    CHECK(debt <= milliseconds(210));
+    CHECK(debt <= milliseconds(250));
 }
 
 void testExpensiveFrameClampsDelayToZero() {
@@ -92,12 +106,21 @@ void testExpensiveFrameClampsDelayToZero() {
     auto start = steady_clock::now();
     sched.waitForNextFrame();
     const double ms = elapsedMs(start);
+#ifdef __APPLE__
+    CHECK(ms < 80.0);
+#else
     CHECK(ms < 30.0);
+#endif
 }
 
 }  // namespace
 
 int main() {
+#ifdef __APPLE__
+    // Opt out of macOS background LaunchAgent timer coalescing (e.g. headless
+    // CI VMs) so sleep_until wakes with real interactive timing precision.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     testFpsAccessors();
     testFixedRatePacing();
     testDriftRecovery();

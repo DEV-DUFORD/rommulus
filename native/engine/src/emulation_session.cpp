@@ -11,6 +11,12 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#ifndef _WIN32
+#include <signal.h>
+#endif
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 namespace romm {
 
@@ -152,7 +158,14 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
         // RetroPad R to the N64 R trigger and RetroPad R2 to a C-buttons mode
         // toggle, so user mappings would fire the wrong control.
         environment_.setCoreOptionOverride("mupen64plus-alt-map", "True");
+#ifdef __APPLE__
+        // GLideN64's ThreadedOpenGl command-queue path breaks on macOS OpenGL 4.1
+        // Core (where GL_ARB_buffer_storage is absent and glMapBufferRange async
+        // writes fail with GL_INVALID_OPERATION / null pointer dereference).
+        environment_.setCoreOptionOverride("mupen64plus-ThreadedRenderer", "False");
+#else
         environment_.setCoreOptionOverride("mupen64plus-ThreadedRenderer", "True");
+#endif
 #if defined(__ANDROID__) || defined(ROMM_STEAM_DECK_PLAYER)
         // Android TV and the isolated Deck path need GLideN64's native size.
         // The normal Linux player supplies a size derived from its output.
@@ -291,6 +304,21 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
 }
 
 void EmulationSession::emulationThreadMain(CoreInitParams params) {
+#ifndef _WIN32
+    // Keep termination signals off the emulation thread and any worker threads
+    // spawned by libretro cores (e.g. JIT compilers on Apple Silicon) so
+    // SIGTERM/SIGINT are always delivered to the main event-loop thread.
+    sigset_t blockedSignals;
+    sigemptyset(&blockedSignals);
+    sigaddset(&blockedSignals, SIGTERM);
+    sigaddset(&blockedSignals, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &blockedSignals, nullptr);
+#endif
+#ifdef __APPLE__
+    // Keep the emulation thread at User Interactive QoS so macOS does not
+    // coalesce FrameScheduler's sleep_until wakes onto coarse timer ticks.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     const CoreFunctions& fns = core_.functions();
     fns.retro_init();
 

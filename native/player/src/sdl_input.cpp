@@ -113,6 +113,20 @@ SdlInput::SdlInput(
                         break;
                     }
                 }
+            }
+            // Fallback pass: if a requested slot still has no gamepad (e.g.
+            // platform UI framework and SDL HIDAPI disagree on a third-party
+            // controller's name), bind the first unused connected SDL gamepad
+            // so the player is not left without input.
+            for (int port = 0; port < kPorts; ++port) {
+                const auto& requested = (*controllerSlots)[port];
+                if (!requested.has_value() || gamepads_[port].gamepad != nullptr) continue;
+                for (int i = 0; i < count; ++i) {
+                    if (used[static_cast<std::size_t>(i)] || !SDL_IsGamepad(ids[i])) continue;
+                    openGamepad(port, ids[i]);
+                    used[static_cast<std::size_t>(i)] = gamepads_[port].gamepad != nullptr;
+                    if (gamepads_[port].gamepad != nullptr) break;
+                }
                 if (gamepads_[port].gamepad == nullptr) {
                     std::fprintf(
                         stderr, "warning: requested controller '%s' did not match an SDL gamepad\n",
@@ -276,6 +290,29 @@ void SdlInput::refreshGamepads() {
                 if (!alreadyOpen && nameMatches) {
                     openGamepad(port, ids[i]);
                     break;
+                }
+            }
+        }
+        // Fallback pass for hot-plugged controllers whose SDL name differs from
+        // the desktop UI framework's reported name.
+        for (int port = 0; port < kPorts; ++port) {
+            if (gamepads_[port].gamepad != nullptr ||
+                !(*controllerSlots_)[port].has_value()) {
+                continue;
+            }
+            for (int i = 0; i < count; ++i) {
+                if (!SDL_IsGamepad(ids[i])) continue;
+                bool alreadyOpen = false;
+                for (const auto& slot : gamepads_) {
+                    if (slot.gamepad != nullptr &&
+                        SDL_GetGamepadID(slot.gamepad) == ids[i]) {
+                        alreadyOpen = true;
+                        break;
+                    }
+                }
+                if (!alreadyOpen) {
+                    openGamepad(port, ids[i]);
+                    if (gamepads_[port].gamepad != nullptr) break;
                 }
             }
         }
