@@ -7,6 +7,9 @@
 
 #include <chrono>
 #include <thread>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 using namespace std::chrono;
 using romm::FrameScheduler;
@@ -98,6 +101,11 @@ void testExpensiveFrameClampsDelayToZero() {
 }  // namespace
 
 int main() {
+#ifdef __APPLE__
+    // Opt out of macOS background LaunchAgent timer coalescing (e.g. headless
+    // CI VMs) so sleep_until wakes with real interactive timing precision.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     testFpsAccessors();
     testFixedRatePacing();
     testDriftRecovery();

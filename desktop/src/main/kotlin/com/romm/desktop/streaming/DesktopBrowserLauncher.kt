@@ -550,8 +550,9 @@ object DesktopBrowserLauncher {
     }
 
     internal fun macOsAppBundlePath(executablePath: String): String? {
+        val normalized = executablePath.replace('\\', '/')
         val marker = ".app/Contents/MacOS/"
-        val idx = executablePath.indexOf(marker)
+        val idx = normalized.indexOf(marker)
         if (idx <= 0) return null
         return executablePath.substring(0, idx + 4)
     }

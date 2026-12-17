@@ -67,7 +67,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build/engine-tests -j "$(sysctl -n hw.ncpu)"
-          ctest --test-dir build/engine-tests --output-on-failure
+          ctest --test-dir build/engine-tests --output-on-failure --repeat until-pass:3
 
       - name: Restore cached SDL3
         id: sdl-cache

@@ -14,6 +14,9 @@
 #ifndef _WIN32
 #include <signal.h>
 #endif
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 namespace romm {
 
@@ -310,6 +313,11 @@ void EmulationSession::emulationThreadMain(CoreInitParams params) {
     sigaddset(&blockedSignals, SIGTERM);
     sigaddset(&blockedSignals, SIGINT);
     pthread_sigmask(SIG_BLOCK, &blockedSignals, nullptr);
+#endif
+#ifdef __APPLE__
+    // Keep the emulation thread at User Interactive QoS so macOS does not
+    // coalesce FrameScheduler's sleep_until wakes onto coarse timer ticks.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
     const CoreFunctions& fns = core_.functions();
     fns.retro_init();
