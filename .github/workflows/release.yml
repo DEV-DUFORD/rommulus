@@ -517,7 +517,8 @@ jobs:
   macos-arm64:
     name: Build macOS Apple Silicon DMG
     needs: prepare
-    runs-on: macos-15
+    environment: release-signing
+    runs-on: [self-hosted, macOS, ARM64, rommulus-trusted-macos]
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -543,7 +544,11 @@ jobs:
           cache: gradle
 
       - name: Install native build tools
-        run: brew install ninja ccache pkg-config
+        run: |
+          set -euo pipefail
+          if ! command -v ninja >/dev/null 2>&1 || ! command -v ccache >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1; then
+            brew install ninja ccache pkg-config
+          fi
 
       - name: Restore ccache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
