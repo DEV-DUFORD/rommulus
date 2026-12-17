@@ -175,7 +175,7 @@ rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$RW_DMG"
 # Create a writable HFS+ image so we can set the volume's custom-icon Finder
 # flag (kHasCustomIcon = 0x0400) for .VolumeIcon.icns, then convert to UDZO.
 hdiutil create \
-  -volname "RomMulus $VERSION" \
+  -volname "Install RomMulus $VERSION" \
   -srcfolder "$DMG_STAGE" \
   -fs HFS+ \
   -ov \
