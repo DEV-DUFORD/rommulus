@@ -163,16 +163,42 @@ DMG_STAGE="$STAGE/dmg-root"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_BUNDLE" "$DMG_STAGE/RomMulus.app"
 ln -s /Applications "$DMG_STAGE/Applications"
+install -m 0644 "$ICON_ICNS" "$DMG_STAGE/.VolumeIcon.icns"
 
 DMG_NAME="rommulus-$VERSION-macos-arm64.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
-rm -f "$DMG_PATH" "$DMG_PATH.sha256"
+RW_DMG="$STAGE/rw.dmg"
+MOUNT_POINT="$STAGE/mnt"
+mkdir -p "$MOUNT_POINT"
+rm -f "$DMG_PATH" "$DMG_PATH.sha256" "$RW_DMG"
+
+# Create a writable HFS+ image so we can set the volume's custom-icon Finder
+# flag (kHasCustomIcon = 0x0400) for .VolumeIcon.icns, then convert to UDZO.
 hdiutil create \
   -volname "RomMulus $VERSION" \
   -srcfolder "$DMG_STAGE" \
+  -fs HFS+ \
   -ov \
-  -format UDZO \
-  "$DMG_PATH"
+  -format UDRW \
+  "$RW_DMG"
+hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_POINT" -readwrite -noverify -noautoopen -nobrowse >/dev/null
+xattr -wx com.apple.FinderInfo \
+  0000000000000000040000000000000000000000000000000000000000000000 \
+  "$MOUNT_POINT"
+sync
+hdiutil detach "$MOUNT_POINT" -quiet
+hdiutil convert "$RW_DMG" -format UDZO -ov -o "$DMG_PATH"
+
+# Best-effort: also assign the RomMulus logo as the local .dmg file's Finder icon.
+if command -v swift >/dev/null 2>&1; then
+  swift - "$ICON_ICNS" "$DMG_PATH" >/dev/null 2>&1 <<'SWIFT' || true
+import AppKit
+let args = CommandLine.arguments
+if args.count >= 3, let icon = NSImage(contentsOfFile: args[1]) {
+    _ = NSWorkspace.shared.setIcon(icon, forFile: args[2], options: [])
+}
+SWIFT
+fi
 
 ( cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256" )
 
