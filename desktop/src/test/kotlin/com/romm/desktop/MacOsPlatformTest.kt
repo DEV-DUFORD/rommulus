@@ -52,6 +52,13 @@ class MacOsPlatformTest {
             .isEqualTo(dir.resolve("Library").resolve("Application Support").resolve("RomMulus").resolve("state"))
         assertThat(macPaths.cacheDir)
             .isEqualTo(dir.resolve("Library").resolve("Caches").resolve("RomMulus"))
+
+        val macSecrets = defaultDesktopSecretBackend(macPaths, osName = "Mac OS X")
+        assertThat(macSecrets.state()).isEqualTo(KeyringState.Available)
+        assertThat(macSecrets.store("https://romm.example|root", "rmm_test_token")).isTrue()
+        assertThat(macSecrets.retrieve("https://romm.example|root")).isEqualTo("rmm_test_token")
+        macSecrets.delete("https://romm.example|root")
+        assertThat(macSecrets.retrieve("https://romm.example|root")).isNull()
     }
 
     @Test

@@ -166,9 +166,11 @@ Pre-built binaries are published on
   **RomMulus.app** to **Applications**. The bundle includes a self-contained Java runtime, native
   SDL3 player, and all 13 classic + N64 + PlayStation libretro cores with zero external runtime
   dependencies (GameCube and PS2 are supported via RomM Container Streaming, matching Android);
-  credentials are stored in the macOS Keychain. Because release builds are currently ad-hoc signed
-  rather than Apple-notarized, run `xattr -dr com.apple.quarantine /Applications/RomMulus.app` (or
-  right-click → **Open**) on first launch if Gatekeeper prompts.
+  credentials are stored in an owner-only (`0600`) per-user credential store under
+  `~/Library/Application Support/RomMulus/state/credentials` so sessions survive updates cleanly.
+  Because release builds are currently ad-hoc signed rather than Apple-notarized, run
+  `xattr -dr com.apple.quarantine /Applications/RomMulus.app` (or right-click → **Open**) on first
+  launch if Gatekeeper prompts.
 - **Windows x86_64**: Run `rommulus-X.Y.Z-windows-x86_64-setup.exe` for a standard per-user
   installer (Start Menu &amp; optional Desktop shortcut), or extract
   `rommulus-X.Y.Z-windows-x86_64.zip` and launch `RomMulus.exe` directly. Both packages bundle the

@@ -116,8 +116,11 @@ fun defaultDesktopAppPaths(
  * Selects the OS-appropriate [SecretBackend]:
  * - Windows: DPAPI-encrypted per-user token store ([WindowsDpapiSecretBackend]) with
  *   [FileSecretBackend] fallback only if DPAPI is unavailable.
- * - macOS: macOS Keychain ([MacOsKeychainSecretBackend]) with [FileSecretBackend] fallback
- *   when the keychain is unavailable or locked in non-interactive sessions.
+ * - macOS: Owner-only (`0700`/`0600`) [FileSecretBackend] under
+ *   `~/Library/Application Support/RomMulus/state/credentials`. Ad-hoc signed macOS builds
+ *   receive a new CDHash on every build, so Login Keychain ACLs lock out upgraded builds
+ *   (`errSecInteractionNotAllowed`); [MacOsKeychainSecretBackend] is retained for future
+ *   Apple Developer ID signed builds with a stable Team ID.
  * - Linux: freedesktop Secret Service over D-Bus with [FileSecretBackend] fallback
  *   when no Secret Service daemon is running (e.g. Steam Deck Gaming Mode).
  */
@@ -132,10 +135,7 @@ fun defaultDesktopSecretBackend(
             primary = WindowsDpapiSecretBackend(credentialsDir.resolve("client-tokens.dpapi")),
             fallback = fallback,
         )
-        isMacOsHost(osName) -> UnavailableSecretServiceFallback(
-            primary = MacOsKeychainSecretBackend(),
-            fallback = fallback,
-        )
+        isMacOsHost(osName) -> fallback
         else -> UnavailableSecretServiceFallback(
             primary = SecretServiceDbusBackend(),
             fallback = fallback,
