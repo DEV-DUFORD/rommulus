@@ -809,9 +809,13 @@ class DesktopStreamSessionManager(
 
     private fun destroyBrowserProcess() {
         val proc = browserProcess ?: return
+        val cdpPort = browserCdpPort
         browserProcess = null
         browserCdpPort = null
         _streamWindowAlive.value = false
+        if (cdpPort != null) {
+            runCatching { DesktopBrowserWindowController.closeBrowser(cdpPort) }
+        }
         runCatching {
             proc.descendants().forEach { child ->
                 runCatching { child.destroy() }

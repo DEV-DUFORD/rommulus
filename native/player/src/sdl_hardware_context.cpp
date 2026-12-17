@@ -6,6 +6,11 @@
 #ifdef _WIN32
 #include <SDL3/SDL_opengl.h>
 #include <SDL3/SDL_opengl_glext.h>
+#elif defined(__APPLE__)
+#ifndef GL_SILENCE_DEPRECATION
+#define GL_SILENCE_DEPRECATION
+#endif
+#include <OpenGL/gl3.h>
 #else
 #include <GLES3/gl3.h>
 #endif
@@ -174,11 +179,21 @@ SdlHardwareContext::SdlHardwareContext(
         SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &minor);
         SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &profile);
         if (profile == SDL_GL_CONTEXT_PROFILE_CORE &&
-            (major > 3 || (major == 3 && minor > 3))) {
+            (major > 4 || (major == 4 && minor > 1))) {
             romm::log::sink().log(
                 romm::log::Severity::Warn, kTag,
                 "OpenGL " + std::to_string(major) + "." + std::to_string(minor) +
-                " Core creation failed (" + SDL_GetError() + "); retrying with OpenGL 3.3 Core");
+                " Core creation failed (" + SDL_GetError() + "); retrying with OpenGL 4.1 Core");
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+            context_ = SDL_GL_CreateContext(window_);
+        }
+        if (context_ == nullptr && profile == SDL_GL_CONTEXT_PROFILE_CORE &&
+            (major > 3 || (major == 3 && minor > 3))) {
+            romm::log::sink().log(
+                romm::log::Severity::Warn, kTag,
+                "OpenGL Core fallback creation failed (" + std::string(SDL_GetError()) +
+                "); retrying with OpenGL 3.3 Core");
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
             context_ = SDL_GL_CreateContext(window_);
@@ -215,11 +230,23 @@ bool SdlHardwareContext::createContext() {
     if (useOffscreenPresentation_ && !createFramebufferLocked()) {
         return false;
     }
+#ifdef __APPLE__
+    // macOS WindowServer composites every surface tear-free already. Blocking
+    // the emulation thread on CGLFlushDrawable VSync (interval 1) fights
+    // FrameScheduler and drops frames / starves audio whenever a frame crosses
+    // a 60 Hz boundary. Let FrameScheduler pace the core cleanly at 60 FPS.
+    if (!SDL_GL_SetSwapInterval(0)) {
+        romm::log::sink().log(
+                romm::log::Severity::Warn, kTag,
+                std::string("SDL_GL_SetSwapInterval(0) failed: ") + SDL_GetError());
+    }
+#else
     if (!SDL_GL_SetSwapInterval(1)) {
         romm::log::sink().log(
                 romm::log::Severity::Warn, kTag,
                 std::string("SDL_GL_SetSwapInterval failed: ") + SDL_GetError());
     }
+#endif
     return true;
 }
 

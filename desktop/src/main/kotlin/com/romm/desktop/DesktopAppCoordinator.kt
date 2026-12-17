@@ -71,6 +71,7 @@ import com.romm.androidtv.storage.romCacheDir
 import com.romm.androidtv.storage.settingsFile
 import com.romm.desktop.controller.JInputControllerSource
 import com.romm.desktop.controller.JInputSource
+import com.romm.desktop.controller.MacOsControllerSource
 import com.romm.desktop.controller.config.DesktopControllerConfigRepository
 import com.romm.desktop.controller.keyboard.KEYBOARD_BINDINGS_SIDECAR_FILE_NAME
 import com.romm.desktop.controller.keyboard.KeyboardBindingSidecarCodec
@@ -437,7 +438,9 @@ class DesktopAppCoordinator(
      * router (via [RommulusDesktopApp]) and by the controller-settings capture pump, so one
      * native-environment bootstrap serves both.
      */
-    val controllerInputSource: JInputSource by lazy { JInputControllerSource() }
+    val controllerInputSource: JInputSource by lazy {
+        if (isMacOsHost()) MacOsControllerSource() else JInputControllerSource()
+    }
 
     private val deviceIdentityStorage = SqliteDeviceIdentityStorage(database)
     private val schedulerStateStore: SchedulerStateStore = SqliteSchedulerStateStore(database)

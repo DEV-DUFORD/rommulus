@@ -34,6 +34,7 @@ import java.nio.file.Path
  */
 fun main() {
     setWindowsAppUserModelId()
+    configureMacOsDesktopEnvironment()
     val desktopEnvironment = System.getenv()
     val displayPolicy = desktopDisplayPolicy(desktopEnvironment)
 
@@ -123,6 +124,16 @@ fun main() {
             LaunchedEffect(window, windowIconImages) {
                 if (windowIconImages.isNotEmpty()) {
                     window.iconImages = windowIconImages
+                    if (isMacOsHost()) {
+                        runCatching {
+                            if (java.awt.Taskbar.isTaskbarSupported()) {
+                                val taskbar = java.awt.Taskbar.getTaskbar()
+                                if (taskbar.isSupported(java.awt.Taskbar.Feature.ICON_IMAGE)) {
+                                    taskbar.iconImage = windowIconImages.last()
+                                }
+                            }
+                        }
+                    }
                 }
             }
             RommulusDesktopApp(

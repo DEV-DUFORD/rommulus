@@ -227,6 +227,8 @@ class DesktopBrowserLauncherTest {
             env = emptyMap(),
             pathDirs = listOf(emptyBin),
             flatpakBinDirs = listOf(emptyFlatpak),
+            windowsInstallRoots = emptyList(),
+            macOsAppRoots = emptyList(),
         )
 
         assertThat(plan).isNull()

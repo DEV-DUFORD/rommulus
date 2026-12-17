@@ -55,12 +55,21 @@ set(PCSX_REARMED_DIR ${ROMM_REPO_ROOT}/third_party/cores/pcsx_rearmed)
 set(MUPEN64_DIR ${ROMM_REPO_ROOT}/third_party/cores/mupen64plus_next)
 
 find_package(SDL3 REQUIRED CONFIG)
-if(NOT WIN32)
+if(APPLE)
+    find_package(OpenGL REQUIRED)
+elseif(NOT WIN32)
     find_library(GLESV2_LIBRARY GLESv2 REQUIRED)
 endif()
 
 option(ROMM_BUILD_CORES "Build vendored libretro cores" ON)
-option(ROMM_BUILD_HEAVY_CORES "Build Dolphin and LRPS2 submodule cores" ON)
+if(APPLE)
+    # macOS caps OpenGL at 4.1 Core (lacking GL_ARB_buffer_storage for Dolphin
+    # and GL_ARB_shading_language_420pack for LRPS2); GameCube & PS2 use RomM
+    # Container Streaming on macOS, matching Android.
+    option(ROMM_BUILD_HEAVY_CORES "Build Dolphin and LRPS2 submodule cores" OFF)
+else()
+    option(ROMM_BUILD_HEAVY_CORES "Build Dolphin and LRPS2 submodule cores" ON)
+endif()
 
 set(ROMM_PLAYER_COMMON_SOURCES
     # Platform-neutral engine (compiled in; the engine tree carries no
@@ -142,6 +151,25 @@ if(WIN32)
     if(NOT MSVC)
         target_compile_options(rommulus_launcher PRIVATE -Wall -Wextra)
     endif()
+elseif(APPLE)
+    target_link_libraries(rommulus_player PRIVATE SDL3::SDL3 OpenGL::GL m dl pthread)
+    target_compile_options(rommulus_player PRIVATE -Wall -Wextra)
+
+    # Native macOS app bundle launcher (RomMulus.app/Contents/MacOS/RomMulus).
+    add_executable(rommulus_launcher
+        ${ROMM_REPO_ROOT}/packaging/macos/rommulus_launcher.cpp
+    )
+    set_target_properties(rommulus_launcher PROPERTIES OUTPUT_NAME "RomMulus")
+    target_compile_options(rommulus_launcher PRIVATE -Wall -Wextra)
+
+    add_library(rommulus_macos_gamepad SHARED
+        ${ROMM_PLAYER_SRC}/macos_gamepad_bridge.mm
+    )
+    target_compile_options(rommulus_macos_gamepad PRIVATE -Wall -Wextra -fobjc-arc)
+    target_link_libraries(rommulus_macos_gamepad PRIVATE
+        "-framework Foundation"
+        "-framework GameController"
+    )
 else()
     add_executable(rommulus_player_deck
         ${ROMM_PLAYER_COMMON_SOURCES}

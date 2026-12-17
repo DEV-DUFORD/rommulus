@@ -11,6 +11,10 @@
 #ifdef ANDROID
 #include <sys/stat.h>
 #endif
+#ifdef OS_MAC_OS_X
+#include <mach-o/dyld.h>
+#include <sys/param.h>
+#endif
 
 #include <libretro_private.h>
 
@@ -95,8 +99,8 @@ void PluginAPI::FindPluginPath(wchar_t * _strPath)
 	}
 #elif defined(OS_MAC_OS_X)
 	char path[MAXPATHLEN];
-	uint32_t pathLen = MAXPATHLEN * 2;
-	if (_NSGetExecutablePath(path, pathLen) == 0) {
+	uint32_t pathLen = sizeof(path);
+	if (_NSGetExecutablePath(path, &pathLen) == 0) {
 		_getWSPath(path, _strPath);
 	}
 #elif defined(ANDROID)

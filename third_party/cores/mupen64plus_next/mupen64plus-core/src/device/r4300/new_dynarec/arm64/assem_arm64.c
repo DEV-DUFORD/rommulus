@@ -263,7 +263,9 @@ static uintptr_t jump_table_symbols[] = {
 
 static void cache_flush(char* start, char* end)
 {
-#ifndef WIN32
+#if defined(__APPLE__)
+    sys_icache_invalidate(start, (size_t)(end - start));
+#elif !defined(WIN32)
     // Don't rely on GCC's __clear_cache implementation, as it caches
     // icache/dcache cache line sizes, that can vary between cores on
     // big.LITTLE architectures.
@@ -342,7 +344,9 @@ static void *add_pointer(void *src, void* addr)
   assert((ptr2[0]&0xFFE00000)==0x52A00000); //movz
   assert((ptr2[1]&0xFFE00000)==0x72800000); //movk
   assert((ptr2[2]&0x9f000000)==0x10000000); //adr
+  m64_jit_write_begin();
   set_jump_target((intptr_t)src,(intptr_t)addr);
+  m64_jit_write_end();
   intptr_t ptr_rx=((intptr_t)ptr-(intptr_t)base_addr)+(intptr_t)base_addr_rx;
   cache_flush((void*)ptr_rx, (void*)(ptr_rx+4));
   return ptr2;
@@ -355,7 +359,9 @@ static void *kill_pointer(void *stub)
   int offset=(((signed int)(*ptr<<8)>>13)<<2)|((*ptr>>29)&0x3);
   int *i_ptr=(int*)((intptr_t)ptr+offset);
   assert((*i_ptr&0xfc000000)==0x14000000); //b
+  m64_jit_write_begin();
   set_jump_target((intptr_t)i_ptr,(intptr_t)stub);
+  m64_jit_write_end();
   
   intptr_t ptr_rx=((intptr_t)i_ptr-(intptr_t)base_addr)+(intptr_t)base_addr_rx;
   cache_flush((void*)ptr_rx, (void*)(ptr_rx+4));
@@ -4521,8 +4527,8 @@ static void do_miniht_jump(int rs,int rh,int ht) {
   emit_cmp(rh,rs);
   intptr_t jaddr=(intptr_t)out;
   emit_jeq(0);
-  if(rs==18) {
-    // x18 is used for trampoline jumps, move it to another register (x0)
+  if(rs==TRAMPOLINE_REG) {
+    // TRAMPOLINE_REG is used for trampoline jumps, move it to another register (x0)
     emit_mov(rs,0);
     rs=0;
   }
@@ -4604,6 +4610,7 @@ static void arch_init(void) {
   jump_table_symbols[9] = (intptr_t)cached_interp_DDIVU;
 
   // Trampolines for jumps >128MB
+  m64_jit_write_begin();
   intptr_t *ptr,*ptr2,*ptr3;
   ptr=(intptr_t *)jump_table_symbols;
   ptr2=(intptr_t *)((char *)base_addr+(1<<TARGET_SIZE_2)-JUMP_TABLE_SIZE);
@@ -4615,8 +4622,8 @@ static void arch_init(void) {
     if(offset>=-134217728LL&&offset<134217728LL) {
       *ptr4=0x14000000|((offset>>2)&0x3ffffff); // direct branch
     }else{
-      *ptr4=0x58000000|((8>>2)<<5)|18; // ldr x18,[pc,#8]
-      *(ptr4+1)=0xd61f0000|(18<<5);
+      *ptr4=0x58000000|((8>>2)<<5)|TRAMPOLINE_REG; // ldr xTRAMP,[pc,#8]
+      *(ptr4+1)=0xd61f0000|(TRAMPOLINE_REG<<5);
     }
     ptr2++;
     *ptr2=*ptr;
@@ -4624,6 +4631,7 @@ static void arch_init(void) {
     ptr2++;
     ptr3+=2;
   }
+  m64_jit_write_end();
 
-  __clear_cache((char *)base_addr+(1<<TARGET_SIZE_2)-JUMP_TABLE_SIZE,(char *)base_addr+(1<<TARGET_SIZE_2));
+  cache_flush((char *)base_addr+(1<<TARGET_SIZE_2)-JUMP_TABLE_SIZE,(char *)base_addr+(1<<TARGET_SIZE_2));
 }

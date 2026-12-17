@@ -29,12 +29,13 @@ BufferedDrawer::BufferedDrawer(const GLInfo & _glinfo, CachedVertexAttribArray *
 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, true);
 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, true);
 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, true);
-	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
 	glVertexAttribPointer(rectAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, x)));
 	glVertexAttribPointer(rectAttrib::texcoord0, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s0)));
 	glVertexAttribPointer(rectAttrib::texcoord1, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s1)));
-	if (_glinfo.coverage)
+	if (_glinfo.coverage) {
+		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
 		glVertexAttribPointer(rectAttrib::barycoords, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, bc0)));
+	}
 
 	/* Init buffers for triangles */
 	glGenVertexArrays(1, &m_trisBuffers.vao);
@@ -90,10 +91,12 @@ void BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, 
 	if (m_glInfo.bufferStorage) {
 		memcpy(&_buffer.data[_buffer.offset], _data, _dataSize);
 	} else {
-		m_bindBuffer->bind(Parameter(_buffer.type), ObjectHandle(_buffer.handle));
-		void* buffer_pointer = glMapBufferRange(_buffer.type, _buffer.offset, _dataSize, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-		memcpy(buffer_pointer, _data, _dataSize);
-		glUnmapBuffer(_buffer.type);
+		// glsm_state_unbind() resets GL_ARRAY_BUFFER to 0 between frames without
+		// invalidating GLideN64's CachedBindBuffer, so bind explicitly and upload
+		// via glBufferSubData (avoiding macOS OpenGL-on-Metal unsynchronized map quirks).
+		glBindBuffer(_buffer.type, _buffer.handle);
+		m_bindBuffer->reset();
+		glBufferSubData(_buffer.type, _buffer.offset, _dataSize, _data);
 	}
 
 	_buffer.offset += _dataSize;
@@ -103,10 +106,15 @@ void BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, 
 void BufferedDrawer::_updateRectBuffer(const graphics::Context::DrawRectParameters & _params)
 {
 	const BuffersType type = BuffersType::rects;
+#if defined(OS_MAC_OS_X)
+	glBindVertexArray(m_rectsBuffers.vao);
+	m_type = type;
+#else
 	if (m_type != type) {
 		glBindVertexArray(m_rectsBuffers.vao);
 		m_type = type;
 	}
+#endif
 
 	Buffer & buffer = m_rectsBuffers.vbo;
 	const u32 dataSize = _params.verticesCount * static_cast<u32>(sizeof(RectVertex));
@@ -178,10 +186,15 @@ void BufferedDrawer::_updateTrianglesBuffers(const graphics::Context::DrawTriang
 {
 	const BuffersType type = BuffersType::triangles;
 
+#if defined(OS_MAC_OS_X)
+	glBindVertexArray(m_trisBuffers.vao);
+	m_type = type;
+#else
 	if (m_type != type) {
 		glBindVertexArray(m_trisBuffers.vao);
 		m_type = type;
 	}
+#endif
 
 	_convertFromSPVertex(_params.flatColors, _params.verticesCount, _params.vertices);
 	const u32 vboDataSize = _params.verticesCount * static_cast<u32>(sizeof(Vertex));

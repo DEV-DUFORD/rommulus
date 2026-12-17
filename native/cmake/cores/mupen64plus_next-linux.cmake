@@ -268,15 +268,11 @@ file(GLOB M64_GLIDEN64_BUFFER_SOURCES CONFIGURE_DEPENDS
 )
 list(APPEND M64_GLIDEN64_SOURCES_CXX ${M64_GLIDEN64_BUFFER_SOURCES})
 
-# Apple Silicon verification build: the x86_64 dynarec (nasm object + SSE2 C
-# code) cannot link into an arm64 library, so fall back to the pure
-# interpreter (the same #ifndef NEW_DYNAREC path upstream supports).
+# Apple Silicon arm64 build: use the native arm64 new_dynarec (NEW_DYNAREC=4)
+# with AppleClang assembling linkage_arm64.S directly (no nasm required).
 if(APPLE)
-list(REMOVE_ITEM M64_LINUX_DEFINES ARCH_MIN_SSE2 NEW_DYNAREC=2 DYNAREC)
-list(REMOVE_ITEM M64_SOURCES_C ${M64_CORE_DIR}/src/device/r4300/new_dynarec/new_dynarec.c)
-# NO_ASM drops the x86_64 asm entry points (dyna_jump et al.) whose only
-# provider is the excluded nasm linkage object.
-list(APPEND M64_LINUX_DEFINES NO_ASM)
+list(REMOVE_ITEM M64_LINUX_DEFINES OS_LINUX ARCH_MIN_SSE2 NEW_DYNAREC=2)
+list(APPEND M64_LINUX_DEFINES OS_MAC_OS_X OSX NEW_DYNAREC=4)
 endif()
 
 if(WIN32)
@@ -291,12 +287,13 @@ set_source_files_properties(
 endif()
 
 set(M64_ASM_DIR ${CMAKE_CURRENT_BINARY_DIR}/mupen64plus_next_asm)
-set(M64_DYNAREC_OBJECT ${M64_ASM_DIR}/linkage_x64.o)
-find_program(M64_NASM_EXECUTABLE nasm REQUIRED)
-
-# The x86_64 dynarec linkage object is only linkable on non-Apple hosts.
-if(NOT APPLE)
-set(M64_DYNAREC_LINK_OBJECT ${M64_DYNAREC_OBJECT})
+if(APPLE)
+    set(M64_DYNAREC_OBJECT ${M64_ASM_DIR}/linkage_arm64.o)
+    set(M64_DYNAREC_LINK_OBJECT ${M64_DYNAREC_OBJECT})
+else()
+    set(M64_DYNAREC_OBJECT ${M64_ASM_DIR}/linkage_x64.o)
+    find_program(M64_NASM_EXECUTABLE nasm REQUIRED)
+    set(M64_DYNAREC_LINK_OBJECT ${M64_DYNAREC_OBJECT})
 endif()
 
 add_library(mupen64plus_next_asm_defines OBJECT
@@ -329,7 +326,35 @@ if(NOT APPLE)
 target_compile_options(mupen64plus_next_asm_defines PRIVATE -msse -msse2)
 endif()
 
-if(NOT APPLE)
+if(APPLE)
+    set(M64_GEN_ASM_SCRIPT ${M64_CORE_DIR}/tools/gen_asm_script.sh)
+    add_custom_command(
+        OUTPUT
+            ${M64_ASM_DIR}/asm_defines_nasm.h
+            ${M64_ASM_DIR}/asm_defines_gas.h
+            ${M64_DYNAREC_OBJECT}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${M64_ASM_DIR}
+        COMMAND bash
+            ${M64_GEN_ASM_SCRIPT}
+            ${M64_ASM_DIR}
+            $<TARGET_OBJECTS:mupen64plus_next_asm_defines>
+        COMMAND ${CMAKE_C_COMPILER}
+            -c
+            -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}
+            -I${M64_ASM_DIR}
+            ${M64_CORE_DIR}/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
+            -o ${M64_DYNAREC_OBJECT}
+        DEPENDS
+            mupen64plus_next_asm_defines
+            ${M64_GEN_ASM_SCRIPT}
+            ${M64_CORE_DIR}/src/device/r4300/new_dynarec/arm64/linkage_arm64.S
+        VERBATIM
+    )
+    set_source_files_properties(${M64_DYNAREC_OBJECT} PROPERTIES
+        GENERATED TRUE
+        EXTERNAL_OBJECT TRUE
+    )
+else()
 if(WIN32)
     set(M64_NASM_FORMAT win64)
     set(M64_NASM_DEFINES -d WIN64)

@@ -28,6 +28,29 @@
 
 #if defined(__APPLE__)
 #define MAP_ANONYMOUS MAP_ANON
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__)
+static _Thread_local int s_m64_jit_write_depth = 0;
+
+static void m64_jit_write_begin(void)
+{
+  if (s_m64_jit_write_depth++ == 0) {
+    pthread_jit_write_protect_np(0);
+  }
+}
+
+static void m64_jit_write_end(void)
+{
+  if (s_m64_jit_write_depth > 0 && --s_m64_jit_write_depth == 0) {
+    pthread_jit_write_protect_np(1);
+  }
+}
+#else
+static void m64_jit_write_begin(void) {}
+static void m64_jit_write_end(void) {}
 #endif
 
 #include "new_dynarec.h"
@@ -4741,8 +4764,8 @@ static void do_ccstub(int n)
         r=get_reg(branch_regs[i].regmap,RTEMP);
       }
 #if NEW_DYNAREC==NEW_DYNAREC_ARM64
-      if(r==18) {
-        // x18 is used for trampoline jumps, move it to another register (x0)
+      if(r==TRAMPOLINE_REG) {
+        // TRAMPOLINE_REG is used for trampoline jumps, move it to another register (x0)
         emit_mov(r,0);
         r=0;
         stubs[n][2]=jump_vaddr_reg[0];
@@ -7257,8 +7280,8 @@ static void rjump_assemble(int i,struct regstat *i_regs)
   #endif
   {
 #if NEW_DYNAREC==NEW_DYNAREC_ARM64
-  if(rs==18) {
-    // x18 is used for trampoline jumps, move it to another register (x0)
+  if(rs==TRAMPOLINE_REG) {
+    // TRAMPOLINE_REG is used for trampoline jumps, move it to another register (x0)
     emit_mov(rs,0);
     rs=0;
   }
@@ -8618,8 +8641,8 @@ static void pagespan_ds(void)
   emit_jeq(0);
   store_regs_bt(regs[0].regmap,regs[0].is32,regs[0].dirty,-1);
 #if NEW_DYNAREC==NEW_DYNAREC_ARM64
-  if(btaddr==18) {
-    // x18 is used for trampoline jumps, move it to another register (x0)
+  if(btaddr==TRAMPOLINE_REG) {
+    // TRAMPOLINE_REG is used for trampoline jumps, move it to another register (x0)
     emit_mov(btaddr,0);
     btaddr=0;
   }
@@ -8656,7 +8679,13 @@ void new_dynarec_init(void)
 #define CACHE_ADDR FIXED_CACHE_ADDR
 #endif
 
-#if CACHE_ADDR==DOUBLE_CACHE_ADDR
+#if defined(__APPLE__) && defined(__aarch64__)
+  base_addr = mmap(NULL, 1<<TARGET_SIZE_2,
+                   PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
+                   -1, 0);
+  base_addr_rx = base_addr;
+#elif CACHE_ADDR==DOUBLE_CACHE_ADDR
 #ifdef HAVE_LIBNX
   base_addr = mmap((u_char *)jit_memory, 1<<TARGET_SIZE_2, 0,0,0,0);
   base_addr_rx = (void*)jit_memory;
@@ -8770,6 +8799,8 @@ void new_dynarec_cleanup(void)
 #if !defined(RECOMP_DBG)
   #if defined(WIN32)
     VirtualFree(base_addr, 0, MEM_RELEASE);
+  #elif defined(__APPLE__) && defined(__aarch64__)
+    if (munmap (base_addr, 1<<TARGET_SIZE_2) < 0) {DebugMessage(M64MSG_ERROR, "munmap() failed");}
   #elif NEW_DYNAREC == NEW_DYNAREC_ARM64 && CACHE_ADDR!=FIXED_CACHE_ADDR
     if (munmap (base_addr_rx, 1<<TARGET_SIZE_2) < 0) {DebugMessage(M64MSG_ERROR, "munmap() failed");}
   #else
@@ -8781,7 +8812,17 @@ void new_dynarec_cleanup(void)
 #endif
 }
 
+static int new_recompile_block_impl(int addr);
+
 int new_recompile_block(int addr)
+{
+  m64_jit_write_begin();
+  int ret = new_recompile_block_impl(addr);
+  m64_jit_write_end();
+  return ret;
+}
+
+static int new_recompile_block_impl(int addr)
 {
 #if defined(RECOMPILER_DEBUG) && !defined(RECOMP_DBG)
   recomp_dbg_block(addr);

@@ -18,6 +18,22 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#ifdef __APPLE__
+#define C_SYM(name) _##name
+#define GLOBAL_FUNCTION(name)  \
+    .globl _##name %%          \
+    .private_extern _##name %% \
+    _##name
+
+#define LOCAL_FUNCTION(name)  \
+    .private_extern _##name %%\
+    _##name
+
+#define GLOBAL_VARIABLE(name, size_) \
+    .globl _##name %%                \
+    .private_extern _##name
+#else
+#define C_SYM(name) name
 #define GLOBAL_FUNCTION(name)  \
     .globl name;               \
     .hidden name;              \
@@ -34,6 +50,7 @@
     .hidden name;                    \
     .type   name, %object;           \
     .size   name, size_
+#endif
 
 .macro movl Wn, imm
     movz    \Wn, (\imm >> 16) & 0xFFFF, lsl 16
@@ -163,41 +180,45 @@ GLOBAL_FUNCTION(jump_vaddr_x7):
     mov    w0, w7
 
 GLOBAL_FUNCTION(jump_vaddr):
-    bl     get_addr_ht
+#ifdef __APPLE__
+jump_vaddr:
+#endif
+    bl     C_SYM(get_addr_ht)
     br     x0
 
 GLOBAL_FUNCTION(verify_code):
     /* x0 = head */
     mov    x21, x30 /* Save link register */
-    bl     verify_dirty
+    bl     C_SYM(verify_dirty)
     tst    x0, x0
     b.ne   .D1
     mov    x30, x21 /* Restore link register */
     ret
 .D1:
-    bl     get_addr
+    bl     C_SYM(get_addr)
     br     x0
 
 GLOBAL_FUNCTION(cc_interrupt):
     str    w20, [x29, #fp_cycle_count]
     str    wzr, [x29, #fp_pending_exception]
     mov    x20, x30 /* Save link register */
-    bl     dynarec_gen_interrupt
+    bl     C_SYM(dynarec_gen_interrupt)
     mov    x30, x20 /* Restore link register */
     ldr    w20, [x29, #fp_cycle_count]
     ldr    w1, [x29, #fp_pending_exception]
     ldr    w2, [x29, #fp_stop]
     tst    w2, w2
-    b.ne   new_dyna_stop
+    b.ne   L_new_dyna_stop
     tst    w1, w1
     b.ne   .E1
     ret
 .E1:
     ldr    w0, [x29, #fp_pcaddr]
-    bl     get_addr_ht
+    bl     C_SYM(get_addr_ht)
     br     x0
 
 LOCAL_FUNCTION(new_dyna_stop):
+L_new_dyna_stop:
     add    x16, x29, #saved_context
     ldp    x19,x20,[x16,#0]
     ldp    x21,x22,[x16,#16]
@@ -210,45 +231,55 @@ LOCAL_FUNCTION(new_dyna_stop):
 GLOBAL_FUNCTION(do_interrupt):
     ldr    w2, [x29, #fp_stop]
     tst    w2, w2
-    b.ne   new_dyna_stop
+    b.ne   L_new_dyna_stop
     ldr    w0, [x29, #fp_pcaddr]
-    bl     get_addr_ht
+    bl     C_SYM(get_addr_ht)
     ldr    w20, [x29, #fp_cycle_count]
     br     x0
 
 GLOBAL_FUNCTION(fp_exception):
     str    w0, [x29, #fp_pcaddr]
-    bl     cop1_unusable
+    bl     C_SYM(cop1_unusable)
     br     x0
 
 GLOBAL_FUNCTION(jump_syscall):
     str    w0, [x29, #fp_pcaddr]
-    bl     SYSCALL_new
+    bl     C_SYM(SYSCALL_new)
     br     x0
 
 GLOBAL_FUNCTION(jump_eret):
     str    w20, [x29, #fp_cycle_count]
-    bl     ERET_new
+    bl     C_SYM(ERET_new)
     ldr    w20, [x29, #fp_cycle_count]
     tst    w0, w0
-    b.eq   new_dyna_stop
+    b.eq   L_new_dyna_stop
     br     x0
 
 GLOBAL_FUNCTION(dyna_linker):
-    bl     dynamic_linker
+    bl     C_SYM(dynamic_linker)
     br     x0
 
 GLOBAL_FUNCTION(dyna_linker_ds):
-    bl     dynamic_linker_ds
+    bl     C_SYM(dynamic_linker_ds)
     br     x0
 
 GLOBAL_FUNCTION(new_dyna_start):
+#ifdef __APPLE__
+    adrp   x16, _g_dev@PAGE
+    add    x16, x16, _g_dev@PAGEOFF
+#else
     adrp   x16, g_dev
     add    x16, x16, :lo12:g_dev
+#endif
     movl   x1, (device_r4300_new_dynarec_hot_state_dynarec_local + saved_context)
     add    x16, x16, x1
+#ifdef __APPLE__
+    adrp   x1, _base_addr_rx@PAGE
+    add    x1, x1, _base_addr_rx@PAGEOFF
+#else
     adrp   x1, base_addr_rx
     add    x1, x1, :lo12:base_addr_rx
+#endif
     mov    w0, #0xa4000000
     stp    x19,x20,[x16,#0]
     stp    x21,x22,[x16,#16]
@@ -259,7 +290,7 @@ GLOBAL_FUNCTION(new_dyna_start):
     sub    x29, x16, #saved_context
     ldr    x19, [x1]
     add    w0, w0, #0x40
-    bl     new_recompile_block
+    bl     C_SYM(new_recompile_block)
     ldr    w20, [x29, #fp_cycle_count]
     br     x19
 

@@ -69,6 +69,25 @@ object DesktopBrowserLauncher {
         "Firefox Nightly/firefox.exe",
     )
 
+    private val MACOS_CHROMIUM_RELATIVE_PATHS = listOf(
+        "Google Chrome.app/Contents/MacOS/Google Chrome",
+        "Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+        "Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev",
+        "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+        "Chromium.app/Contents/MacOS/Chromium",
+        "Brave Browser.app/Contents/MacOS/Brave Browser",
+        "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "Microsoft Edge Beta.app/Contents/MacOS/Microsoft Edge Beta",
+        "Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev",
+        "Vivaldi.app/Contents/MacOS/Vivaldi",
+    )
+
+    private val MACOS_FIREFOX_RELATIVE_PATHS = listOf(
+        "Firefox.app/Contents/MacOS/firefox",
+        "Firefox Developer Edition.app/Contents/MacOS/firefox",
+        "Firefox Nightly.app/Contents/MacOS/firefox",
+    )
+
     private val FLATPAK_CHROMIUM_CANDIDATES = listOf(
         "com.google.Chrome",
         "com.google.ChromeDev",
@@ -227,10 +246,13 @@ object DesktopBrowserLauncher {
     }
 
     internal fun sanitizeBrowserEnvironment(env: MutableMap<String, String>) {
-        // Strip AppImage bundled libs and Steam's gameoverlayrenderer preloader so
+        // Strip AppImage/bundle libs and Steam's gameoverlayrenderer preloader so
         // `flatpak` and spawned browsers run against their own system/runtime libraries.
         env.remove("LD_PRELOAD")
         env.remove("LD_LIBRARY_PATH")
+        env.remove("DYLD_INSERT_LIBRARIES")
+        env.remove("DYLD_LIBRARY_PATH")
+        env.remove("DYLD_FRAMEWORK_PATH")
     }
 
     internal fun flatpakExportBinDirs(env: Map<String, String>): List<File> {
@@ -265,37 +287,64 @@ object DesktopBrowserLauncher {
         flatpakBinDirs: List<File>? = null,
         osName: String = System.getProperty("os.name").orEmpty(),
         windowsInstallRoots: List<File>? = null,
+        macOsAppRoots: List<File>? = null,
         remoteDebuggingPort: Int? = null,
     ): AppWindowLaunchPlan? {
-        val isWindows = osName.lowercase().contains("win")
+        val osLower = osName.lowercase()
+        val isWindows = osLower.contains("win")
+        val isMacOs = osLower.contains("mac")
         val resolvedPathDirs = pathDirs ?: pathDirectories(env)
-        val gamescope = !isWindows && isGamescopeSession(env)
+        val gamescope = !isWindows && !isMacOs && isGamescopeSession(env)
         val effectiveSize = screenSize ?: (DEFAULT_GAMESCOPE_WIDTH to DEFAULT_GAMESCOPE_HEIGHT)
 
-        val nativeChromium = if (isWindows) {
-            findExecutableInDirs(WINDOWS_CHROMIUM_PATH_CANDIDATES, resolvedPathDirs)
-                ?: findWindowsBrowserExecutable(
-                    WINDOWS_CHROMIUM_RELATIVE_PATHS,
-                    windowsInstallRoots ?: windowsProgramRoots(env),
-                )
-        } else {
-            findExecutableInDirs(CHROMIUM_CANDIDATES, resolvedPathDirs)
+        val nativeChromium = when {
+            isWindows ->
+                findExecutableInDirs(WINDOWS_CHROMIUM_PATH_CANDIDATES, resolvedPathDirs)
+                    ?: findBrowserExecutableInRoots(
+                        WINDOWS_CHROMIUM_RELATIVE_PATHS,
+                        windowsInstallRoots ?: windowsProgramRoots(env),
+                    )
+            isMacOs ->
+                findBrowserExecutableInRoots(
+                    MACOS_CHROMIUM_RELATIVE_PATHS,
+                    macOsAppRoots ?: macOsApplicationRoots(env),
+                ) ?: findExecutableInDirs(CHROMIUM_CANDIDATES, resolvedPathDirs)
+            else ->
+                findExecutableInDirs(CHROMIUM_CANDIDATES, resolvedPathDirs)
         }
         if (nativeChromium != null) {
-            // On Windows, Edge/Chrome often keep a background instance running; passing a
-            // dedicated --user-data-dir ensures the spawned browser stays as its own trackable
+            // On Windows and macOS, Edge/Chrome often keep a background instance running; passing
+            // a dedicated --user-data-dir ensures the spawned browser stays as its own trackable
             // process instead of delegating to an existing process and exiting immediately.
             // Chromium 136+ also requires a non-default --user-data-dir for --remote-debugging-port.
-            val profileDir = if (gamescope || isWindows || remoteDebuggingPort != null) {
-                nativeProfileDir(env, "stream-browser-profile", isWindows)
+            val profileDir = if (gamescope || isWindows || isMacOs || remoteDebuggingPort != null) {
+                nativeProfileDir(env, "stream-browser-profile", isWindows = isWindows, isMacOs = isMacOs)
             } else {
                 null
             }
             val effectiveCdpPort = if (profileDir != null) remoteDebuggingPort else null
+            val macAppBundle = if (isMacOs) macOsAppBundlePath(nativeChromium) else null
             val cmd = buildList {
-                add(nativeChromium)
+                if (macAppBundle != null) {
+                    // Launch via macOS LaunchServices (`open -W -n -a`) so the browser is its
+                    // own TCC responsible process (preventing macOS App Management from
+                    // attributing Chrome's updater/bundle activity to RomMulus), while `-W`
+                    // still tracks exit and `-n` opens an isolated instance.
+                    add("/usr/bin/open")
+                    add("-W")
+                    add("-n")
+                    add("-a")
+                    add(macAppBundle)
+                    add("--args")
+                } else {
+                    add(nativeChromium)
+                }
                 if (profileDir != null) add("--user-data-dir=${profileDir.absolutePath}")
                 if (effectiveCdpPort != null) add("--remote-debugging-port=$effectiveCdpPort")
+                if (isMacOs) {
+                    add("--disable-component-update")
+                    add("--disable-background-networking")
+                }
                 if (isWindows && File(nativeChromium).name.equals("msedge.exe", ignoreCase = true)) {
                     // Prevent Windows Edge from spawning a detached child and exiting the initial
                     // stub PID immediately, so DesktopStreamSessionManager can track window close.
@@ -318,7 +367,7 @@ object DesktopBrowserLauncher {
             )
         }
 
-        if (!isWindows) {
+        if (!isWindows && !isMacOs) {
             val flatpak = findExecutableInDirs(listOf("flatpak"), resolvedPathDirs)
             val resolvedFlatpakBinDirs = flatpakBinDirs ?: flatpakExportBinDirs(env)
             if (flatpak != null) {
@@ -375,17 +424,23 @@ object DesktopBrowserLauncher {
             }
         }
 
-        val nativeFirefox = findExecutableInDirs(FIREFOX_CANDIDATES, resolvedPathDirs)
-            ?: if (isWindows) {
-                findWindowsBrowserExecutable(
-                    WINDOWS_FIREFOX_RELATIVE_PATHS,
-                    windowsInstallRoots ?: windowsProgramRoots(env),
-                )
-            } else {
-                null
-            }
+        val nativeFirefox = when {
+            isMacOs ->
+                findBrowserExecutableInRoots(
+                    MACOS_FIREFOX_RELATIVE_PATHS,
+                    macOsAppRoots ?: macOsApplicationRoots(env),
+                ) ?: findExecutableInDirs(FIREFOX_CANDIDATES, resolvedPathDirs)
+            isWindows ->
+                findExecutableInDirs(FIREFOX_CANDIDATES, resolvedPathDirs)
+                    ?: findBrowserExecutableInRoots(
+                        WINDOWS_FIREFOX_RELATIVE_PATHS,
+                        windowsInstallRoots ?: windowsProgramRoots(env),
+                    )
+            else ->
+                findExecutableInDirs(FIREFOX_CANDIDATES, resolvedPathDirs)
+        }
         if (nativeFirefox != null) {
-            val profileDir = nativeProfileDir(env, "stream-firefox-profile", isWindows)
+            val profileDir = nativeProfileDir(env, "stream-firefox-profile", isWindows = isWindows, isMacOs = isMacOs)
             val cmd = buildList {
                 add(nativeFirefox)
                 appendFirefoxFlags(safeUri = safeUri, fullscreen = fullscreen, profileDir = profileDir)
@@ -468,7 +523,12 @@ object DesktopBrowserLauncher {
         return File(home, ".var/app/$appId/config/rommulus-stream")
     }
 
-    private fun nativeProfileDir(env: Map<String, String>, name: String, isWindows: Boolean = false): File? {
+    private fun nativeProfileDir(
+        env: Map<String, String>,
+        name: String,
+        isWindows: Boolean = false,
+        isMacOs: Boolean = false,
+    ): File? {
         if (isWindows) {
             val localAppData = env["LOCALAPPDATA"]?.takeIf(String::isNotBlank)
             if (localAppData != null) return File(localAppData, "RomMulus/cache/$name")
@@ -477,11 +537,33 @@ object DesktopBrowserLauncher {
             if (home.isBlank()) return null
             return File(home, "AppData/Local/RomMulus/cache/$name")
         }
+        if (isMacOs) {
+            val home = env["HOME"]?.takeIf(String::isNotBlank) ?: System.getProperty("user.home").orEmpty()
+            if (home.isBlank()) return null
+            return File(home, "Library/Caches/RomMulus/$name")
+        }
         val cacheHome = env["XDG_CACHE_HOME"]?.takeIf(String::isNotBlank)
         if (cacheHome != null) return File(cacheHome, "rommulus/$name")
         val home = env["HOME"]?.takeIf(String::isNotBlank) ?: System.getProperty("user.home").orEmpty()
         if (home.isBlank()) return null
         return File(home, ".cache/rommulus/$name")
+    }
+
+    internal fun macOsAppBundlePath(executablePath: String): String? {
+        val marker = ".app/Contents/MacOS/"
+        val idx = executablePath.indexOf(marker)
+        if (idx <= 0) return null
+        return executablePath.substring(0, idx + 4)
+    }
+
+    internal fun macOsApplicationRoots(env: Map<String, String>): List<File> {
+        val roots = LinkedHashSet<File>()
+        roots += File("/Applications")
+        val home = env["HOME"]?.takeIf(String::isNotBlank) ?: System.getProperty("user.home").orEmpty()
+        if (home.isNotBlank()) {
+            roots += File(home, "Applications")
+        }
+        return roots.toList()
     }
 
     internal fun windowsProgramRoots(env: Map<String, String>): List<File> {
@@ -493,7 +575,7 @@ object DesktopBrowserLauncher {
         return roots.toList()
     }
 
-    private fun findWindowsBrowserExecutable(relativePaths: List<String>, roots: List<File>): String? {
+    private fun findBrowserExecutableInRoots(relativePaths: List<String>, roots: List<File>): String? {
         for (rel in relativePaths) {
             for (root in roots) {
                 val candidate = File(root, rel)
