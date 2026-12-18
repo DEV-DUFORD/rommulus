@@ -83,12 +83,12 @@ class RommStreamingApiTest {
 
     @Test
     fun `resolveRoomUrl resolves relative reverse-proxy paths and rejects unsafe schemes`() {
-        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "/streaming-1/?token=abc"))
-            .isEqualTo("https://romm.dufserver.net/streaming-1/?token=abc")
-        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "https://stream.example.com/?token=xyz"))
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.example.com", "/streaming-1/?token=abc"))
+            .isEqualTo("https://romm.example.com/streaming-1/?token=abc")
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.example.com", "https://stream.example.com/?token=xyz"))
             .isEqualTo("https://stream.example.com/?token=xyz")
-        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "javascript:alert(1)")).isNull()
-        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.dufserver.net", "file:///etc/passwd")).isNull()
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.example.com", "javascript:alert(1)")).isNull()
+        assertThat(RommStreamingApi.resolveRoomUrl("https://romm.example.com", "file:///etc/passwd")).isNull()
     }
 
     @Test

@@ -22,7 +22,9 @@ concurrency:
 jobs:
   macos-arm64:
     name: Build & test macOS arm64
-    runs-on: ${{ fromJSON(github.event_name != 'pull_request' && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
+    # Security guard: external / fork PRs ALWAYS run on GitHub's sandboxed macos-15 runner;
+    # only trusted pushes, same-repo maintainer PRs, and workflow_dispatch run on the self-hosted Mac.
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
     timeout-minutes: 90
     env:
       SDL_VERSION: 3.4.14

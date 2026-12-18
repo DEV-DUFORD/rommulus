@@ -276,7 +276,7 @@ class LoginSubmitSingleFlightTest {
         fun `username retained on failure`() {
             server.enqueue(MockResponse().setResponseCode(401))
 
-            var username = "devtest"
+            var username = "testuser"
             var password = charArrayOf('w', 'r', 'o', 'n', 'g')
             var isLoading = false
 
@@ -301,7 +301,7 @@ class LoginSubmitSingleFlightTest {
             isLoading = false
 
             // Username should still be available for retry
-            assertThat(username).isEqualTo("devtest")
+            assertThat(username).isEqualTo("testuser")
             assertThat(password).isEmpty() // Password zeroed for security
             assertThat(isLoading).isFalse()
             assertThat(result).isInstanceOf(AuthFlowResult.Failure::class.java)

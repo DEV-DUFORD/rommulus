@@ -33,8 +33,8 @@ jobs:
   ios-arm64:
     name: Build & test iOS / iPadOS (Universal arm64)
     # Security guard: external / fork PRs ALWAYS run on GitHub's sandboxed macos-15 runner;
-    # only trusted pushes and maintainer workflow_dispatch runs execute on the self-hosted Mac.
-    runs-on: ${{ fromJSON(github.event_name != 'pull_request' && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
+    # only trusted pushes, same-repo maintainer PRs, and workflow_dispatch run on the self-hosted Mac.
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
     timeout-minutes: 90
 
     steps:
@@ -109,7 +109,7 @@ jobs:
 
   tvos-arm64:
     name: Build Apple TV (tvOS arm64)
-    runs-on: ${{ fromJSON(github.event_name != 'pull_request' && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
     timeout-minutes: 90
 
     steps:
