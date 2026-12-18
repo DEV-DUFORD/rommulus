@@ -98,6 +98,8 @@ targets:
             - "-lromm_engine_ios"
             - "-lc++"
     dependencies:
+      - target: RomMulusWatch
+        embed: true
       - package: RomMulusCore
       - sdk: AVFoundation.framework
       - sdk: CoreBluetooth.framework
@@ -292,5 +294,5 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "4"
-        SKIP_INSTALL: "NO"
+        SKIP_INSTALL: "YES"
         SUPPORTS_MACCATALYST: "NO"

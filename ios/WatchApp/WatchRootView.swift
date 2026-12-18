@@ -36,7 +36,6 @@ struct WatchRootView: View {
     @AppStorage("watch.vibrateOnPress") private var vibrateOnPress: Bool = true
     @AppStorage("watch.floatingDPad") private var floatingDPad: Bool = false
     @AppStorage("watch.orientation") private var orientationRaw: String = WatchControllerOrientation.landscapeCrownTop.rawValue
-    @StateObject private var keepAwake = WatchKeepAwakeSession()
     @State private var showSettings = false
     @State private var layoutOverride: WatchControllerLayoutKind? = nil
 
@@ -91,101 +90,99 @@ struct WatchRootView: View {
                 client.releaseAllInputs()
             }
         }
-        .onChange(of: client.state) { _, newState in
-            switch newState {
-            case .connected, .reconnecting:
-                keepAwake.setActive(true)
-            case .disconnected, .searching:
-                keepAwake.setActive(false)
-            }
-        }
     }
 
     private var disconnectedView: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Spacer()
-                Button {
-                    showSettings = true
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(spacing: 8) {
+                HStack {
+                    Spacer()
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+
+                Image(systemName: "gamecontroller.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(tealAccent)
+
+                Text("RomMulus")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+
+                Button {
+                    if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
+                    client.startConnecting()
+                } label: {
+                    Label("Connect", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(tealAccent)
+
+                if let status = client.statusMessage {
+                    Text(status)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                } else {
+                    Text("Enable Apple Watch Controller in RomMulus Settings on iPhone or iPad.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-
-            Image(systemName: "gamecontroller.fill")
-                .font(.system(size: 32, weight: .semibold))
-                .foregroundStyle(tealAccent)
-
-            Text("RomMulus")
-                .font(.headline)
-                .foregroundStyle(.white)
-
-            if let status = client.statusMessage {
-                Text(status)
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-            } else {
-                Text("Enable Apple Watch Controller in RomMulus Settings on iPhone or iPad.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-            }
-
-            Button {
-                if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
-                client.startConnecting()
-            } label: {
-                Label("Connect", systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.footnote.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(tealAccent)
-            .padding(.top, 2)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 6)
         }
-        .padding(.horizontal, 10)
     }
 
     private func searchingView(discoveredHosts: Int) -> some View {
-        VStack(spacing: 10) {
-            ProgressView()
-                .tint(tealAccent)
-                .scaleEffect(1.1)
+        ScrollView {
+            VStack(spacing: 8) {
+                ProgressView()
+                    .tint(tealAccent)
+                    .scaleEffect(1.05)
 
-            Text(discoveredHosts == 0 ? "Searching Bluetooth…" : "Approve on Device")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-
-            Text(
-                client.statusMessage ?? (
-                    discoveredHosts == 0
-                        ? "Turn on Apple Watch Controller in RomMulus Settings on your iPhone or iPad."
-                        : "Sent pairing prompt to \(discoveredHosts) nearby RomMulus \(discoveredHosts == 1 ? "app" : "apps")."
-                )
-            )
-            .font(.caption2)
-            .foregroundStyle(client.statusMessage != nil ? .orange : .secondary)
-            .multilineTextAlignment(.center)
-            .lineLimit(3)
-
-            Button(role: .cancel) {
-                if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
-                client.disconnect()
-            } label: {
-                Text("Cancel")
+                Text(discoveredHosts == 0 ? "Searching Bluetooth…" : "Approve on Device")
                     .font(.footnote.weight(.semibold))
-                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+
+                Text(
+                    client.statusMessage ?? (
+                        discoveredHosts == 0
+                            ? "Turn on Apple Watch Controller in RomMulus Settings on your iPhone or iPad."
+                            : "Sent pairing prompt to \(discoveredHosts) nearby RomMulus \(discoveredHosts == 1 ? "app" : "apps")."
+                    )
+                )
+                .font(.caption2)
+                .foregroundStyle(client.statusMessage != nil ? .orange : .secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+                Button(role: .cancel) {
+                    if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
+                    client.disconnect()
+                } label: {
+                    Text("Cancel")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
         }
-        .padding(.horizontal, 10)
     }
 
     private func reconnectingView(hostName: String) -> some View {

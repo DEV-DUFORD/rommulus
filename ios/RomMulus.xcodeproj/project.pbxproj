@@ -15,7 +15,6 @@
 		0ED4B74A27BEB223FA19D45C /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A72D32C65BFFA0B0655672B /* AVKit.framework */; };
 		1056031F99D621160C6B444D /* WatchSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58057CE947D3915DB3C25F8E /* WatchSettingsView.swift */; };
 		15042E88EA5434FF16AD1A5E /* WebRTC.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 9EA833AEF20ABFA9E3465233 /* WebRTC.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		15C9A091C3E353124F12DAF3 /* WatchKeepAwakeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02EA81E8873E9D7A9EEB3F8 /* WatchKeepAwakeSession.swift */; };
 		160A49A3B69D0547D5E9955B /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD3F888416C5E0BA0E670531 /* AVFoundation.framework */; };
 		24F13640749DD14060CF23EE /* TvGameCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50A12CCE0C0F465491D3073 /* TvGameCardView.swift */; };
 		270A34CF54220ABD8902B7C9 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1368C53C5F4F2BD85ED975 /* MetalKit.framework */; };
@@ -38,6 +37,7 @@
 		681B0BBE5A6C1C22EDCE26A7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DB38112C1F6E398B4867937D /* Assets.xcassets */; };
 		691B850AB35C78EA63FA11D1 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FD3F888416C5E0BA0E670531 /* AVFoundation.framework */; };
 		717270FDF9F7AF6F6D98E970 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E954FBD8D2D47FCC95CD6CC6 /* PrivacyInfo.xcprivacy */; };
+		759BC3867BD09E2BF56C4CDA /* RomMulusWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = C80CCCC3A19A655349A2054C /* RomMulusWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		765DBD7EA3CD648008351BF9 /* RomMulusTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6FABD168DAED7E9A142483 /* RomMulusTVApp.swift */; };
 		7D97A20870C447EB685F7B48 /* EmulationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5371D17571ED064DC7A2173D /* EmulationView.swift */; };
 		7DECBF5BE8E71F66CFF8212A /* WatchGameControllerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87124642081E0E8775AD5450 /* WatchGameControllerView.swift */; };
@@ -106,9 +106,27 @@
 			remoteGlobalIDString = 427A2433A4EE6840BF2330F2;
 			remoteInfo = RomMulus;
 		};
+		FA579E57ECD692E6976ECC78 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EE3EC9B99C8F2335829620DF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6A10047A8144198255A3BED5;
+			remoteInfo = RomMulusWatch;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		09CC5FE3646129CC9A11FA1A /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				759BC3867BD09E2BF56C4CDA /* RomMulusWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		F2847B6CF0220A2F9CE2E604 /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -171,7 +189,6 @@
 		9AFA5606E6A8D934AD7552C3 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		9E16B642DD4420680D8F74D8 /* GameCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameCardView.swift; sourceTree = "<group>"; };
 		9EA833AEF20ABFA9E3465233 /* WebRTC.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = WebRTC.xcframework; path = Native/prebuilt/WebRTC.xcframework; sourceTree = "<group>"; };
-		A02EA81E8873E9D7A9EEB3F8 /* WatchKeepAwakeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchKeepAwakeSession.swift; sourceTree = "<group>"; };
 		A3004275EE1E8CF75C31E5D1 /* RommLibretroBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = RommLibretroBridge.mm; sourceTree = "<group>"; };
 		A8C9A8A7AD4BD1449D6C7204 /* TvOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TvOnboardingView.swift; sourceTree = "<group>"; };
 		AB46727B27DF89DC4A32D458 /* RomGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RomGridView.swift; sourceTree = "<group>"; };
@@ -324,7 +341,6 @@
 				E954FBD8D2D47FCC95CD6CC6 /* PrivacyInfo.xcprivacy */,
 				FDB3EE51D6F0DC109C2CFFCA /* RomMulusWatchApp.swift */,
 				87124642081E0E8775AD5450 /* WatchGameControllerView.swift */,
-				A02EA81E8873E9D7A9EEB3F8 /* WatchKeepAwakeSession.swift */,
 				0E31BD1792B8EE182DA93046 /* WatchRootView.swift */,
 				58057CE947D3915DB3C25F8E /* WatchSettingsView.swift */,
 			);
@@ -558,10 +574,12 @@
 				DE9EBDB0A4B509CA1A725553 /* Embed Vendored Libretro Core Frameworks */,
 				24853DB52AB5BFB1B2C3FFF4 /* Resources */,
 				65C63D4ADDDB9AB2E58723E0 /* Frameworks */,
+				09CC5FE3646129CC9A11FA1A /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				68347CEA50017A47A5900A7A /* PBXTargetDependency */,
 			);
 			name = RomMulus;
 			packageProductDependencies = (
@@ -787,7 +805,6 @@
 			files = (
 				F6B3ED296E83E0E4E428A94E /* RomMulusWatchApp.swift in Sources */,
 				7DECBF5BE8E71F66CFF8212A /* WatchGameControllerView.swift in Sources */,
-				15C9A091C3E353124F12DAF3 /* WatchKeepAwakeSession.swift in Sources */,
 				5DA64125C8AD35E4636418D5 /* WatchRootView.swift in Sources */,
 				1056031F99D621160C6B444D /* WatchSettingsView.swift in Sources */,
 			);
@@ -865,6 +882,11 @@
 			isa = PBXTargetDependency;
 			target = 427A2433A4EE6840BF2330F2 /* RomMulus */;
 			targetProxy = BF00410FDE421DAF0CDDAA25 /* PBXContainerItemProxy */;
+		};
+		68347CEA50017A47A5900A7A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6A10047A8144198255A3BED5 /* RomMulusWatch */;
+			targetProxy = FA579E57ECD692E6976ECC78 /* PBXContainerItemProxy */;
 		};
 		D939DE19E049A93A21AF48BD /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -1040,7 +1062,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.devduford.rommulus.watchkitapp;
 				PRODUCT_NAME = RomMulusWatch;
 				SDKROOT = watchos;
-				SKIP_INSTALL = NO;
+				SKIP_INSTALL = YES;
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
@@ -1237,7 +1259,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.devduford.rommulus.watchkitapp;
 				PRODUCT_NAME = RomMulusWatch;
 				SDKROOT = watchos;
-				SKIP_INSTALL = NO;
+				SKIP_INSTALL = YES;
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
