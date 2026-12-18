@@ -140,7 +140,7 @@ private fun BiosOptionRow(
                 modifier = Modifier.padding(end = 12.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(option.displayName, color = RommTvColors.TextPrimary)
+                Text(localizedMessage(option.displayName), color = RommTvColors.TextPrimary)
                 Text(
                     option.firmware.fileName,
                     color = RommTvColors.TextSecondary,

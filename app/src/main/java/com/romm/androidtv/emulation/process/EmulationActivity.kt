@@ -1,5 +1,6 @@
 package com.romm.androidtv.emulation.process
 
+import com.romm.androidtv.library.ui.localizedMessage
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.input.InputManager
@@ -2131,7 +2132,7 @@ private fun BackHintIcon(progress: Float, modifier: Modifier = Modifier) {
         )
         Icon(
             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Hold Back to exit",
+            contentDescription = localizedMessage("Hold Back to exit"),
             tint = Color.White,
         )
     }

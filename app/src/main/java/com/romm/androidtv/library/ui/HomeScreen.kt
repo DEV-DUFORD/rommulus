@@ -343,7 +343,7 @@ private fun RomShelf(
             is SectionState.Error -> ShelfPlaceholder {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = stringResource(R.string.ui_couldnt_load, title, state.error.name.lowercase().replace('_', ' ')),
+                        text = stringResource(R.string.ui_couldnt_load, title, localizedMessage(state.error.name.lowercase().replace('_', ' '))),
                         color = RommTvColors.TextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -501,7 +501,7 @@ private fun <T> TileGridScreen(
             is SectionState.Loading -> CircularProgressIndicator(color = RommTvColors.Romm500)
             is SectionState.Error -> Column {
                 Text(
-                    text = stringResource(R.string.ui_couldnt_load_2, title, state.error.name.lowercase().replace('_', ' ')),
+                    text = stringResource(R.string.ui_couldnt_load_2, title, localizedMessage(state.error.name.lowercase().replace('_', ' '))),
                     color = RommTvColors.TextSecondary,
                 )
                 TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {

@@ -139,7 +139,7 @@ fun RomGridScreen(
             }
             is SectionState.Error -> Column {
                 Text(
-                    text = stringResource(R.string.ui_couldnt_load_2, title, section.error.name.lowercase().replace('_', ' ')),
+                    text = stringResource(R.string.ui_couldnt_load_2, title, localizedMessage(section.error.name.lowercase().replace('_', ' '))),
                     color = RommTvColors.TextSecondary,
                 )
                 TextButton(onClick = viewModel::refresh, modifier = Modifier.tvButtonFocus()) {

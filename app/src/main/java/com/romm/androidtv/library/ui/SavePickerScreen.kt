@@ -84,7 +84,7 @@ fun SavePickerScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(text = stringResource(R.string.ui_couldnt_load_saves, state.message), color = RommTvColors.TextSecondary)
+                Text(text = stringResource(R.string.ui_couldnt_load_saves, localizedMessage(state.message)), color = RommTvColors.TextSecondary)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row {
                     TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {

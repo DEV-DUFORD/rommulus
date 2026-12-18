@@ -3,6 +3,9 @@
 
 package com.romm.androidtv
 
+import com.romm.androidtv.R
+import com.romm.androidtv.library.ui.localizeMessage
+import com.romm.androidtv.library.ui.localizedMessage
 import androidx.compose.ui.res.stringResource
 import android.hardware.input.InputManager
 import androidx.lifecycle.Lifecycle
@@ -900,7 +903,7 @@ class MainActivity : ComponentActivity() {
                                                 ?.data
                                                 ?.firstOrNull { it.id == platformId }
                                                 ?.displayName
-                                                ?: "Platform"
+                                                ?: stringResource(R.string.ui_platform_fallback)
                                             val gridViewModel: com.romm.androidtv.library.RomGridViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                                                 key = "platform-detail-$platformId",
                                                 factory = com.romm.androidtv.library.RomGridViewModel.Factory(
@@ -938,7 +941,7 @@ class MainActivity : ComponentActivity() {
                                                 ?.data
                                                 ?.firstOrNull { it.id == collectionId }
                                                 ?.name
-                                                ?: "Collection"
+                                                ?: stringResource(R.string.ui_collection_fallback)
                                             val gridViewModel: com.romm.androidtv.library.RomGridViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
                                                 key = "collection-detail-$collectionId",
                                                 factory = com.romm.androidtv.library.RomGridViewModel.Factory(
@@ -1963,7 +1966,7 @@ class MainActivity : ComponentActivity() {
                     )
                 is com.romm.androidtv.romm.SegaCdBiosManager.Availability.Error ->
                     com.romm.androidtv.library.ui.RequiredBiosState.Error(
-                        getString(R.string.ui_couldnt_check_bios_files, availability.message.lowercase().replace('_', ' ')),
+                        getString(R.string.ui_couldnt_check_bios_files, localizeMessage(this@MainActivity, availability.message.lowercase().replace('_', ' '))),
                     )
                 }
                 "psx" -> when (val availability = psxBiosManager.checkAvailability()) {
@@ -1979,7 +1982,7 @@ class MainActivity : ComponentActivity() {
                         )
                     is com.romm.androidtv.romm.PsxBiosManager.Availability.Error ->
                         com.romm.androidtv.library.ui.RequiredBiosState.Error(
-                            getString(R.string.ui_couldnt_check_bios_files, availability.message.lowercase().replace('_', ' ')),
+                            getString(R.string.ui_couldnt_check_bios_files, localizeMessage(this@MainActivity, availability.message.lowercase().replace('_', ' '))),
                         )
                 }
                 else -> com.romm.androidtv.library.ui.RequiredBiosState.Ready
@@ -2082,7 +2085,7 @@ class MainActivity : ComponentActivity() {
                             // fine under gambatte), so filtering by coreId would hide valid choices.
                             addAll(listResult.saves.map { save -> save to (null as String?) })
                             siblingRoms.forEach { sibling ->
-                                val sourceLabel = sibling.fileName.ifBlank { "Game File #${sibling.id}" }
+                                val sourceLabel = sibling.fileName.ifBlank { getString(R.string.ui_game_file_number, sibling.id.toString()) }
                                 when (val siblingResult = saveSyncCoordinator.listSavesForRom(sibling.id)) {
                                     is com.romm.androidtv.romm.SaveListResult.Success ->
                                         addAll(siblingResult.saves.map { save -> save to sourceLabel })
@@ -2774,7 +2777,7 @@ class MainActivity : ComponentActivity() {
                     )
                     androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
                     androidx.compose.material3.Text(
-                        text = state.errorMessage!!,
+                        text = localizedMessage(state.errorMessage!!),
                         style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
                         color = Color(0xFFf44336),
                     )

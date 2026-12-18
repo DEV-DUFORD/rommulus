@@ -1,5 +1,6 @@
 package com.romm.androidtv.controller.ui
 
+import com.romm.androidtv.library.ui.localizedMessage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -252,7 +253,7 @@ fun StreamPauseShortcutScreen(
                         color = RommTvColors.TextSecondary,
                     )
                     Text(
-                        text = shortcut.actionDescription(BindingLabelFormatter::label),
+                        text = localizedMessage(shortcut.actionDescription(BindingLabelFormatter::label)),
                         style = MaterialTheme.typography.titleMedium,
                         color = RommTvColors.Romm300,
                     )
@@ -262,14 +263,14 @@ fun StreamPauseShortcutScreen(
 
                 ShortcutSlotRow(
                     label = stringResource(R.string.ui_primary_button),
-                    valueLabel = shortcut.primary?.let(BindingLabelFormatter::label) ?: stringResource(R.string.ui_unmapped),
+                    valueLabel = shortcut.primary?.let { localizedMessage(BindingLabelFormatter.label(it)) } ?: stringResource(R.string.ui_unmapped),
                     focusRequester = primaryFocus,
                     onClick = { startCapture(BindingSlot.PRIMARY) },
                 )
 
                 ShortcutSlotRow(
                     label = stringResource(R.string.ui_secondary_button),
-                    valueLabel = shortcut.secondary?.let(BindingLabelFormatter::label) ?: stringResource(R.string.ui_unmapped),
+                    valueLabel = shortcut.secondary?.let { localizedMessage(BindingLabelFormatter.label(it)) } ?: stringResource(R.string.ui_unmapped),
                     focusRequester = secondaryFocus,
                     onClick = { startCapture(BindingSlot.SECONDARY) },
                 )
@@ -323,7 +324,7 @@ fun StreamPauseShortcutScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text(
-                    text = message,
+                    text = localizedMessage(message),
                     color = RommTvColors.TextPrimary,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
@@ -333,7 +334,7 @@ fun StreamPauseShortcutScreen(
 
         capturingSlot?.let { slot ->
             ControllerCaptureDialog(
-                controlLabel = stringResource(R.string.ui_pause_menu, slot.displayName),
+                controlLabel = stringResource(R.string.ui_pause_menu, localizedMessage(slot.displayName)),
                 playerLabel = stringResource(R.string.ui_any_controller),
                 captureState = captureState,
                 connectedDeviceName = connectedDeviceName,

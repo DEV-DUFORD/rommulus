@@ -62,7 +62,7 @@ fun SaveQuarantineScreen(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = model.title,
+                    text = localizedMessage(model.title),
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                 )
@@ -84,7 +84,7 @@ fun SaveQuarantineScreen(
         // Explanation
         item {
             Text(
-                text = model.description,
+                text = localizedMessage(model.description),
                 style = MaterialTheme.typography.bodyMedium,
                 color = RommTvColors.TextSecondary,
             )

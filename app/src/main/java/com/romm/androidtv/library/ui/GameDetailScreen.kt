@@ -239,7 +239,7 @@ fun GameDetailScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = stringResource(R.string.ui_couldnt_load_this_game, section.error.name.lowercase().replace('_', ' ')),
+                    text = stringResource(R.string.ui_couldnt_load_this_game, localizedMessage(section.error.name.lowercase().replace('_', ' '))),
                     color = RommTvColors.TextSecondary,
                 )
                 TextButton(onClick = viewModel::refresh, modifier = Modifier.tvButtonFocus()) {
@@ -356,7 +356,7 @@ fun GameDetailScreen(
         pendingStreamLaunch?.let { (streamRomId, streamRomTitle, container) ->
             StreamModePromptDialog(
                 gameTitle = streamRomTitle,
-                resumeSummary = streamResumeChoice.summaryLabel(),
+                resumeSummary = localizedMessage(streamResumeChoice.summaryLabel()),
                 onStartSinglePlayer = {
                     pendingStreamLaunch = null
                     onStream(streamRomId, streamRomTitle, container, false)
@@ -559,7 +559,7 @@ private fun GameDetailContent(
                                 modifier = Modifier.padding(top = 8.dp),
                             )
                             Text(
-                                text = stringResource(R.string.ui_stream_resume, streamResumeChoice.summaryLabel()),
+                                text = stringResource(R.string.ui_stream_resume, localizedMessage(streamResumeChoice.summaryLabel())),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.Romm300,
                                 modifier = Modifier.padding(top = 4.dp),
@@ -619,7 +619,7 @@ private fun GameDetailContent(
 
                         if (canStream && streamResumeChoice !is StreamResumeChoice.Latest) {
                             Text(
-                                text = stringResource(R.string.ui_stream_resume, streamResumeChoice.summaryLabel()),
+                                text = stringResource(R.string.ui_stream_resume, localizedMessage(streamResumeChoice.summaryLabel())),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.Romm300,
                                 modifier = Modifier.padding(top = 6.dp),
@@ -643,7 +643,7 @@ private fun GameDetailContent(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = errorMessage,
+                                    text = localizedMessage(errorMessage),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFFf44336),
                                     modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -740,7 +740,7 @@ private fun RequiredBiosUnavailableState(state: RequiredBiosState) {
                     stringResource(R.string.ui_missing_bios_files_on_server_please_contact)
                 RequiredBiosState.UnverifiedAvailable ->
                     stringResource(R.string.ui_no_verified_bios_file_found_please_choose)
-                is RequiredBiosState.Error -> state.message
+                is RequiredBiosState.Error -> localizedMessage(state.message)
                 RequiredBiosState.Ready -> ""
             },
             style = MaterialTheme.typography.bodySmall,

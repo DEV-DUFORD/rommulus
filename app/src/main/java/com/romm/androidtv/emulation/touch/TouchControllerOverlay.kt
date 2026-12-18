@@ -1,5 +1,6 @@
 package com.romm.androidtv.emulation.touch
 
+import com.romm.androidtv.library.ui.localizedMessage
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -197,7 +198,7 @@ fun TouchControllerOverlay(
                             yValueOverride = visualFrame.axes[resolved.yAxis.target] ?: 0f,
                         )
                         is ResolvedTouchControl.Menu -> TouchButton(
-                            label = "Menu",
+                            label = localizedMessage("Menu"),
                             onPressChange = { pressed -> if (pressed) onPause() },
                             shape = TouchControlShape.ROUNDED_RECT,
                             opacity = resolved.definition.opacity,

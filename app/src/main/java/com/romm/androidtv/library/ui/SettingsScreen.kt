@@ -517,7 +517,7 @@ fun SettingsScreen(
         }
 
         Text(
-            text = stringResource(R.string.ui_current, uiState.activeTheme.displayName),
+            text = stringResource(R.string.ui_current, localizedMessage(uiState.activeTheme.displayName)),
             style = MaterialTheme.typography.bodySmall,
             color = RommTvColors.TextSecondary,
             modifier = Modifier.padding(top = 8.dp),
@@ -937,7 +937,7 @@ private fun ThemePickerDialog(
             themes.forEachIndexed { index, theme ->
                 val isSelected = theme == current
                 val button: @Composable RowScope.() -> Unit = {
-                    Text(theme.displayName)
+                    Text(localizedMessage(theme.displayName))
                     if (isSelected) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(

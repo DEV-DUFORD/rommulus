@@ -195,7 +195,7 @@ private fun ErrorState(error: com.romm.androidtv.romm.RommApiError, onRetry: () 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = stringResource(R.string.ui_search_failed, error.name.lowercase().replace('_', ' ')),
+                text = stringResource(R.string.ui_search_failed, localizedMessage(error.name.lowercase().replace('_', ' '))),
                 color = RommTvColors.TextSecondary,
             )
             TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {

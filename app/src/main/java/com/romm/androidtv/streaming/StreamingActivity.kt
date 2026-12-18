@@ -1,5 +1,7 @@
 package com.romm.androidtv.streaming
 
+import com.romm.androidtv.library.ui.localizeMessage
+import com.romm.androidtv.library.ui.localizedMessage
 import com.romm.androidtv.R
 import androidx.compose.ui.res.stringResource
 import android.annotation.SuppressLint
@@ -741,9 +743,9 @@ class StreamingActivity : ComponentActivity() {
     private fun startJoinFlow() {
         heartbeatJob?.cancel()
         sessionReleased.set(true) // Joiners do not own or release the host's container.
-        val hostLabel = hostUsername?.let { "$it's " }.orEmpty()
         val targetName = romTitle.ifBlank { platformSlug.uppercase() }
-        uiState.value = UiState.Claiming("Joining ${hostLabel}multiplayer session for $targetName…")
+        uiState.value = UiState.Claiming(hostUsername?.let { getString(R.string.ui_joining_s_multiplayer_session_for, it, targetName) }
+                ?: getString(R.string.ui_joining_multiplayer_session_for, targetName))
 
         lifecycleScope.launch {
             val joinResult = withContext(Dispatchers.IO) {
@@ -762,7 +764,7 @@ class StreamingActivity : ComponentActivity() {
                     val resolvedUrl = RommStreamingApi.resolveRoomUrl(origin, joined.host)
                     if (resolvedUrl == null) {
                         uiState.value = UiState.Error(
-                            message = "Server returned an invalid room URL for this multiplayer session.",
+                            message = getString(R.string.ui_server_returned_an_invalid_room_url_for),
                             retryable = false,
                         )
                         return@launch
@@ -786,7 +788,7 @@ class StreamingActivity : ComponentActivity() {
                 is JoinStreamResult.Failure -> {
                     uiState.value = UiState.Error(
                         message = joinResult.detail
-                            ?: "Could not join multiplayer session (${joinResult.error.name.lowercase().replace('_', ' ')}).",
+                            ?: getString(R.string.ui_could_not_join_multiplayer_session, localizeMessage(this@StreamingActivity, joinResult.error.name.lowercase().replace('_', ' '))),
                         retryable = joinResult.httpCode != 404 && joinResult.httpCode != 403,
                     )
                 }
@@ -847,23 +849,23 @@ class StreamingActivity : ComponentActivity() {
                     )
                 }
                 is StreamingClaimResult.ContainerBusy -> {
-                    val busyTitle = claimResult.romName?.let { " (playing $it)" }.orEmpty()
+                    val busyTitle = claimResult.romName?.let { " ("+getString(R.string.ui_playing, it) + ")" }.orEmpty()
                     uiState.value = UiState.Error(
-                        message = "${claimResult.message}$busyTitle",
+                        message = localizeMessage(this@StreamingActivity, claimResult.message) + busyTitle,
                         retryable = true,
                     )
                 }
                 is StreamingClaimResult.Forbidden -> {
                     uiState.value = UiState.Error(
                         message = claimResult.detail
-                            ?: "Your RomM account does not have permission to start streaming sessions.",
+                            ?: getString(R.string.ui_your_romm_account_does_not_have_permission),
                         retryable = false,
                     )
                 }
                 is StreamingClaimResult.Failure -> {
                     uiState.value = UiState.Error(
                         message = claimResult.detail
-                            ?: "Failed to start streaming session (${claimResult.error.name.lowercase().replace('_', ' ')})",
+                            ?: getString(R.string.ui_failed_to_start_streaming_session, localizeMessage(this@StreamingActivity, claimResult.error.name.lowercase().replace('_', ' '))),
                         retryable = true,
                     )
                 }
@@ -891,7 +893,7 @@ class StreamingActivity : ComponentActivity() {
                     if (st.status.equals("ended", ignoreCase = true)) {
                         sessionReleased.set(true)
                         uiState.value = UiState.Error(
-                            message = st.terminationReason ?: "Streaming session ended before launch completed.",
+                            message = st.terminationReason ?: getString(R.string.ui_streaming_session_ended_before_launch_completed),
                             retryable = true,
                         )
                         return
@@ -946,8 +948,8 @@ class StreamingActivity : ComponentActivity() {
                 ) {
                     sessionReleased.set(true)
                     val reason = result.status.terminationReason
-                        ?: result.status.endedBy?.let { "Session ended by $it" }
-                        ?: "Streaming session ended."
+                        ?: result.status.endedBy?.let { getString(R.string.ui_session_ended_by, it) }
+                        ?: getString(R.string.ui_streaming_session_ended)
                     uiState.value = UiState.Error(message = reason, retryable = false)
                     return@launch
                 }
@@ -1036,9 +1038,9 @@ class StreamingActivity : ComponentActivity() {
             streamWebView?.evaluateJavascript(script, null)
         }
         val notice = if (missing.isEmpty()) {
-            "Ports 1–$localCount already assigned to ${host.username}"
+            getString(R.string.ui_ports_1_already_assigned_to, localCount, host.username)
         } else {
-            "Assigned Ports 1–$localCount to ${host.username}"
+            getString(R.string.ui_assigned_ports_1_to, localCount, host.username)
         }
         uiState.value = current.copy(
             connectedLocalGamepadCount = localCount,
@@ -1059,7 +1061,7 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = current.copy(
             selectedBitrateKbps = kbps,
             subMenu = StreamSubMenu.NONE,
-            statusNotice = getString(R.string.ui_video_bitrate_2, label),
+            statusNotice = getString(R.string.ui_video_bitrate_2, localizeMessage(this, label)),
         )
     }
 
@@ -1189,7 +1191,7 @@ class StreamingActivity : ComponentActivity() {
                 is StreamingControlResult.Success ->
                     if (isSave) getString(R.string.ui_saved_state_to_slot, slot) else getString(R.string.ui_loaded_state_from_slot, slot)
                 is StreamingControlResult.Failure ->
-                    result.detail ?: "State action failed (${result.error.name.lowercase()})"
+                    result.detail ?: getString(R.string.ui_state_action_failed, localizeMessage(this@StreamingActivity, result.error.name.lowercase().replace('_', ' ')))
             }
             uiState.value = latest.copy(statusNotice = notice)
         }
@@ -1393,7 +1395,7 @@ private fun StreamingRoot(
                     CircularProgressIndicator(color = RommTvColors.Romm500)
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
-                        text = state.message,
+                        text = localizedMessage(state.message),
                         style = MaterialTheme.typography.titleMedium,
                         color = RommTvColors.TextPrimary,
                         textAlign = TextAlign.Center,
@@ -1465,7 +1467,7 @@ private fun StreamingRoot(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = state.message,
+                        text = localizedMessage(state.message),
                         style = MaterialTheme.typography.bodyMedium,
                         color = RommTvColors.TextSecondary,
                         textAlign = TextAlign.Center,
@@ -1630,15 +1632,13 @@ private fun StreamPauseMenuOverlay(
         lastFocusedSubMenu = StreamingActivity.StreamSubMenu.NONE
     }
 
-    val currentBitrateLabel = remember(state.selectedBitrateKbps) {
+    val currentBitrateLabel = localizedMessage(
         STREAM_BITRATE_OPTIONS.firstOrNull { it.kbps == state.selectedBitrateKbps }?.label
             ?: state.selectedBitrateKbps?.let { "${it / 1000} Mbps" }
-            ?: "Auto (Default)"
-    }
+            ?: "Auto (Default)",
+    )
     val currentResolutionLabel = state.selectedResolution?.shortLabel ?: stringResource(R.string.ui_default_1280_720)
-    val currentShortcutLabel = remember(state.pauseShortcut) {
-        state.pauseShortcut.summaryLabel(BindingLabelFormatter::label)
-    }
+    val currentShortcutLabel = localizedMessage(state.pauseShortcut.summaryLabel(BindingLabelFormatter::label))
 
     Box(
         modifier = Modifier
@@ -1675,7 +1675,7 @@ private fun StreamPauseMenuOverlay(
             state.statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -1966,7 +1966,7 @@ private fun StreamControllerPortsOverlay(
             if (waitingPlayers.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Unassigned: ${waitingPlayers.joinToString(", ") { it.username }}",
+                    text = stringResource(R.string.ui_unassigned, waitingPlayers.joinToString(", ") { it.username }),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color(0xFFFCA5A5),
                 )
@@ -1974,7 +1974,7 @@ private fun StreamControllerPortsOverlay(
             statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -1985,7 +1985,7 @@ private fun StreamControllerPortsOverlay(
                 val holder = findPortHolder(participants, port)
                 val label = if (holder != null) {
                     val hostTag = if (holder.isHost) " (Host)" else ""
-                    "Port $port: ${holder.username}$hostTag"
+                    stringResource(R.string.ui_port, port, holder.username + hostTag)
                 } else {
                     stringResource(R.string.ui_port_unassigned, port)
                 }
@@ -2161,11 +2161,11 @@ private fun StreamBitratePickerOverlay(
                     .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
                 if (isSelected) {
                     TvButton(onClick = { onSelect(option.kbps) }, modifier = modifier) {
-                        Text("${option.label}  ✓")
+                        Text("${localizedMessage(option.label)}  ✓")
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelect(option.kbps) }, modifier = modifier) {
-                        Text(option.label)
+                        Text(localizedMessage(option.label))
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2224,11 +2224,11 @@ private fun StreamResolutionPickerOverlay(
                     .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
                 if (isSelected) {
                     TvButton(onClick = { onSelect(option) }, modifier = modifier) {
-                        Text("${option.label}  ✓")
+                        Text("${localizedMessage(option.label)}  ✓")
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelect(option) }, modifier = modifier) {
-                        Text(option.label)
+                        Text(localizedMessage(option.label))
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2273,9 +2273,9 @@ private fun StreamPauseShortcutOverlay(
         wasCapturing = capturingSlot != null
     }
 
-    val primaryLabel = shortcut.primary?.let(BindingLabelFormatter::label) ?: stringResource(R.string.ui_unmapped)
-    val secondaryLabel = shortcut.secondary?.let(BindingLabelFormatter::label) ?: stringResource(R.string.ui_unmapped)
-    val activeDescription = shortcut.actionDescription(BindingLabelFormatter::label)
+    val primaryLabel = shortcut.primary?.let { localizedMessage(BindingLabelFormatter.label(it)) } ?: stringResource(R.string.ui_unmapped)
+    val secondaryLabel = shortcut.secondary?.let { localizedMessage(BindingLabelFormatter.label(it)) } ?: stringResource(R.string.ui_unmapped)
+    val activeDescription = localizedMessage(shortcut.actionDescription(BindingLabelFormatter::label))
 
     Box(
         modifier = Modifier
@@ -2312,7 +2312,7 @@ private fun StreamPauseShortcutOverlay(
             statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -2376,7 +2376,7 @@ private fun StreamPauseShortcutOverlay(
 
         capturingSlot?.let { slot ->
             ControllerCaptureDialog(
-                controlLabel = stringResource(R.string.ui_pause_menu, slot.displayName),
+                controlLabel = stringResource(R.string.ui_pause_menu, localizedMessage(slot.displayName)),
                 playerLabel = stringResource(R.string.ui_any_controller),
                 captureState = captureState,
                 connectedDeviceName = connectedDeviceName,
@@ -2422,7 +2422,7 @@ private fun StreamSaveStatesOverlay(
             statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )

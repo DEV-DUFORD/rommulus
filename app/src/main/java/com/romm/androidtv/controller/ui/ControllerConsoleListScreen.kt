@@ -1,5 +1,6 @@
 package com.romm.androidtv.controller.ui
 
+import com.romm.androidtv.library.ui.localizedMessage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -230,7 +231,7 @@ private fun ConsoleCard(
     val portSuffix = if (profile.playerCount > 1) "s" else ""
     val cardContentDescription = stringResource(
         R.string.controller_console_card_content_description,
-        profile.consoleName,
+        localizedMessage(profile.consoleName),
         profile.playerCount,
         portSuffix,
     )
@@ -264,7 +265,7 @@ private fun ConsoleCard(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = profile.consoleName,
+                text = localizedMessage(profile.consoleName),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextPrimary,
                 maxLines = 1,
@@ -272,7 +273,7 @@ private fun ConsoleCard(
             profile.consoleSubtitle?.let { subtitle ->
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = subtitle,
+                    text = localizedMessage(subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                     maxLines = 1,

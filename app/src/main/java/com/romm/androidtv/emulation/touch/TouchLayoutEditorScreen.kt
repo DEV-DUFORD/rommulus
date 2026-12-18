@@ -1,5 +1,6 @@
 package com.romm.androidtv.emulation.touch
 
+import com.romm.androidtv.library.ui.localizedMessage
 import com.romm.androidtv.R
 import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
@@ -146,7 +147,7 @@ fun TouchLayoutEditorScreen(
 
         if (status != null && editing == null) {
             Text(
-                text = status!!,
+                text = localizedMessage(status!!),
                 color = RommTvColors.Romm300,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -252,7 +253,7 @@ private fun LayoutCanvas(
             }
             val label = when (definition) {
                 is TouchControlDefinition.Button ->
-                    definition.displayLabel ?: descriptors[definition.controlId]?.label.orEmpty()
+                    localizedMessage(definition.displayLabel ?: descriptors[definition.controlId]?.label.orEmpty())
                 is TouchControlDefinition.Dpad -> stringResource(R.string.ui_d_pad)
                 is TouchControlDefinition.Stick -> stringResource(R.string.ui_stick)
                 is TouchControlDefinition.Menu -> stringResource(R.string.ui_menu)
@@ -359,7 +360,7 @@ private fun EditorControls(
         }
         if (status != null) {
             Spacer(modifier = Modifier.height(4.dp))
-            Text(status, color = RommTvColors.Romm300, style = MaterialTheme.typography.bodySmall)
+            Text(localizedMessage(status), color = RommTvColors.Romm300, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

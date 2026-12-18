@@ -62,13 +62,13 @@ fun SaveConflictScreen(
         // Title + description
         item {
             Text(
-                text = model.title,
+                text = localizedMessage(model.title),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = model.description,
+                text = localizedMessage(model.description),
                 style = MaterialTheme.typography.bodyMedium,
                 color = RommTvColors.TextSecondary,
             )
@@ -132,7 +132,7 @@ private fun SaveConflictColumn(
     Column(modifier = modifier.fillMaxWidth()) {
         // Header
         Text(
-            text = side.label,
+            text = localizedMessage(side.label),
             style = MaterialTheme.typography.titleMedium,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 12.dp),
@@ -143,7 +143,7 @@ private fun SaveConflictColumn(
             ConflictMetadataRow(label = stringResource(R.string.ui_file), value = side.fileName)
             side.saveId?.let { ConflictMetadataRow(label = stringResource(R.string.ui_save_id), value = it.toString()) }
             side.hashPrefix?.let { ConflictMetadataRow(label = stringResource(R.string.ui_hash), value = it + "\u2026") }
-            ConflictMetadataRow(label = stringResource(R.string.ui_size), value = side.sizeText ?: stringResource(R.string.ui_unknown))
+            ConflictMetadataRow(label = stringResource(R.string.ui_size), value = side.sizeText?.let { localizedMessage(it) } ?: stringResource(R.string.ui_unknown))
             side.coreId?.let { ConflictMetadataRow(label = stringResource(R.string.ui_core), value = it) }
             side.slot?.let { ConflictMetadataRow(label = stringResource(R.string.ui_slot), value = it) }
             ConflictMetadataRow(label = stringResource(R.string.ui_rom_id), value = side.romId?.toString() ?: stringResource(R.string.ui_unknown))
