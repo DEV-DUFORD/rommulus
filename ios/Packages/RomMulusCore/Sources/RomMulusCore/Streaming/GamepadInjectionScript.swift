@@ -101,6 +101,7 @@ public enum GamepadInjectionScript {
                 }
                 _virtualSlots[i] = null;
               } else {
+                var last = _virtualSlots[i];
                 var gp = createVirtualGamepad(
                   i,
                   slot.id || ('RomM Virtual Gamepad ' + (i + 1)),
@@ -109,6 +110,10 @@ public enum GamepadInjectionScript {
                   Array.isArray(slot.axes) ? slot.axes : [],
                   now
                 );
+                if (wasConnected && last && last.id !== gp.id) {
+                  emitGamepadEvent('gamepaddisconnected', createVirtualGamepad(i, last.id, false, [], [], now));
+                  wasConnected = false;
+                }
                 _virtualSlots[i] = gp;
                 if (!wasConnected) {
                   emitGamepadEvent('gamepadconnected', gp);

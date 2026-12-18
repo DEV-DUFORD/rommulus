@@ -1,8 +1,8 @@
-name: iOS, iPadOS & Apple TV (arm64)
+name: iOS, iPadOS, Apple TV & Apple Watch (arm64)
 
 on:
   push:
-    branches: [main, "feat/ios-*", "feat/tvos-*"]
+    branches: [main, "feat/ios-*", "feat/tvos-*", "feat/watchos-*"]
     paths:
       - "ios/**"
       - "native/engine/**"
@@ -52,11 +52,11 @@ jobs:
             fi
           done
 
-      - name: Run RomMulusCore unit tests
+      - name: Run RomMulusCore & WatchProtocol unit tests
         run: |
           set -euo pipefail
           cd ios/Packages/RomMulusCore
-          swift test --filter RomMulusCoreTests
+          swift test
 
       - name: Restore cached iOS native engine & libretro cores
         id: ios-cores-cache
@@ -186,5 +186,59 @@ jobs:
           path: |
             build/dist/*-tvos-arm64.ipa
             build/dist/*-tvos-arm64.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  watchos-arm64:
+    name: Build Apple Watch (watchOS arm64)
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Ensure build tools (xcodegen)
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project & build Release Apple Watch app
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.1-dev' }}
+        run: |
+          set -euo pipefail
+          cd ios
+          xcodegen generate
+          xcodebuild build \
+            -project RomMulus.xcodeproj \
+            -scheme RomMulusWatch \
+            -configuration Release \
+            -destination 'generic/platform=watchOS' \
+            -derivedDataPath build/ci-watchos \
+            MARKETING_VERSION="${BUILD_VERSION}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned Apple Watch IPA
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.1-dev' }}
+        run: |
+          set -euo pipefail
+          chmod +x ios/scripts/package-ipa.sh
+          ./ios/scripts/package-ipa.sh --no-cores \
+            "ios/build/ci-watchos/Build/Products/Release-watchos/RomMulusWatch.app" \
+            "${GITHUB_WORKSPACE}/build/dist/rommulus-${BUILD_VERSION}-watchos-arm64.ipa"
+
+      - name: Upload Apple Watch IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-watchos-arm64-ipa
+          path: |
+            build/dist/*-watchos-arm64.ipa
+            build/dist/*-watchos-arm64.ipa.sha256
           if-no-files-found: error
           retention-days: 14

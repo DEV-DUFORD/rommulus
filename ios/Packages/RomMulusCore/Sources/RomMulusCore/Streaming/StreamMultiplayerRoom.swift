@@ -136,6 +136,34 @@ public enum StreamMultiplayerRoom {
         "window.__rommReleaseSlot && window.__rommReleaseSlot(\(slot));"
     }
 
+    /// Frees a single port from `holder`, using `release_slot` when the seat holds multiple
+    /// slots (romm-broker >= 0.16) and falling back to `assign_slot(..., null)` for single-slot
+    /// seats to stay compatible with older servers.
+    public static func unassignPortJS(holder: StreamRoomParticipant, port: Int) -> String {
+        if holder.slots.count > 1 {
+            return releaseSlotJS(slot: port)
+        }
+        return assignSlotJS(publicId: holder.publicId, slot: nil)
+    }
+
+    /// Computes which ports in `1...controllerCount` (capped at 4) are missing on `host` and not
+    /// currently held by another participant, returning `(missingPorts, script)` to claim them.
+    public static func assignHostLocalPortsJS(
+        host: StreamRoomParticipant,
+        controllerCount: Int,
+        participants: [StreamRoomParticipant] = []
+    ) -> (missing: [Int], script: String) {
+        let count = min(4, max(1, controllerCount))
+        let claimedByOthers = Set(
+            participants
+                .filter { $0.publicId != host.publicId }
+                .flatMap(\.slots)
+        )
+        let missing = (1...count).filter { !host.holdsPort($0) && !claimedByOthers.contains($0) }
+        let script = missing.map { assignSlotJS(publicId: host.publicId, slot: $0) }.joined(separator: "\n")
+        return (missing, script)
+    }
+
     public static func parseParticipants(_ json: String) -> [StreamRoomParticipant] {
         guard let data = json.data(using: .utf8),
               let rawArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {

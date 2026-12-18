@@ -17,6 +17,7 @@ struct EmulationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.rommPalette) private var palette
     @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @EnvironmentObject private var watchHost: WatchControllerHost
 
     @StateObject private var gamepadManager = PhysicalGamepadManager()
     @StateObject private var touchInput = TouchInputState()
@@ -159,6 +160,7 @@ struct EmulationView: View {
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .watchPairBanner(watchHost)
         .onAppear {
             gamepadNavigator.suspend(token: navSuspendToken)
             UIApplication.shared.isIdleTimerDisabled = true
@@ -222,7 +224,8 @@ struct EmulationView: View {
         case .off:
             return false
         case .autoHideWithGamepad:
-            return !gamepadManager.hasPhysicalGamepad || videoOptions.showTouchControlsWhenGamepadConnected
+            return (!gamepadManager.hasPhysicalGamepad && !watchHost.isConnected)
+                || videoOptions.showTouchControlsWhenGamepadConnected
         }
     }
 
@@ -464,10 +467,22 @@ struct EmulationView: View {
         let mapping = container.storage.controllerMapping(forCoreId: core.coreId)
         let shortcut = container.storage.streamPauseShortcut
 
+        watchHost.setActiveGame(
+            WatchGameContext(
+                title: launchRequest.stagedRom.title,
+                platformSlug: launchRequest.stagedRom.platformSlug,
+                layoutKind: WatchControllerLayoutKind.resolve(
+                    platformSlug: launchRequest.stagedRom.platformSlug,
+                    isStreaming: false
+                )
+            )
+        )
+
         inputTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { _ in
             Task { @MainActor in
                 let snapshots = gamepadManager.pollSnapshots()
-                if gamepadManager.consumePauseShortcut(shortcut: shortcut, snapshots: snapshots) {
+                if gamepadManager.consumePauseShortcut(shortcut: shortcut, snapshots: snapshots)
+                    || watchHost.consumePauseRequest() {
                     togglePause(!isPaused)
                     return
                 }
@@ -477,16 +492,27 @@ struct EmulationView: View {
                 }
 
                 let touchSnap = touchInput.snapshot()
+                let watchConnected = watchHost.isConnected
+                let watchPort = min(max(0, watchHost.assignedPort - 1), 3)
+                let watchMask = Int32(watchHost.currentRetroPadMask)
+                let activePhysical = snapshots.compactMap { ($0?.connected == true) ? $0 : nil }
+                watchHost.updatePhysicalControllerCount(activePhysical.count)
+
+                var physIdx = 0
                 for port in 0..<4 {
-                    var mask: Int32 = (port == 0) ? touchSnap.mask : 0
-                    var lx: Int16 = (port == 0) ? touchSnap.leftX : 0
-                    var ly: Int16 = (port == 0) ? touchSnap.leftY : 0
-                    var rx: Int16 = (port == 0) ? touchSnap.rightX : 0
-                    var ry: Int16 = (port == 0) ? touchSnap.rightY : 0
+                    var mask: Int32 = (port == 0 && shouldShowTouchOverlay) ? touchSnap.mask : 0
+                    var lx: Int16 = (port == 0 && shouldShowTouchOverlay) ? touchSnap.leftX : 0
+                    var ly: Int16 = (port == 0 && shouldShowTouchOverlay) ? touchSnap.leftY : 0
+                    var rx: Int16 = (port == 0 && shouldShowTouchOverlay) ? touchSnap.rightX : 0
+                    var ry: Int16 = (port == 0 && shouldShowTouchOverlay) ? touchSnap.rightY : 0
                     var lt: Int16 = 0
                     var rt: Int16 = 0
 
-                    if let gp = snapshots[port], gp.connected {
+                    if watchConnected && port == watchPort {
+                        mask |= watchMask
+                    } else if physIdx < activePhysical.count {
+                        let gp = activePhysical[physIdx]
+                        physIdx += 1
                         mask |= mapping.joypadBitmask(pressedPhysical: gp.pressedCodes)
                         let gLX = Int16(max(-32767, min(32767, Int(gp.axes[0] * 32767))))
                         let gLY = Int16(max(-32767, min(32767, Int(gp.axes[1] * 32767))))
@@ -598,6 +624,7 @@ struct EmulationView: View {
     private func exitSession(saveToCloud: Bool) {
         guard !isExiting else { return }
         isExiting = true
+        watchHost.setActiveGame(nil)
         inputTimer?.invalidate()
         inputTimer = nil
 
