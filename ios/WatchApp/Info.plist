@@ -26,10 +26,6 @@
     <string>RomMulus uses Bluetooth to connect your Apple Watch directly to RomMulus on iPhone or iPad as a remote game controller.</string>
     <key>WKApplication</key>
     <true/>
-    <key>WKBackgroundModes</key>
-    <array>
-        <string>mindfulness</string>
-    </array>
     <key>WKCompanionAppBundleIdentifier</key>
     <string>com.devduford.rommulus</string>
     <key>WKRunsIndependentlyOfCompanionApp</key>
