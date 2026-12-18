@@ -1,0 +1,190 @@
+name: iOS, iPadOS & Apple TV (arm64)
+
+on:
+  push:
+    branches: [main, "feat/ios-*", "feat/tvos-*"]
+    paths:
+      - "ios/**"
+      - "native/engine/**"
+      - "third_party/cores/**"
+      - ".github/workflows/ios-tvos.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - "native/engine/**"
+      - "third_party/cores/**"
+      - ".github/workflows/ios-tvos.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact version (defaults to 0.5.1-dev)
+        required: false
+        default: "0.5.1-dev"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-tvos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-arm64:
+    name: Build & test iOS / iPadOS (Universal arm64)
+    # Security guard: external / fork PRs ALWAYS run on GitHub's sandboxed macos-15 runner;
+    # only trusted pushes and maintainer workflow_dispatch runs execute on the self-hosted Mac.
+    runs-on: ${{ fromJSON(github.event_name != 'pull_request' && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Ensure build tools (cmake, ninja, xcodegen)
+        run: |
+          set -euo pipefail
+          for tool in cmake ninja xcodegen; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+
+      - name: Run RomMulusCore unit tests
+        run: |
+          set -euo pipefail
+          cd ios/Packages/RomMulusCore
+          swift test --filter RomMulusCoreTests
+
+      - name: Restore cached iOS native engine & libretro cores
+        id: ios-cores-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Native/prebuilt/device
+          key: ios-cores-arm64-${{ hashFiles('ios/Native/CMakeLists.txt', 'ios/scripts/build-ios-cores.sh', 'native/engine/**') }}
+
+      - name: Build iOS native engine & 11 libretro cores
+        if: steps.ios-cores-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./ios/scripts/build-ios-cores.sh device
+
+      - name: Generate Xcode project & build Release Universal iOS/iPadOS app
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.1-dev' }}
+        run: |
+          set -euo pipefail
+          cd ios
+          xcodegen generate
+          xcodebuild build \
+            -project RomMulus.xcodeproj \
+            -scheme RomMulus \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ci-ios \
+            MARKETING_VERSION="${BUILD_VERSION}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned Universal iOS / iPadOS IPA
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.1-dev' }}
+        run: |
+          set -euo pipefail
+          chmod +x ios/scripts/package-ipa.sh
+          ./ios/scripts/package-ipa.sh \
+            "ios/build/ci-ios/Build/Products/Release-iphoneos/RomMulus.app" \
+            "${GITHUB_WORKSPACE}/build/dist/rommulus-${BUILD_VERSION}-ios-arm64.ipa"
+
+      - name: Upload Universal iOS / iPadOS IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-ios-arm64-ipa
+          path: |
+            build/dist/*-ios-arm64.ipa
+            build/dist/*-ios-arm64.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  tvos-arm64:
+    name: Build Apple TV (tvOS arm64)
+    runs-on: ${{ fromJSON(github.event_name != 'pull_request' && '["self-hosted","macOS","ARM64","rommulus-trusted-macos"]' || '["macos-15"]') }}
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Ensure build tools (cmake, ninja, xcodegen)
+        run: |
+          set -euo pipefail
+          for tool in cmake ninja xcodegen; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+
+      - name: Restore cached tvOS native engine & libretro cores
+        id: tvos-cores-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Native/prebuilt/tvos-device
+          key: tvos-cores-arm64-${{ hashFiles('ios/Native/CMakeLists.txt', 'ios/scripts/build-tvos-cores.sh', 'native/engine/**') }}
+
+      - name: Build tvOS native engine & 11 libretro cores
+        if: steps.tvos-cores-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./ios/scripts/build-tvos-cores.sh device
+
+      - name: Restore cached WebRTC.xcframework
+        id: webrtc-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Native/prebuilt/WebRTC.xcframework
+          key: tvos-webrtc-${{ hashFiles('ios/scripts/fetch-tvos-webrtc.sh') }}
+
+      - name: Fetch verified WebRTC.xcframework
+        if: steps.webrtc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./ios/scripts/fetch-tvos-webrtc.sh
+
+      - name: Generate Xcode project & build Release Apple TV app
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.1-dev' }}
+        run: |
+          set -euo pipefail
+          cd ios
+          xcodegen generate
+          xcodebuild build \
+            -project RomMulus.xcodeproj \
+            -scheme RomMulusTV \
+            -configuration Release \
+            -destination 'generic/platform=tvOS' \
+            -derivedDataPath build/ci-tvos \
+            MARKETING_VERSION="${BUILD_VERSION}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned Apple TV IPA
+        env:
+          BUILD_VERSION: ${{ github.event.inputs.version || '0.5.1-dev' }}
+        run: |
+          set -euo pipefail
+          chmod +x ios/scripts/package-ipa.sh
+          ./ios/scripts/package-ipa.sh \
+            "ios/build/ci-tvos/Build/Products/Release-appletvos/RomMulusTV.app" \
+            "${GITHUB_WORKSPACE}/build/dist/rommulus-${BUILD_VERSION}-tvos-arm64.ipa"
+
+      - name: Upload Apple TV IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-tvos-arm64-ipa
+          path: |
+            build/dist/*-tvos-arm64.ipa
+            build/dist/*-tvos-arm64.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14

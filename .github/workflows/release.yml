@@ -664,6 +664,169 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  ios-arm64:
+    name: Build Universal iOS / iPadOS IPA
+    needs: prepare
+    runs-on: [self-hosted, macOS, ARM64, rommulus-trusted-macos]
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Ensure build tools (cmake, ninja, xcodegen)
+        run: |
+          set -euo pipefail
+          for tool in cmake ninja xcodegen; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+
+      - name: Run RomMulusCore unit tests
+        run: |
+          set -euo pipefail
+          cd ios/Packages/RomMulusCore
+          swift test --filter RomMulusCoreTests
+
+      - name: Restore cached iOS native engine & libretro cores
+        id: ios-cores-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Native/prebuilt/device
+          key: ios-cores-arm64-${{ hashFiles('ios/Native/CMakeLists.txt', 'ios/scripts/build-ios-cores.sh', 'native/engine/**') }}
+
+      - name: Build iOS native engine & 11 libretro cores
+        if: steps.ios-cores-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./ios/scripts/build-ios-cores.sh device
+
+      - name: Build & package Release Universal iOS / iPadOS IPA
+        run: |
+          set -euo pipefail
+          plutil -replace CFBundleShortVersionString -string "$VERSION" ios/App/Info.plist
+          plutil -replace CFBundleVersion -string "$VERSION_CODE" ios/App/Info.plist
+          (
+            cd ios
+            xcodegen generate
+            xcodebuild build \
+              -project RomMulus.xcodeproj \
+              -scheme RomMulus \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build/release-ios \
+              MARKETING_VERSION="$VERSION" \
+              CURRENT_PROJECT_VERSION="$VERSION_CODE" \
+              CODE_SIGNING_ALLOWED=NO
+          )
+          chmod +x ios/scripts/package-ipa.sh
+          ./ios/scripts/package-ipa.sh \
+            "ios/build/release-ios/Build/Products/Release-iphoneos/RomMulus.app" \
+            "${GITHUB_WORKSPACE}/dist/rommulus-${VERSION}-ios-arm64.ipa"
+
+      - name: Upload iOS / iPadOS release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-arm64-release
+          path: |
+            dist/*-ios-arm64.ipa
+            dist/*-ios-arm64.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  tvos-arm64:
+    name: Build Apple TV (tvOS) IPA
+    needs: prepare
+    runs-on: [self-hosted, macOS, ARM64, rommulus-trusted-macos]
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Ensure build tools (cmake, ninja, xcodegen)
+        run: |
+          set -euo pipefail
+          for tool in cmake ninja xcodegen; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+
+      - name: Restore cached tvOS native engine & libretro cores
+        id: tvos-cores-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Native/prebuilt/tvos-device
+          key: tvos-cores-arm64-${{ hashFiles('ios/Native/CMakeLists.txt', 'ios/scripts/build-tvos-cores.sh', 'native/engine/**') }}
+
+      - name: Build tvOS native engine & 11 libretro cores
+        if: steps.tvos-cores-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./ios/scripts/build-tvos-cores.sh device
+
+      - name: Restore cached WebRTC.xcframework
+        id: webrtc-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Native/prebuilt/WebRTC.xcframework
+          key: tvos-webrtc-${{ hashFiles('ios/scripts/fetch-tvos-webrtc.sh') }}
+
+      - name: Fetch verified WebRTC.xcframework
+        if: steps.webrtc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./ios/scripts/fetch-tvos-webrtc.sh
+
+      - name: Build & package Release Apple TV IPA
+        run: |
+          set -euo pipefail
+          plutil -replace CFBundleShortVersionString -string "$VERSION" ios/TvApp/Info.plist
+          plutil -replace CFBundleVersion -string "$VERSION_CODE" ios/TvApp/Info.plist
+          (
+            cd ios
+            xcodegen generate
+            xcodebuild build \
+              -project RomMulus.xcodeproj \
+              -scheme RomMulusTV \
+              -configuration Release \
+              -destination 'generic/platform=tvOS' \
+              -derivedDataPath build/release-tvos \
+              MARKETING_VERSION="$VERSION" \
+              CURRENT_PROJECT_VERSION="$VERSION_CODE" \
+              CODE_SIGNING_ALLOWED=NO
+          )
+          chmod +x ios/scripts/package-ipa.sh
+          ./ios/scripts/package-ipa.sh \
+            "ios/build/release-tvos/Build/Products/Release-appletvos/RomMulusTV.app" \
+            "${GITHUB_WORKSPACE}/dist/rommulus-${VERSION}-tvos-arm64.ipa"
+
+      - name: Upload Apple TV release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tvos-arm64-release
+          path: |
+            dist/*-tvos-arm64.ipa
+            dist/*-tvos-arm64.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
@@ -672,6 +835,8 @@ jobs:
       - linux-x86_64
       - windows-x86_64
       - macos-arm64
+      - ios-arm64
+      - tvos-arm64
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -707,16 +872,29 @@ jobs:
           sed -i -E \
             "s/private const val APP_VERSION = \"[^\"]+\"/private const val APP_VERSION = \"$VERSION\"/" \
             desktop/src/main/kotlin/com/romm/desktop/Main.kt
+          python3 - "$VERSION" "$VERSION_CODE" << 'PY'
+          import plistlib, sys
+          version, code = sys.argv[1], sys.argv[2]
+          for path in ("ios/App/Info.plist", "ios/TvApp/Info.plist"):
+              with open(path, "rb") as f:
+                  data = plistlib.load(f)
+              data["CFBundleShortVersionString"] = version
+              data["CFBundleVersion"] = str(code)
+              with open(path, "wb") as f:
+                  plistlib.dump(data, f, sort_keys=False)
+          PY
           grep -q "versionCode = $VERSION_CODE" app/build.gradle.kts
           grep -q "versionName = \"$VERSION\"" app/build.gradle.kts
           grep -q "APP_VERSION = \"$VERSION\"" desktop/src/main/kotlin/com/romm/desktop/Main.kt
+          grep -q "<string>$VERSION</string>" ios/App/Info.plist
+          grep -q "<string>$VERSION</string>" ios/TvApp/Info.plist
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet -- app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt; then
+          if git diff --quiet -- app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist; then
             echo "Version already applied on main; skipping commit."
           else
-            git add app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt
+            git add app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist
             git commit -m "Release $TAG"
           fi
           git tag --annotate "$TAG" --message "RomMulus $TAG"
@@ -737,7 +915,11 @@ jobs:
           win_zip_sha="$win_zip.sha256"
           mac_dmg="release-artifacts/rommulus-$VERSION-macos-arm64.dmg"
           mac_dmg_sha="$mac_dmg.sha256"
-          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha"; do
+          ios_ipa="release-artifacts/rommulus-$VERSION-ios-arm64.ipa"
+          ios_ipa_sha="$ios_ipa.sha256"
+          tvos_ipa="release-artifacts/rommulus-$VERSION-tvos-arm64.ipa"
+          tvos_ipa_sha="$tvos_ipa.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha"; do
             [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
           done
           release_args=()
@@ -755,6 +937,10 @@ jobs:
             "$win_zip_sha" \
             "$mac_dmg" \
             "$mac_dmg_sha" \
+            "$ios_ipa" \
+            "$ios_ipa_sha" \
+            "$tvos_ipa" \
+            "$tvos_ipa_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \
