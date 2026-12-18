@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.rommPalette) private var palette
     @Environment(\.openURL) private var openURL
+    @AppStorage("ios.enableWatchController") private var enableWatchController: Bool = false
     @State private var showLogoutConfirmation = false
     @State private var pushedScreenId = "settings-\(UUID().uuidString)"
 
@@ -169,6 +170,17 @@ struct SettingsView: View {
                         }
 
                         settingsSection("Configuration") {
+                            toggleRow(
+                                id: "settings-watch-controller",
+                                title: "Apple Watch Controller",
+                                icon: "applewatch.radiowaves.left.and.right",
+                                isOn: $enableWatchController
+                            )
+                            Text("Allow the RomMulus Apple Watch companion app to connect directly over Bluetooth as a remote controller.")
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.bottom, 2)
                             actionRow(
                                 id: "settings-bios",
                                 title: "BIOS Configuration",

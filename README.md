@@ -173,6 +173,13 @@ Pre-built binaries are published on
   [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases) and sideload with Sideloadly or
   Xcode (bundles all 11 tvOS libretro cores plus native hardware-accelerated Metal WebRTC remote
   container streaming).
+- **Apple Watch Companion Controller (`watchOS 10+`, `arm64`)**: Optional standalone remote
+  controller (`RomMulusWatch` target in `ios/RomMulus.xcodeproj`) that connects directly to RomMulus
+  on iPhone or iPad over Bluetooth Low Energy and displays a 90°-rotated landscape console-specific
+  controller once a game launches (designed to be held sideways by the watch straps). **Tip for the
+  best off-wrist experience:** temporarily disable **Wrist Detection** (**Watch Settings → Passcode
+  → Wrist Detection → OFF**) so watchOS doesn't auto-lock the Watch when you take it off your wrist;
+  see [`ios/README.md`](ios/README.md) for setup details.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).

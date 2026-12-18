@@ -827,6 +827,74 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  watchos-arm64:
+    name: Build Apple Watch (watchOS) IPA
+    needs: prepare
+    runs-on: [self-hosted, macOS, ARM64, rommulus-trusted-macos]
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Ensure build tools (xcodegen)
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Xcode project & build Release Apple Watch app
+        run: |
+          set -euo pipefail
+          python3 - "$VERSION" "$VERSION_CODE" << 'PY'
+          import plistlib, sys
+          version, code = sys.argv[1], sys.argv[2]
+          path = "ios/WatchApp/Info.plist"
+          with open(path, "rb") as f:
+              data = plistlib.load(f)
+          data["CFBundleShortVersionString"] = version
+          data["CFBundleVersion"] = str(code)
+          with open(path, "wb") as f:
+              plistlib.dump(data, f, sort_keys=False)
+          PY
+          cd ios
+          xcodegen generate
+          xcodebuild build \
+            -project RomMulus.xcodeproj \
+            -scheme RomMulusWatch \
+            -configuration Release \
+            -destination 'generic/platform=watchOS' \
+            -derivedDataPath build/release-watchos \
+            MARKETING_VERSION="${VERSION}" \
+            CURRENT_PROJECT_VERSION="${VERSION_CODE}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Apple Watch IPA
+        run: |
+          set -euo pipefail
+          chmod +x ios/scripts/package-ipa.sh
+          ./ios/scripts/package-ipa.sh --no-cores \
+            "ios/build/release-watchos/Build/Products/Release-watchos/RomMulusWatch.app" \
+            "${GITHUB_WORKSPACE}/dist/rommulus-${VERSION}-watchos-arm64.ipa"
+
+      - name: Upload Apple Watch release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: watchos-arm64-release
+          path: |
+            dist/*-watchos-arm64.ipa
+            dist/*-watchos-arm64.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
@@ -837,6 +905,7 @@ jobs:
       - macos-arm64
       - ios-arm64
       - tvos-arm64
+      - watchos-arm64
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -875,7 +944,7 @@ jobs:
           python3 - "$VERSION" "$VERSION_CODE" << 'PY'
           import plistlib, sys
           version, code = sys.argv[1], sys.argv[2]
-          for path in ("ios/App/Info.plist", "ios/TvApp/Info.plist"):
+          for path in ("ios/App/Info.plist", "ios/TvApp/Info.plist", "ios/WatchApp/Info.plist"):
               with open(path, "rb") as f:
                   data = plistlib.load(f)
               data["CFBundleShortVersionString"] = version
@@ -888,13 +957,14 @@ jobs:
           grep -q "APP_VERSION = \"$VERSION\"" desktop/src/main/kotlin/com/romm/desktop/Main.kt
           grep -q "<string>$VERSION</string>" ios/App/Info.plist
           grep -q "<string>$VERSION</string>" ios/TvApp/Info.plist
+          grep -q "<string>$VERSION</string>" ios/WatchApp/Info.plist
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet -- app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist; then
+          if git diff --quiet -- app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist ios/WatchApp/Info.plist; then
             echo "Version already applied on main; skipping commit."
           else
-            git add app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist
+            git add app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist ios/WatchApp/Info.plist
             git commit -m "Release $TAG"
           fi
           git tag --annotate "$TAG" --message "RomMulus $TAG"
@@ -919,7 +989,9 @@ jobs:
           ios_ipa_sha="$ios_ipa.sha256"
           tvos_ipa="release-artifacts/rommulus-$VERSION-tvos-arm64.ipa"
           tvos_ipa_sha="$tvos_ipa.sha256"
-          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha"; do
+          watchos_ipa="release-artifacts/rommulus-$VERSION-watchos-arm64.ipa"
+          watchos_ipa_sha="$watchos_ipa.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha"; do
             [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
           done
           release_args=()
@@ -941,6 +1013,8 @@ jobs:
             "$ios_ipa_sha" \
             "$tvos_ipa" \
             "$tvos_ipa_sha" \
+            "$watchos_ipa" \
+            "$watchos_ipa_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \

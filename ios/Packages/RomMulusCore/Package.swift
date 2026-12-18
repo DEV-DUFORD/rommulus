@@ -7,11 +7,16 @@ let package = Package(
         .iOS(.v16),
         .tvOS(.v16),
         .macOS(.v13),
+        .watchOS(.v10),
     ],
     products: [
         .library(
             name: "RomMulusCore",
             targets: ["RomMulusCore"]
+        ),
+        .library(
+            name: "RomMulusWatchProtocol",
+            targets: ["RomMulusWatchProtocol"]
         ),
     ],
     targets: [
@@ -23,8 +28,15 @@ let package = Package(
             ]
         ),
         .target(
+            name: "RomMulusWatchProtocol",
+            dependencies: [],
+            linkerSettings: [
+                .linkedFramework("CoreBluetooth"),
+            ]
+        ),
+        .target(
             name: "RomMulusCore",
-            dependencies: ["CSevenZip"],
+            dependencies: ["CSevenZip", "RomMulusWatchProtocol"],
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
                 .linkedLibrary("z"),
@@ -34,7 +46,7 @@ let package = Package(
         ),
         .testTarget(
             name: "RomMulusCoreTests",
-            dependencies: ["RomMulusCore"]
+            dependencies: ["RomMulusCore", "RomMulusWatchProtocol"]
         ),
     ]
 )

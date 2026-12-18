@@ -33,6 +33,7 @@ struct StreamingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.rommPalette) private var palette
     @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @EnvironmentObject private var watchHost: WatchControllerHost
 
     @StateObject private var gamepadManager = PhysicalGamepadManager()
     @StateObject private var touchInput = TouchInputState()
@@ -56,6 +57,7 @@ struct StreamingView: View {
     @State private var selectedResolution: StreamResolutionOption = StreamResolutionOption.presets[0]
     @State private var rumbleEnabled: Bool
     @State private var participants: [StreamRoomParticipant] = []
+    @State private var lastAutoAssignedHostPortCount: Int = 1
     @State private var toastMessage: String?
     @State private var isExiting = false
 
@@ -86,6 +88,29 @@ struct StreamingView: View {
         _rumbleEnabled = State(initialValue: container.storage.streamRumbleEnabled)
     }
 
+    private var localControllerCount: Int {
+        min(4, max(1, gamepadManager.connectedControllers.count + (watchHost.isConnected ? 1 : 0)))
+    }
+
+    private func autoAssignHostLocalPortsIfNeeded(list: [StreamRoomParticipant]) {
+        guard isHostSession else { return }
+        let count = localControllerCount
+        guard count > 1, count > lastAutoAssignedHostPortCount else { return }
+        guard let host = list.first(where: { $0.isHost }) else { return }
+        let (missing, script) = StreamMultiplayerRoom.assignHostLocalPortsJS(
+            host: host,
+            controllerCount: count,
+            participants: list
+        )
+        lastAutoAssignedHostPortCount = count
+        if !script.isEmpty {
+            webViewCoordinator.evaluate(script)
+            showToast("Enabled Ports 1–\(count) for local controllers")
+        } else if missing.isEmpty {
+            // Host already holds all required local ports.
+        }
+    }
+
     private var shouldShowTouchOverlay: Bool {
         switch videoOptions.touchControlsVisibility {
         case .alwaysOn:
@@ -93,7 +118,8 @@ struct StreamingView: View {
         case .off:
             return false
         case .autoHideWithGamepad:
-            return !gamepadManager.hasPhysicalGamepad || videoOptions.showTouchControlsWhenGamepadConnected
+            return (!gamepadManager.hasPhysicalGamepad && !watchHost.isConnected)
+                || videoOptions.showTouchControlsWhenGamepadConnected
         }
     }
 
@@ -135,6 +161,7 @@ struct StreamingView: View {
                                     bridge: webViewCoordinator,
                                     onParticipantsUpdated: { list in
                                         participants = list
+                                        autoAssignHostLocalPortsIfNeeded(list: list)
                                     }
                                 )
                                 .frame(
@@ -233,14 +260,29 @@ struct StreamingView: View {
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .watchPairBanner(watchHost)
         .onAppear {
             gamepadNavigator.suspend(token: navSuspendToken)
             UIApplication.shared.isIdleTimerDisabled = true
+            watchHost.setActiveGame(
+                WatchGameContext(
+                    title: launchRequest.romTitle,
+                    platformSlug: launchRequest.platform,
+                    layoutKind: .streaming
+                )
+            )
         }
         .task {
             await startStreamingSession()
         }
+        .onChange(of: watchHost.isConnected) { _ in
+            autoAssignHostLocalPortsIfNeeded(list: participants)
+        }
+        .onChange(of: gamepadManager.connectedControllers.count) { _ in
+            autoAssignHostLocalPortsIfNeeded(list: participants)
+        }
         .onDisappear {
+            watchHost.setActiveGame(nil)
             UIApplication.shared.isIdleTimerDisabled = false
             gamepadNavigator.resume(token: navSuspendToken)
             cleanupTimers()
@@ -394,12 +436,31 @@ struct StreamingView: View {
                         }
                     }
 
-                    // Host Multiplayer Controller Ports 1-4 assignment (only in multiplayer sessions)
-                    if isHostSession && (launchRequest.multiplayer || participants.count > 1) {
+                    // Host Controller Ports 1-4 assignment (multiplayer sessions or >1 local controllers)
+                    if isHostSession && !participants.isEmpty && (launchRequest.multiplayer || participants.count > 1 || localControllerCount > 1) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Multiplayer Controller Ports (1–4)")
+                            Text("Controller Ports (1–4)")
                                 .font(.caption.bold())
                                 .foregroundStyle(.white.opacity(0.8))
+
+                            if localControllerCount > 1, let host = participants.first(where: { $0.isHost }) {
+                                Button("Assign Ports 1–\(localControllerCount) to Host") {
+                                    let (missing, script) = StreamMultiplayerRoom.assignHostLocalPortsJS(
+                                        host: host,
+                                        controllerCount: localControllerCount,
+                                        participants: participants
+                                    )
+                                    if !script.isEmpty {
+                                        webViewCoordinator.evaluate(script)
+                                        showToast("Assigned Ports 1–\(localControllerCount) to \(host.username)")
+                                    } else if missing.isEmpty {
+                                        showToast("Ports 1–\(localControllerCount) already assigned to \(host.username)")
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(palette.romm500)
+                                .font(.caption2.bold())
+                            }
 
                             ForEach(participants) { player in
                                 VStack(alignment: .leading, spacing: 6) {
@@ -417,7 +478,7 @@ struct StreamingView: View {
                                             let holds = player.holdsPort(port)
                                             Button("P\(port)") {
                                                 let js = holds
-                                                    ? StreamMultiplayerRoom.releaseSlotJS(slot: port)
+                                                    ? StreamMultiplayerRoom.unassignPortJS(holder: player, port: port)
                                                     : StreamMultiplayerRoom.assignSlotJS(publicId: player.publicId, slot: port)
                                                 webViewCoordinator.evaluate(js)
                                             }
@@ -694,7 +755,8 @@ struct StreamingView: View {
         gamepadTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { _ in
             Task { @MainActor in
                 var snaps = gamepadManager.pollSnapshots()
-                if gamepadManager.consumePauseShortcut(shortcut: shortcut, snapshots: snaps) {
+                if gamepadManager.consumePauseShortcut(shortcut: shortcut, snapshots: snaps)
+                    || watchHost.consumePauseRequest() {
                     touchInput.resetAll()
                     isPaused.toggle()
                     if isPaused {
@@ -708,19 +770,53 @@ struct StreamingView: View {
                     return
                 }
 
+                // Assign distinct ports 0..<4 across physical gamepads and connected Apple Watch.
+                let activePhysical = snaps.compactMap { ($0?.connected == true) ? $0 : nil }
+                watchHost.updatePhysicalControllerCount(activePhysical.count)
+                if watchHost.isConnected {
+                    let watchPort = min(max(0, watchHost.assignedPort - 1), 3)
+                    let watchButtons = WatchRetroPadBit.w3cButtons(fromRetroPadMask: watchHost.currentRetroPadMask)
+                    var reassigned: [GamepadPortSnapshot?] = [nil, nil, nil, nil]
+                    var physIdx = 0
+                    for port in 0..<4 {
+                        if port == watchPort {
+                            reassigned[port] = GamepadPortSnapshot(
+                                port: port,
+                                id: "RomMulus Apple Watch Controller",
+                                connected: true,
+                                buttons: watchButtons,
+                                axes: [0, 0, 0, 0],
+                                pressedCodes: []
+                            )
+                        } else if physIdx < activePhysical.count {
+                            let phys = activePhysical[physIdx]
+                            physIdx += 1
+                            reassigned[port] = GamepadPortSnapshot(
+                                port: port,
+                                id: phys.id,
+                                connected: true,
+                                buttons: phys.buttons,
+                                axes: phys.axes,
+                                pressedCodes: phys.pressedCodes
+                            )
+                        }
+                    }
+                    snaps = reassigned
+                }
+
                 // Merge virtual Xbox 360 touch controller into Port 0 when on-screen controls are active.
                 if shouldShowTouchOverlay {
                     let touchSnap = touchInput.w3cGamepadSnapshot(port: 0)
-                    if let phys = snaps[0], phys.connected {
-                        let mergedButtons = zip(phys.buttons, touchSnap.buttons).map { max($0, $1) }
-                        let mergedAxes = zip(phys.axes, touchSnap.axes).map { abs($1) > abs($0) ? $1 : $0 }
+                    if let existing = snaps[0], existing.connected {
+                        let mergedButtons = zip(existing.buttons, touchSnap.buttons).map { max($0, $1) }
+                        let mergedAxes = zip(existing.axes, touchSnap.axes).map { abs($1) > abs($0) ? $1 : $0 }
                         snaps[0] = GamepadPortSnapshot(
                             port: 0,
-                            id: phys.id,
+                            id: existing.id,
                             connected: true,
                             buttons: mergedButtons,
                             axes: mergedAxes,
-                            pressedCodes: phys.pressedCodes
+                            pressedCodes: existing.pressedCodes
                         )
                     } else {
                         snaps[0] = touchSnap

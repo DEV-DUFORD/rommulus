@@ -15,6 +15,16 @@ Native Universal iPhone + iPad (`RomMulus`, iOS 16.0+) and Apple TV (`RomMulusTV
   - PlayStation (PS1), N64, GameCube, PS2, Wii, Dreamcast, 3DS, PSP, and other modern systems are supported via RomM Remote Container Streaming.
 - **`App/`**: Universal iPhone/iPad SwiftUI UI with adaptive `TabView`/`NavigationSplitView`, Metal emulator shader view (Sharp Filter, Integer Scaling, Anti-Aliased CRT Scanlines), multi-touch chording virtual controller overlay + orientation-aware Touch Layout Editor, `GCController` multi-gamepad support (ports 1–4), and `WKWebView` RomM Container Streaming with W3C Gamepad API injection (including Xbox 360 virtual touch controls) and Live Multiplayer port management.
 - **`TvApp/`**: 10-foot Apple TV (`tvOS 17.0+`) Focus-Engine SwiftUI app (`com.devduford.rommulus`, unified Universal Purchase bundle ID with iOS/iPadOS) sharing `RomMulusCore`, `RommLibretroBridge`, `MetalEmulatorView`, `PhysicalGamepadManager`, and all 11 tvOS libretro `.framework` cores, plus **native hardware-accelerated Selkies WebRTC streaming** (`WebRTC.xcframework` + custom Metal YUV `WebRTCMetalRenderer` + WebRTC DataChannel `GCController` ports 1–4 + `ws/room` Live Multiplayer — no `WKWebView` needed on tvOS).
+- **`WatchApp/`**: Standalone Apple Watch (`watchOS 10.0+`) companion remote controller (`com.devduford.rommulus.watchkitapp`) that connects directly to RomMulus on iPhone or iPad over Bluetooth Low Energy (`CoreBluetooth`) with zero Wi-Fi or relay required. Displays a 90° landscape console-specific on-screen controller automatically when a game launches (rotated so you can hold the watch sideways by the straps), with configurable orientation, Taptic **Vibrate on Press**, and in-game non-blocking pairing banners.
+
+## Apple Watch Controller Tips
+
+- **Enable on iPhone / iPad first**: Open **Settings → Configuration → Apple Watch Controller** and toggle it **ON** (off by default so Bluetooth permission is never requested until you opt in).
+- For the best off-wrist handheld experience holding your Apple Watch sideways by the straps:
+
+- **Disable Wrist Detection** while playing (**Watch Settings → Passcode → Wrist Detection → OFF**, or in the iPhone **Watch** app under **Passcode**). Otherwise watchOS will automatically lock the Watch to the passcode screen a few seconds after you take it off your wrist. *(Note: disabling Wrist Detection temporarily pauses Apple Pay and background health tracking until you turn it back on.)*
+- Set **Watch Settings → Display & Brightness → Wake Duration → Wake for 70 Seconds** and **Settings → General → Return to Clock → RomMulus → After 1 Hour**.
+- Use the **gear icon** inside the Watch app to flip between **Landscape (90°)**, **Landscape (270°)**, and **Portrait**, toggle **Vibrate on Press**, or **Disconnect**.
 
 ## Prerequisites
 

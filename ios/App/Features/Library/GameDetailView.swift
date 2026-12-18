@@ -7,6 +7,7 @@ struct GameDetailView: View {
     @StateObject private var vm: RomDetailViewModel
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @EnvironmentObject private var watchHost: WatchControllerHost
     @Environment(\.dismiss) private var dismiss
     @Environment(\.rommPalette) private var palette
 
@@ -133,10 +134,12 @@ struct GameDetailView: View {
                 Task { await vm.refreshSavesAndStates() }
             }
             .environmentObject(gamepadNavigator)
+            .environmentObject(watchHost)
         }
         .fullScreenCover(item: $vm.pendingStreamLaunch) { request in
             StreamingView(container: container, launchRequest: request)
                 .environmentObject(gamepadNavigator)
+                .environmentObject(watchHost)
         }
     }
 

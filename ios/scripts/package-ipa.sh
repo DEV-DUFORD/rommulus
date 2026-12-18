@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages a built Release .app bundle (iOS/iPadOS or tvOS) into an unsigned .ipa
+# Packages a built Release .app bundle (iOS/iPadOS, tvOS, or watchOS) into an unsigned .ipa
 # suitable for AltStore / SideStore / Sideloadly / Xcode re-signing, plus a .sha256 file.
 #
 # Usage:
-#   ./ios/scripts/package-ipa.sh <path/to/App.app> <path/to/output.ipa>
+#   ./ios/scripts/package-ipa.sh [--no-cores] <path/to/App.app> <path/to/output.ipa>
+
+REQUIRE_CORES=1
+if [ "${1:-}" = "--no-cores" ]; then
+  REQUIRE_CORES=0
+  shift
+fi
 
 if [ "$#" -ne 2 ]; then
-  echo "Usage: $0 <path/to/App.app> <path/to/output.ipa>" >&2
+  echo "Usage: $0 [--no-cores] <path/to/App.app> <path/to/output.ipa>" >&2
   exit 1
 fi
 
@@ -25,8 +31,11 @@ if [ ! -f "${APP_PATH}/PrivacyInfo.xcprivacy" ]; then
   exit 1
 fi
 
-CORE_COUNT="$(find "${APP_PATH}/Frameworks" -maxdepth 1 -type d -name '*_core.framework' 2>/dev/null | wc -l | tr -d ' ')"
-if [ "${CORE_COUNT}" -lt 11 ]; then
+CORE_COUNT=0
+if [ -d "${APP_PATH}/Frameworks" ]; then
+  CORE_COUNT="$(find "${APP_PATH}/Frameworks" -maxdepth 1 -type d -name '*_core.framework' 2>/dev/null | wc -l | tr -d ' ')"
+fi
+if [ "${REQUIRE_CORES}" -eq 1 ] && [ "${CORE_COUNT}" -lt 11 ]; then
   echo "error: Expected 11 embedded *_core.framework bundles in ${APP_PATH}/Frameworks, found ${CORE_COUNT}" >&2
   exit 1
 fi
