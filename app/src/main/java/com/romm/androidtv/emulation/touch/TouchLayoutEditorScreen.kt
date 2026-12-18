@@ -1,5 +1,7 @@
 package com.romm.androidtv.emulation.touch
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -138,7 +140,7 @@ fun TouchLayoutEditorScreen(
                     .align(Alignment.TopStart)
                     .padding(12.dp),
             ) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
 
@@ -251,9 +253,9 @@ private fun LayoutCanvas(
             val label = when (definition) {
                 is TouchControlDefinition.Button ->
                     definition.displayLabel ?: descriptors[definition.controlId]?.label.orEmpty()
-                is TouchControlDefinition.Dpad -> "D-Pad"
-                is TouchControlDefinition.Stick -> "Stick"
-                is TouchControlDefinition.Menu -> "Menu"
+                is TouchControlDefinition.Dpad -> stringResource(R.string.ui_d_pad)
+                is TouchControlDefinition.Stick -> stringResource(R.string.ui_stick)
+                is TouchControlDefinition.Menu -> stringResource(R.string.ui_menu)
             }
 
             Box(
@@ -289,7 +291,7 @@ private fun LayoutCanvas(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (definition.visible) label else "$label (Hidden)",
+                    text = if (definition.visible) label else stringResource(R.string.ui_hidden, label),
                     color = Color.White,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -313,21 +315,21 @@ private fun EditorControls(
 ) {
     val deviceProfile = rememberDeviceProfile()
     val controlItems: @Composable () -> Unit = {
-        TvOutlinedButton(onClick = onBack) { Text("Back") }
+        TvOutlinedButton(onClick = onBack) { Text(stringResource(R.string.ui_back)) }
         Text(
             text = selected.visualId.value,
             color = RommTvColors.TextPrimary,
             modifier = Modifier.padding(end = 12.dp),
         )
-        TvOutlinedButton(onClick = { onResize(.90f) }) { Text("Size -") }
-        TvOutlinedButton(onClick = { onResize(1.10f) }) { Text("Size +") }
-        TvOutlinedButton(onClick = { onOpacity(-.10f) }) { Text("Opacity -") }
-        TvOutlinedButton(onClick = { onOpacity(.10f) }) { Text("Opacity +") }
+        TvOutlinedButton(onClick = { onResize(.90f) }) { Text(stringResource(R.string.ui_size_minus)) }
+        TvOutlinedButton(onClick = { onResize(1.10f) }) { Text(stringResource(R.string.ui_size_plus)) }
+        TvOutlinedButton(onClick = { onOpacity(-.10f) }) { Text(stringResource(R.string.ui_opacity_minus)) }
+        TvOutlinedButton(onClick = { onOpacity(.10f) }) { Text(stringResource(R.string.ui_opacity_plus)) }
         TvOutlinedButton(onClick = onVisibility) {
-            Text(if (selected.visible) "Hide" else "Show")
+            Text(if (selected.visible) stringResource(R.string.ui_hide) else stringResource(R.string.ui_show))
         }
-        TvOutlinedButton(onClick = onReset) { Text("Reset Default") }
-        TvButton(onClick = onDone) { Text("Done") }
+        TvOutlinedButton(onClick = onReset) { Text(stringResource(R.string.ui_reset_default)) }
+        TvButton(onClick = onDone) { Text(stringResource(R.string.ui_done)) }
     }
 
     Column(

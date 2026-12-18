@@ -210,7 +210,7 @@ fun StreamPauseShortcutScreen(
                     )
                 }
                 Text(
-                    text = "Streamed Games",
+                    text = stringResource(R.string.ui_streamed_games),
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                     modifier = Modifier.padding(start = 12.dp),
@@ -226,14 +226,12 @@ fun StreamPauseShortcutScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Pause Menu Shortcut",
+                    text = stringResource(R.string.ui_pause_menu_shortcut),
                     style = MaterialTheme.typography.titleLarge,
                     color = RommTvColors.Romm300,
                 )
                 Text(
-                    text = "Choose which controller button(s) open the Pause Menu during streamed games. " +
-                        "Set both slots to require holding two buttons, clear one slot for a single button, " +
-                        "or disable the controller shortcut altogether.",
+                    text = stringResource(R.string.ui_choose_which_controller_button_s_open_the),
                     style = MaterialTheme.typography.bodyMedium,
                     color = RommTvColors.TextSecondary,
                 )
@@ -249,7 +247,7 @@ fun StreamPauseShortcutScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Active Shortcut",
+                        text = stringResource(R.string.ui_active_shortcut),
                         style = MaterialTheme.typography.labelLarge,
                         color = RommTvColors.TextSecondary,
                     )
@@ -263,15 +261,15 @@ fun StreamPauseShortcutScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 ShortcutSlotRow(
-                    label = "Primary Button",
-                    valueLabel = shortcut.primary?.let(BindingLabelFormatter::label) ?: "Unmapped",
+                    label = stringResource(R.string.ui_primary_button),
+                    valueLabel = shortcut.primary?.let(BindingLabelFormatter::label) ?: stringResource(R.string.ui_unmapped),
                     focusRequester = primaryFocus,
                     onClick = { startCapture(BindingSlot.PRIMARY) },
                 )
 
                 ShortcutSlotRow(
-                    label = "Secondary Button",
-                    valueLabel = shortcut.secondary?.let(BindingLabelFormatter::label) ?: "Unmapped",
+                    label = stringResource(R.string.ui_secondary_button),
+                    valueLabel = shortcut.secondary?.let(BindingLabelFormatter::label) ?: stringResource(R.string.ui_unmapped),
                     focusRequester = secondaryFocus,
                     onClick = { startCapture(BindingSlot.SECONDARY) },
                 )
@@ -291,7 +289,7 @@ fun StreamPauseShortcutScreen(
                             }
                         },
                     ) {
-                        Text("Reset to Default (L3 + R3)")
+                        Text(stringResource(R.string.ui_reset_to_default_l3_r3))
                     }
                     TvOutlinedButton(
                         onClick = {
@@ -301,14 +299,14 @@ fun StreamPauseShortcutScreen(
                             }
                         },
                     ) {
-                        Text("Disable Shortcut")
+                        Text(stringResource(R.string.ui_disable_shortcut))
                     }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Select a slot and press any controller button or trigger. Hold Back while capturing to clear that slot.",
+                    text = stringResource(R.string.ui_select_a_slot_and_press_any_controller),
                     style = MaterialTheme.typography.labelSmall,
                     color = RommTvColors.TextSecondary,
                 )
@@ -335,8 +333,8 @@ fun StreamPauseShortcutScreen(
 
         capturingSlot?.let { slot ->
             ControllerCaptureDialog(
-                controlLabel = "Pause Menu (${slot.displayName})",
-                playerLabel = "Any Controller",
+                controlLabel = stringResource(R.string.ui_pause_menu, slot.displayName),
+                playerLabel = stringResource(R.string.ui_any_controller),
                 captureState = captureState,
                 connectedDeviceName = connectedDeviceName,
                 onDismiss = {

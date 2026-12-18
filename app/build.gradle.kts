@@ -106,6 +106,11 @@ android {
         }
     }
 
+    // Offers the bundled translations in Android 13+ per-app language settings.
+    androidResources {
+        generateLocaleConfig = true
+    }
+
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {

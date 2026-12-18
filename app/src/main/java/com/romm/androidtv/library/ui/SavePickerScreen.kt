@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -82,14 +84,14 @@ fun SavePickerScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(text = "Couldn't load saves (${state.message})", color = RommTvColors.TextSecondary)
+                Text(text = stringResource(R.string.ui_couldnt_load_saves, state.message), color = RommTvColors.TextSecondary)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row {
                     TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {
-                        Text("Retry", color = RommTvColors.Romm300)
+                        Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                     }
                     TextButton(onClick = onBack, modifier = Modifier.tvButtonFocus()) {
-                        Text("Back", color = RommTvColors.TextSecondary)
+                        Text(stringResource(R.string.ui_back), color = RommTvColors.TextSecondary)
                     }
                 }
             }
@@ -142,7 +144,7 @@ private fun SavePickerContent(
         ) {
             Column {
                 Text(
-                    text = if (model.isStreamOnly) "Choose Stream State / Save" else "Choose Save / Slot",
+                    text = if (model.isStreamOnly) stringResource(R.string.ui_choose_stream_state_save) else stringResource(R.string.ui_choose_save_slot),
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                 )
@@ -154,7 +156,7 @@ private fun SavePickerContent(
                 )
             }
             TextButton(onClick = onBack, modifier = Modifier.tvButtonFocus()) {
-                Text("Back", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_back), color = RommTvColors.TextSecondary)
             }
         }
 
@@ -168,7 +170,7 @@ private fun SavePickerContent(
             if (model.canStream) {
                 item {
                     SlotFilterChip(
-                        label = "Stream States (${model.streamStates.size})",
+                        label = stringResource(R.string.ui_stream_states, model.streamStates.size),
                         selected = showingStreamStates,
                         onClick = { selectedSlotFilter = ANDROID_STREAM_STATES_FILTER },
                         modifier = if (model.isStreamOnly) {
@@ -184,7 +186,7 @@ private fun SavePickerContent(
             if (!model.isStreamOnly || (model.streamSupportsSavePicker && model.entries.isNotEmpty())) {
                 item {
                     SlotFilterChip(
-                        label = if (model.isStreamOnly) "Saves (${model.entries.size})" else "All (${model.entries.size})",
+                        label = if (model.isStreamOnly) stringResource(R.string.ui_saves, model.entries.size) else stringResource(R.string.ui_all, model.entries.size),
                         selected = selectedSlotFilter == null,
                         onClick = { selectedSlotFilter = null },
                         modifier = if (!model.isStreamOnly) {
@@ -218,27 +220,27 @@ private fun SavePickerContent(
             ) {
                 if (model.currentStreamChoice is StreamResumeChoice.Latest) {
                     TvButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Latest) }) {
-                        Text("Latest Save")
+                        Text(stringResource(R.string.ui_latest_save))
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Latest) }) {
-                        Text("Latest Save")
+                        Text(stringResource(R.string.ui_latest_save))
                     }
                 }
                 if (model.currentStreamChoice is StreamResumeChoice.Fresh) {
                     TvButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Fresh) }) {
-                        Text("Start Fresh")
+                        Text(stringResource(R.string.ui_start_fresh))
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelectStreamChoice(StreamResumeChoice.Fresh) }) {
-                        Text("Start Fresh")
+                        Text(stringResource(R.string.ui_start_fresh))
                     }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
             if (model.streamStates.isEmpty()) {
                 Text(
-                    text = "No streaming save states found on the server yet.",
+                    text = stringResource(R.string.ui_no_streaming_save_states_found_on_the),
                     style = MaterialTheme.typography.bodyMedium,
                     color = RommTvColors.TextSecondary,
                 )
@@ -270,9 +272,9 @@ private fun SavePickerContent(
                     TvButton(onClick = { onPlayInSlot(selectedSlotFilter!!) }) {
                         Text(
                             text = if (visibleEntries.isEmpty()) {
-                                "Start New Save in \"$selectedSlotFilter\""
+                                stringResource(R.string.ui_start_new_save_in, selectedSlotFilter.orEmpty())
                             } else {
-                                "Play Latest in \"$selectedSlotFilter\""
+                                stringResource(R.string.ui_play_latest_in, selectedSlotFilter.orEmpty())
                             },
                         )
                     }
@@ -284,9 +286,9 @@ private fun SavePickerContent(
             if (visibleEntries.isEmpty()) {
                 Text(
                     text = if (selectedSlotFilter != null) {
-                        "No saves in slot \"$selectedSlotFilter\" yet. Use the button above to start playing in this slot."
+                        stringResource(R.string.ui_no_saves_in_slot_yet_use_the, selectedSlotFilter.orEmpty())
                     } else {
-                        "No saves found for this game yet."
+                        stringResource(R.string.ui_no_saves_found_for_this_game_yet)
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = RommTvColors.TextSecondary,
@@ -489,7 +491,7 @@ private fun SaveEntryRow(
                 }
                 if (entry.sourceFileLabel != null) {
                     Text(
-                        text = "From ${entry.sourceFileLabel}",
+                        text = stringResource(R.string.ui_from, entry.sourceFileLabel),
                         style = MaterialTheme.typography.labelMedium,
                         color = RommTvColors.Romm300,
                         maxLines = 1,

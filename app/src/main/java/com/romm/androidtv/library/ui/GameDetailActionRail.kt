@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -144,15 +146,15 @@ fun GameDetailActionRail(
 ) {
     val favConfig = when (favoriteState) {
         FavoriteRailState.Loading ->
-            FavoriteButtonConfig(Icons.Filled.StarBorder, "Checking favorite status", true, false)
+            FavoriteButtonConfig(Icons.Filled.StarBorder, stringResource(R.string.ui_checking_favorite_status), true, false)
         is FavoriteRailState.Confirmed ->
             if (favoriteState.isFavorite) {
-                FavoriteButtonConfig(Icons.Filled.Star, "Remove from favorites", false, true)
+                FavoriteButtonConfig(Icons.Filled.Star, stringResource(R.string.ui_remove_from_favorites), false, true)
             } else {
-                FavoriteButtonConfig(Icons.Filled.StarBorder, "Add to favorites", false, true)
+                FavoriteButtonConfig(Icons.Filled.StarBorder, stringResource(R.string.ui_add_to_favorites), false, true)
             }
         is FavoriteRailState.Updating ->
-            FavoriteButtonConfig(Icons.Filled.Star, "Updating favorite status", true, false)
+            FavoriteButtonConfig(Icons.Filled.Star, stringResource(R.string.ui_updating_favorite_status), true, false)
     }
 
     Row(
@@ -198,7 +200,7 @@ fun GameDetailActionRail(
 
         GameDetailIconButton(
             icon = Icons.Filled.Add,
-            contentDescription = "Add to collection",
+            contentDescription = stringResource(R.string.ui_add_to_collection_2),
             onClick = onAddClick,
             modifier = Modifier
                 .then(addFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
@@ -213,7 +215,7 @@ fun GameDetailActionRail(
 
         GameDetailIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
+            contentDescription = stringResource(R.string.ui_back),
             onClick = onBackClick,
             modifier = Modifier.then(
                 if (downFocusTarget != null) {

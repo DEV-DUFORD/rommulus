@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -101,7 +103,7 @@ fun SearchScreen(
             value = uiState.query,
             onValueChange = viewModel::onQueryChanged,
             placeholder = {
-                Text("Search your library…", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_search_your_library), color = RommTvColors.TextSecondary)
             },
             leadingIcon = {
                 Icon(
@@ -132,8 +134,8 @@ fun SearchScreen(
         if (uiState.roms.isNotEmpty()) {
             val visibleCount = uiState.roms.size
             val labelText = when {
-                uiState.hideUnsupportedSystems -> "$visibleCount result${if (visibleCount != 1) "s" else ""}"
-                else -> "${uiState.total} result${if (uiState.total != 1) "s" else ""}"
+                uiState.hideUnsupportedSystems -> stringResource(R.string.ui_results, visibleCount)
+                else -> stringResource(R.string.ui_results, uiState.total)
             }
             Text(
                 text = labelText,
@@ -172,7 +174,7 @@ fun SearchScreen(
 private fun IdleSearchState() {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = "Type to search your library",
+            text = stringResource(R.string.ui_type_to_search_your_library),
             color = RommTvColors.TextSecondary,
             style = MaterialTheme.typography.titleMedium,
         )
@@ -193,11 +195,11 @@ private fun ErrorState(error: com.romm.androidtv.romm.RommApiError, onRetry: () 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "Search failed (${error.name.lowercase().replace('_', ' ')})",
+                text = stringResource(R.string.ui_search_failed, error.name.lowercase().replace('_', ' ')),
                 color = RommTvColors.TextSecondary,
             )
             TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {
-                Text("Retry", color = RommTvColors.Romm300)
+                Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
             }
         }
     }
@@ -208,7 +210,7 @@ private fun ErrorState(error: com.romm.androidtv.romm.RommApiError, onRetry: () 
 private fun EmptySearchState(query: String) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = "No results for \"$query\"",
+            text = stringResource(R.string.ui_no_results_for, query),
             color = RommTvColors.TextSecondary,
             style = MaterialTheme.typography.titleMedium,
         )

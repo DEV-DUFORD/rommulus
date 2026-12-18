@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -92,29 +94,29 @@ fun SaveQuarantineScreen(
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Quarantined File",
+                    text = stringResource(R.string.ui_quarantined_file),
                     style = MaterialTheme.typography.titleMedium,
                     color = RommTvColors.Romm300,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QuarantineMetadataRow(label = "File", value = model.quarantined.fileName)
+                    QuarantineMetadataRow(label = stringResource(R.string.ui_file), value = model.quarantined.fileName)
                     model.quarantined.saveId?.let {
-                        QuarantineMetadataRow(label = "Save ID", value = it.toString())
+                        QuarantineMetadataRow(label = stringResource(R.string.ui_save_id), value = it.toString())
                     }
                     model.quarantined.sizeText?.let {
-                        QuarantineMetadataRow(label = "Size", value = it)
+                        QuarantineMetadataRow(label = stringResource(R.string.ui_size), value = it)
                     }
                     model.quarantined.coreId?.let {
-                        QuarantineMetadataRow(label = "Core", value = it)
+                        QuarantineMetadataRow(label = stringResource(R.string.ui_core), value = it)
                     }
                     model.quarantined.slot?.let {
-                        QuarantineMetadataRow(label = "Slot", value = it)
+                        QuarantineMetadataRow(label = stringResource(R.string.ui_slot), value = it)
                     }
                     QuarantineMetadataRow(
-                        label = "ROM ID",
-                        value = model.quarantined.romId?.toString() ?: "Unknown",
+                        label = stringResource(R.string.ui_rom_id),
+                        value = model.quarantined.romId?.toString() ?: stringResource(R.string.ui_unknown),
                     )
                 }
 
@@ -122,7 +124,7 @@ fun SaveQuarantineScreen(
 
                 // Path display (read-only, not focusable)
                 Text(
-                    text = "Stored at: ${model.quarantinedPath}",
+                    text = stringResource(R.string.ui_stored_at, model.quarantinedPath),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.Gray,
                     maxLines = 2,
@@ -139,7 +141,7 @@ fun SaveQuarantineScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "This save is preserved on disk. Dismissing this screen does not resolve the quarantine; a separate compatibility or import decision is required to adopt it.",
+                    text = stringResource(R.string.ui_this_save_is_preserved_on_disk_dismissing),
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFf44336).copy(alpha = 0.9f),
                     modifier = Modifier.padding(16.dp),
@@ -151,7 +153,7 @@ fun SaveQuarantineScreen(
         item {
             Row(horizontalArrangement = Arrangement.Center) {
                 QuarantineDismissButton(
-                    text = "Acknowledge & Go Back",
+                    text = stringResource(R.string.ui_acknowledge_go_back),
                     onClick = actions::dismiss,
                     modifier = Modifier
                         .focusRequester(dismissFocusRequester)

@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -237,11 +239,11 @@ fun GameDetailScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "Couldn't load this game (${section.error.name.lowercase().replace('_', ' ')})",
+                    text = stringResource(R.string.ui_couldnt_load_this_game, section.error.name.lowercase().replace('_', ' ')),
                     color = RommTvColors.TextSecondary,
                 )
                 TextButton(onClick = viewModel::refresh, modifier = Modifier.tvButtonFocus()) {
-                    Text("Retry", color = RommTvColors.Romm300)
+                    Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                 }
             }
             is SectionState.Loaded -> GameDetailContent(
@@ -304,11 +306,11 @@ fun GameDetailScreen(
                 },
                 alertMessage = when (state.alert) {
                     is GameDetailAlert.CollectionAddFailure ->
-                        "Sorry, we are unable to add this game to that collection right now, please try again later"
+                        stringResource(R.string.ui_sorry_we_are_unable_to_add_this)
                     is GameDetailAlert.CollectionRemoveFailure ->
-                        "Sorry, we are unable to remove this game from that collection right now, please try again later"
+                        stringResource(R.string.ui_sorry_we_are_unable_to_remove_this)
                     is GameDetailAlert.CreatedButAddFailed ->
-                        "The collection was created, but we could not add this game to it. Please try again."
+                        stringResource(R.string.ui_the_collection_was_created_but_we_could)
                     else -> null
                 },
                 onCreateNew = viewModel::onCreateCollectionRequested,
@@ -328,9 +330,9 @@ fun GameDetailScreen(
             GameDetailErrorAlert(
                 message = when (operation) {
                     FavoriteOperation.ADD ->
-                        "Sorry, we are unable to add this game to your favorites right now, please try again later"
+                        stringResource(R.string.ui_sorry_we_are_unable_to_add_this_2)
                     FavoriteOperation.REMOVE ->
-                        "Sorry, we are unable to remove this game from your favorites right now, please try again later"
+                        stringResource(R.string.ui_sorry_we_are_unable_to_remove_this_2)
                 },
                 onOk = viewModel::onAlertDismissed,
             )
@@ -382,17 +384,17 @@ private fun StreamModePromptDialog(
 
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Start stream") },
+        title = { Text(stringResource(R.string.ui_start_stream)) },
         text = {
             Column {
                 Text(
-                    text = "Start $gameTitle in multiplayer mode so other players on your RomM server can join?",
+                    text = stringResource(R.string.ui_start_in_multiplayer_mode_so_other_players, gameTitle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = RommTvColors.TextSecondary,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Resume: $resumeSummary",
+                    text = stringResource(R.string.ui_resume, resumeSummary),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -403,21 +405,21 @@ private fun StreamModePromptDialog(
                         .fillMaxWidth()
                         .focusRequester(singlePlayerFocus),
                 ) {
-                    Text("Single Player")
+                    Text(stringResource(R.string.ui_single_player))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 TvOutlinedButton(
                     onClick = onStartMultiplayer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Multiplayer")
+                    Text(stringResource(R.string.ui_multiplayer))
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.tvButtonFocus()) {
-                Text("Cancel", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_cancel), color = RommTvColors.TextSecondary)
             }
         },
     )
@@ -536,7 +538,7 @@ private fun GameDetailContent(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 StreamButton(
-                                    label = "Stream",
+                                    label = stringResource(R.string.ui_stream),
                                     onClick = { onStream(streamingContainer) },
                                     focusRequester = playButtonFocusRequester,
                                     onAttachedChanged = onPlayButtonAttachedChanged,
@@ -551,13 +553,13 @@ private fun GameDetailContent(
                                 }
                             }
                             Text(
-                                text = "Streams remotely from your RomM server (${streamingContainer.label})",
+                                text = stringResource(R.string.ui_streams_remotely_from_your_romm_server, streamingContainer.label),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.TextSecondary,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
                             Text(
-                                text = "Stream resume: ${streamResumeChoice.summaryLabel()}",
+                                text = stringResource(R.string.ui_stream_resume, streamResumeChoice.summaryLabel()),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.Romm300,
                                 modifier = Modifier.padding(top = 4.dp),
@@ -581,7 +583,7 @@ private fun GameDetailContent(
                     } else if (isOffline && !isAvailableOffline) {
                         DisabledPlayButton()
                         Text(
-                            text = "Offline - download this game before playing.",
+                            text = stringResource(R.string.ui_offline_download_this_game_before_playing),
                             style = MaterialTheme.typography.bodySmall,
                             color = RommTvColors.TextSecondary,
                             modifier = Modifier.padding(top = 8.dp),
@@ -600,7 +602,7 @@ private fun GameDetailContent(
                             )
                             if (canStream && streamingContainer != null) {
                                 SecondaryStreamButton(
-                                    label = "Stream",
+                                    label = stringResource(R.string.ui_stream),
                                     onClick = { onStream(streamingContainer) },
                                     enabled = !isStaging,
                                     upFocusTarget = upFocusTarget,
@@ -617,7 +619,7 @@ private fun GameDetailContent(
 
                         if (canStream && streamResumeChoice !is StreamResumeChoice.Latest) {
                             Text(
-                                text = "Stream resume: ${streamResumeChoice.summaryLabel()}",
+                                text = stringResource(R.string.ui_stream_resume, streamResumeChoice.summaryLabel()),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.Romm300,
                                 modifier = Modifier.padding(top = 6.dp),
@@ -626,7 +628,7 @@ private fun GameDetailContent(
 
                         if (isOffline) {
                             Text(
-                                text = "Save: Offline - progress is checkpointed locally",
+                                text = stringResource(R.string.ui_save_offline_progress_is_checkpointed_locally),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RommTvColors.Romm300,
                                 modifier = Modifier.padding(top = 10.dp),
@@ -647,7 +649,7 @@ private fun GameDetailContent(
                                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
                                 TextButton(onClick = onDismissError, modifier = Modifier.tvButtonFocus()) {
-                                    Text("Dismiss", color = RommTvColors.Romm300)
+                                    Text(stringResource(R.string.ui_dismiss), color = RommTvColors.Romm300)
                                 }
                             }
                         }
@@ -673,7 +675,7 @@ private fun GameDetailContent(
         if (rom.screenshotUrls.isNotEmpty()) {
             item {
                 Text(
-                    text = "Screenshots",
+                    text = stringResource(R.string.ui_screenshots),
                     style = MaterialTheme.typography.titleMedium,
                     color = RommTvColors.TextPrimary,
                     modifier = Modifier.padding(top = 32.dp, bottom = 12.dp),
@@ -707,7 +709,7 @@ private fun ScreenshotThumbnail(url: String, onClick: () -> Unit) {
 
     AsyncImage(
         model = url,
-        contentDescription = "Screenshot",
+        contentDescription = stringResource(R.string.ui_screenshot),
         modifier = Modifier
             .width(280.dp)
             .aspectRatio(16f / 9f)
@@ -733,11 +735,11 @@ private fun RequiredBiosUnavailableState(state: RequiredBiosState) {
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = when (state) {
-                RequiredBiosState.Checking -> "Checking for required BIOS files…"
+                RequiredBiosState.Checking -> stringResource(R.string.ui_checking_for_required_bios_files)
                 RequiredBiosState.Missing ->
-                    "Missing BIOS files on server. Please contact your RomM administrator."
+                    stringResource(R.string.ui_missing_bios_files_on_server_please_contact)
                 RequiredBiosState.UnverifiedAvailable ->
-                    "No verified BIOS file found. Please choose one in Settings."
+                    stringResource(R.string.ui_no_verified_bios_file_found_please_choose)
                 is RequiredBiosState.Error -> state.message
                 RequiredBiosState.Ready -> ""
             },
@@ -762,7 +764,7 @@ private fun UnsupportedSystemState(platformDisplayName: String) {
         DisabledPlayButton()
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Not supported yet — no native emulator core for $platformDisplayName",
+            text = stringResource(R.string.ui_not_supported_yet_no_native_emulator_core, platformDisplayName),
             style = MaterialTheme.typography.bodySmall,
             color = RommTvColors.TextSecondary,
         )
@@ -778,7 +780,7 @@ private fun DisabledPlayButton() {
             .padding(horizontal = 28.dp, vertical = 12.dp),
     ) {
         Text(
-            text = "▶  Play",
+            text = stringResource(R.string.ui_play),
             style = MaterialTheme.typography.titleMedium,
             color = RommTvColors.TextSecondary,
         )
@@ -790,10 +792,10 @@ private fun MetadataChips(rom: RomDetail) {
     val chips = buildList {
         rom.firstReleaseDateEpochMillis?.let { add(formatYear(it)) }
         if (rom.genres.isNotEmpty()) add(rom.genres.joinToString(", "))
-        rom.playerCount?.let { add(if (it == "1") "1 player" else "$it players") }
+        rom.playerCount?.let { add(if (it == "1") stringResource(R.string.ui_1_player) else stringResource(R.string.ui_players, it)) }
         if (rom.regions.isNotEmpty()) add(rom.regions.joinToString(", "))
         add(formatFileSize(rom.fileSizeBytes))
-        rom.averageRating?.let { add("${it.roundToInt()}% rating") }
+        rom.averageRating?.let { add(stringResource(R.string.ui_rating, it.roundToInt())) }
     }
     if (chips.isEmpty()) return
 
@@ -821,7 +823,7 @@ private fun AuthExpiredState(onLogin: () -> Unit, onDismiss: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Session expired; please log in to continue",
+                text = stringResource(R.string.ui_session_expired_please_log_in_to_continue),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFf44336),
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -830,10 +832,10 @@ private fun AuthExpiredState(onLogin: () -> Unit, onDismiss: () -> Unit) {
         Spacer(modifier = Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onLogin, modifier = Modifier.tvButtonFocus()) {
-                Text("Log in", color = RommTvColors.Romm300)
+                Text(stringResource(R.string.ui_log_in), color = RommTvColors.Romm300)
             }
             TextButton(onClick = onDismiss, modifier = Modifier.tvButtonFocus()) {
-                Text("Dismiss", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_dismiss), color = RommTvColors.TextSecondary)
             }
         }
     }
@@ -876,8 +878,9 @@ private fun PlayButton(
     val preparingMinWidth = if (isStaging) {
         val textMeasurer = rememberTextMeasurer()
         with(LocalDensity.current) {
-            remember {
-                listOf("Preparing.", "Preparing..", "Preparing...")
+            val labels = listOf(".", "..", "...").map { stringResource(R.string.ui_preparing, it) }
+            remember(labels) {
+                labels
                     .maxOf { textMeasurer.measure(AnnotatedString(it), style).size.width }
                     .toDp() + horizontalPadding
             }
@@ -913,7 +916,7 @@ private fun PlayButton(
             .padding(horizontal = 28.dp, vertical = 12.dp),
     ) {
         Text(
-            text = if (isStaging) "Preparing${PreparingDots()}" else "▶  Play",
+            text = if (isStaging) stringResource(R.string.ui_preparing, PreparingDots()) else stringResource(R.string.ui_play),
             style = style,
             color = if (isStaging) RommTvColors.TextSecondary else Color.White,
         )
@@ -1061,7 +1064,7 @@ private fun WatchVideoButton(onClick: () -> Unit, enabled: Boolean = true) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Text(
-            text = "Video Preview",
+            text = stringResource(R.string.ui_video_preview),
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
         )
@@ -1100,7 +1103,7 @@ private fun ChooseSaveButton(onClick: () -> Unit, enabled: Boolean = true) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Text(
-            text = "Choose Save",
+            text = stringResource(R.string.ui_choose_save),
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
         )
@@ -1145,7 +1148,7 @@ private fun ChooseVersionButton(onClick: () -> Unit, enabled: Boolean = true) {
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
         Text(
-            text = "Choose File",
+            text = stringResource(R.string.ui_choose_file),
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
         )
@@ -1212,7 +1215,7 @@ fun ScreenshotViewerScreen(
         if (url != null) {
             AsyncImage(
                 model = url,
-                contentDescription = "Screenshot ${index + 1} of ${screenshotUrls.size}",
+                contentDescription = stringResource(R.string.ui_screenshot_of, index + 1, screenshotUrls.size),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )

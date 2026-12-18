@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -138,7 +140,7 @@ fun NativeHomeScreen(
         }
         item {
             RomShelf(
-                title = "Continue Playing",
+                title = stringResource(R.string.ui_continue_playing),
                 state = uiState.continuePlaying,
                 onRetry = viewModel::retryContinuePlaying,
                 restoreFocusRomId = restoreFocusRomId.takeIf { restoreFocusShelf == HomeShelf.CONTINUE_PLAYING },
@@ -149,7 +151,7 @@ fun NativeHomeScreen(
         }
         item {
             RomShelf(
-                title = "Recently Added",
+                title = stringResource(R.string.ui_recently_added),
                 state = uiState.recentlyAdded,
                 onRetry = viewModel::retryRecentlyAdded,
                 restoreFocusRomId = restoreFocusRomId.takeIf { restoreFocusShelf == HomeShelf.RECENTLY_ADDED },
@@ -160,7 +162,7 @@ fun NativeHomeScreen(
         }
         item {
             RomShelf(
-                title = "Favorites",
+                title = stringResource(R.string.ui_favorites),
                 state = uiState.favorites,
                 onRetry = viewModel::retryFavorites,
                 restoreFocusRomId = restoreFocusRomId.takeIf { restoreFocusShelf == HomeShelf.FAVORITES },
@@ -195,7 +197,7 @@ private fun LiveMultiplayerShelf(
                     .background(LiveMultiplayerRed),
             )
             Text(
-                text = "Live Multiplayer",
+                text = stringResource(R.string.ui_live_multiplayer),
                 style = MaterialTheme.typography.titleMedium,
                 color = RommTvColors.TextPrimary,
             )
@@ -227,9 +229,9 @@ private fun LiveMultiplayerCard(
     val title = session.romName ?: session.platformDisplayName ?: session.platform.uppercase()
     val platformLabel = session.platformDisplayName ?: session.label ?: session.platform.uppercase()
     val subtitle = if (!session.hostUsername.isNullOrBlank()) {
-        "Join ${session.hostUsername} • $platformLabel"
+        stringResource(R.string.ui_join, session.hostUsername.orEmpty(), platformLabel)
     } else {
-        "Join • $platformLabel"
+        stringResource(R.string.ui_join_2, platformLabel)
     }
 
     Column(
@@ -283,7 +285,7 @@ private fun LiveMultiplayerCard(
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = "LIVE",
+                    text = stringResource(R.string.ui_live),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -341,12 +343,12 @@ private fun RomShelf(
             is SectionState.Error -> ShelfPlaceholder {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Couldn't load \"$title\" (${state.error.name.lowercase().replace('_', ' ')})",
+                        text = stringResource(R.string.ui_couldnt_load, title, state.error.name.lowercase().replace('_', ' ')),
                         color = RommTvColors.TextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
                     TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {
-                        Text("Retry", color = RommTvColors.Romm300)
+                        Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                     }
                 }
             }
@@ -430,7 +432,7 @@ fun PlatformsScreen(
     modifier: Modifier = Modifier,
 ) {
     TileGridScreen(
-        title = "Platforms",
+        title = stringResource(R.string.ui_platforms),
         state = state,
         onRetry = onRetry,
         modifier = modifier,
@@ -438,7 +440,7 @@ fun PlatformsScreen(
         tileContent = { platform ->
             TileCard(
                 title = platform.displayName,
-                subtitle = "${platform.romCount} games",
+                subtitle = stringResource(R.string.ui_games, platform.romCount),
                 // Prefer RomM's own bundled platform glyphs (matches the webapp's
                 // Platforms grid), trying SVG then ICO since not every platform has
                 // both on file; fall back to the metadata-provider logo (e.g. an
@@ -460,7 +462,7 @@ fun CollectionsScreen(
     modifier: Modifier = Modifier,
 ) {
     TileGridScreen(
-        title = "Collections",
+        title = stringResource(R.string.ui_collections),
         state = state,
         onRetry = onRetry,
         modifier = modifier,
@@ -468,7 +470,7 @@ fun CollectionsScreen(
         tileContent = { collection ->
             TileCard(
                 title = collection.name,
-                subtitle = "${collection.romCount} games",
+                subtitle = stringResource(R.string.ui_games, collection.romCount),
                 imageUrls = listOfNotNull(collection.coverUrl),
                 onClick = { onOpenCollection(collection.id) },
             )
@@ -499,16 +501,16 @@ private fun <T> TileGridScreen(
             is SectionState.Loading -> CircularProgressIndicator(color = RommTvColors.Romm500)
             is SectionState.Error -> Column {
                 Text(
-                    text = "Couldn't load $title (${state.error.name.lowercase().replace('_', ' ')})",
+                    text = stringResource(R.string.ui_couldnt_load_2, title, state.error.name.lowercase().replace('_', ' ')),
                     color = RommTvColors.TextSecondary,
                 )
                 TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {
-                    Text("Retry", color = RommTvColors.Romm300)
+                    Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                 }
             }
             is SectionState.Loaded -> {
                 if (state.data.isEmpty()) {
-                    Text(text = "Nothing here yet.", color = RommTvColors.TextSecondary)
+                    Text(text = stringResource(R.string.ui_nothing_here_yet), color = RommTvColors.TextSecondary)
                 } else {
                     // Fixed-size cells (not chunked Rows) so a single item never stretches to
                     // claim the whole row's width (UI_REFACTOR.md section 7.1, bug 1).

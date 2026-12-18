@@ -156,6 +156,7 @@ private fun StreamingShortcutCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
+    val streamedGamesDescription = stringResource(R.string.ui_streamed_games_pause_menu_shortcut, shortcutLabel)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -180,19 +181,19 @@ private fun StreamingShortcutCard(
             )
             .padding(horizontal = 20.dp, vertical = 16.dp)
             .testTag("console_card_streaming")
-            .semantics { contentDescription = "Streamed Games, Pause Menu shortcut $shortcutLabel" },
+            .semantics { contentDescription = streamedGamesDescription },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Streamed Games",
+                text = stringResource(R.string.ui_streamed_games),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextPrimary,
                 maxLines = 1,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Pause Menu shortcut for remote streaming",
+                text = stringResource(R.string.ui_pause_menu_shortcut_for_remote_streaming),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
                 maxLines = 1,

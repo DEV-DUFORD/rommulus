@@ -3,6 +3,7 @@
 
 package com.romm.androidtv
 
+import androidx.compose.ui.res.stringResource
 import android.hardware.input.InputManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -1402,7 +1403,7 @@ class MainActivity : ComponentActivity() {
                                     Screen.NATIVE_TOUCH_CONTROLLER_LIST -> {
                                         com.romm.androidtv.controller.ui.ControllerConsoleListScreen(
                                             profiles = com.romm.androidtv.controller.config.CoreControllerProfiles.forApprovedCores(),
-                                            title = "On-Screen Controller Settings",
+                                            title = stringResource(R.string.ui_on_screen_controller_settings),
                                             onSelectCore = { coreId ->
                                                 selectedControllerCoreId = coreId
                                                 currentScreen = Screen.NATIVE_TOUCH_CONTROLLER_EDITOR
@@ -1958,11 +1959,11 @@ class MainActivity : ComponentActivity() {
                     com.romm.androidtv.library.ui.RequiredBiosState.UnverifiedAvailable
                 com.romm.androidtv.romm.SegaCdBiosManager.Availability.AuthExpired ->
                     com.romm.androidtv.library.ui.RequiredBiosState.Error(
-                        "Session expired. Log in again to check for BIOS files.",
+                        getString(R.string.ui_session_expired_log_in_again_to_check),
                     )
                 is com.romm.androidtv.romm.SegaCdBiosManager.Availability.Error ->
                     com.romm.androidtv.library.ui.RequiredBiosState.Error(
-                        "Couldn't check BIOS files (${availability.message.lowercase().replace('_', ' ')}).",
+                        getString(R.string.ui_couldnt_check_bios_files, availability.message.lowercase().replace('_', ' ')),
                     )
                 }
                 "psx" -> when (val availability = psxBiosManager.checkAvailability()) {
@@ -1974,11 +1975,11 @@ class MainActivity : ComponentActivity() {
                         com.romm.androidtv.library.ui.RequiredBiosState.UnverifiedAvailable
                     com.romm.androidtv.romm.PsxBiosManager.Availability.AuthExpired ->
                         com.romm.androidtv.library.ui.RequiredBiosState.Error(
-                            "Session expired. Log in again to check for BIOS files.",
+                            getString(R.string.ui_session_expired_log_in_again_to_check),
                         )
                     is com.romm.androidtv.romm.PsxBiosManager.Availability.Error ->
                         com.romm.androidtv.library.ui.RequiredBiosState.Error(
-                            "Couldn't check BIOS files (${availability.message.lowercase().replace('_', ' ')}).",
+                            getString(R.string.ui_couldnt_check_bios_files, availability.message.lowercase().replace('_', ' ')),
                         )
                 }
                 else -> com.romm.androidtv.library.ui.RequiredBiosState.Ready
@@ -2406,15 +2407,15 @@ class MainActivity : ComponentActivity() {
         systemName: String,
     ): String = when (outcome) {
         com.romm.androidtv.romm.FirmwareStagingOutcome.AuthExpired ->
-            "Session expired while downloading the $systemName BIOS."
+            getString(R.string.ui_session_expired_while_downloading_the_bios, systemName)
         is com.romm.androidtv.romm.FirmwareStagingOutcome.InsufficientSpace ->
-            "Not enough storage to download the $systemName BIOS."
+            getString(R.string.ui_not_enough_storage_to_download_the_bios, systemName)
         is com.romm.androidtv.romm.FirmwareStagingOutcome.CorruptedDownload ->
-            "The $systemName BIOS download failed verification."
+            getString(R.string.ui_the_bios_download_failed_verification, systemName)
         is com.romm.androidtv.romm.FirmwareStagingOutcome.Missing ->
-            "Missing BIOS files on server. Please contact your RomM administrator."
+            getString(R.string.ui_missing_bios_files_on_server_please_contact)
         is com.romm.androidtv.romm.FirmwareStagingOutcome.NetworkError ->
-            "Couldn't download the $systemName BIOS (${outcome.message})."
+            getString(R.string.ui_couldnt_download_the_bios, systemName, outcome.message)
         is com.romm.androidtv.romm.FirmwareStagingOutcome.Success -> ""
     }
 
@@ -2767,7 +2768,7 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 ) {
                     androidx.compose.material3.Text(
-                        text = "Launch Blocked",
+                        text = stringResource(R.string.ui_launch_blocked),
                         style = androidx.compose.material3.MaterialTheme.typography.headlineSmall,
                         color = com.romm.androidtv.library.ui.RommTvColors.TextPrimary,
                     )
@@ -2786,7 +2787,7 @@ class MainActivity : ComponentActivity() {
                         },
                         modifier = Modifier.tvButtonFocus(),
                     ) {
-                        androidx.compose.material3.Text("Go Back", color = com.romm.androidtv.library.ui.RommTvColors.Romm300)
+                        androidx.compose.material3.Text(stringResource(R.string.ui_go_back), color = com.romm.androidtv.library.ui.RommTvColors.Romm300)
                     }
                 }
             }

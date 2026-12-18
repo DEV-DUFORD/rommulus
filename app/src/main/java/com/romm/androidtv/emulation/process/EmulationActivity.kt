@@ -1711,12 +1711,12 @@ internal fun classifyLaunchFailure(lastError: String): LaunchFailureCategory = w
 private fun NativeErrorScreen(category: LaunchFailureCategory, lastError: String, onBackToLibrary: () -> Unit) {
     val backFocusRequester = remember { FocusRequester() }
     val (title, message) = when (category) {
-        LaunchFailureCategory.CORE_LOAD -> "Emulator core failed to load" to
-            "The native emulator core for this system could not be started. This usually means the app build is missing or has a broken core binary."
-        LaunchFailureCategory.CONTENT_LOAD -> "This game could not be loaded" to
-            "The emulator core started, but rejected this specific game file. It may be corrupt or in an unsupported format for this core."
-        LaunchFailureCategory.UNKNOWN, LaunchFailureCategory.NONE -> "Something went wrong starting this game" to
-            "An unexpected error prevented this session from starting."
+        LaunchFailureCategory.CORE_LOAD -> stringResource(R.string.ui_emulator_core_failed_to_load) to
+            stringResource(R.string.ui_the_native_emulator_core_for_this_system)
+        LaunchFailureCategory.CONTENT_LOAD -> stringResource(R.string.ui_this_game_could_not_be_loaded) to
+            stringResource(R.string.ui_the_emulator_core_started_but_rejected_this)
+        LaunchFailureCategory.UNKNOWN, LaunchFailureCategory.NONE -> stringResource(R.string.ui_something_went_wrong_starting_this_game) to
+            stringResource(R.string.ui_an_unexpected_error_prevented_this_session_from)
     }
     LaunchedEffect(Unit) {
         backFocusRequester.requestFocus()
@@ -1736,7 +1736,7 @@ private fun NativeErrorScreen(category: LaunchFailureCategory, lastError: String
         TvButton(
             onClick = onBackToLibrary,
             modifier = Modifier.focusRequester(backFocusRequester),
-        ) { Text("Back to Library") }
+        ) { Text(stringResource(R.string.ui_back_to_library)) }
     }
 }
 
@@ -1752,11 +1752,10 @@ private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
     }
     Box(modifier = Modifier.fillMaxSize().background(RommTvColors.NightHi.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
         Column(modifier = Modifier.padding(32.dp)) {
-            Text(text = "Save failed", color = RommTvColors.TextPrimary, style = MaterialTheme.typography.headlineSmall)
+            Text(text = stringResource(R.string.ui_save_failed), color = RommTvColors.TextPrimary, style = MaterialTheme.typography.headlineSmall)
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "The game's save data could not be checkpointed. Quitting now may lose recent progress. " +
-                    "You can retry, or quit anyway and keep the last successful save.",
+                text = stringResource(R.string.ui_the_games_save_data_could_not_be),
                 color = RommTvColors.TextSecondary,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -1765,7 +1764,7 @@ private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
                 TvButton(
                     onClick = onRetry,
                     modifier = Modifier.focusRequester(retryFocusRequester),
-                ) { Text("Retry") }
+                ) { Text(stringResource(R.string.ui_retry)) }
                 Spacer(modifier = Modifier.width(16.dp))
                 TvOutlinedButton(onClick = onQuitAnyway) {
                     Text("Quit anyway")

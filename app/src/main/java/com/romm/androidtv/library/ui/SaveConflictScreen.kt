@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -78,13 +80,13 @@ fun SaveConflictScreen(
                 SaveConflictColumn(
                     side = model.local,
                     modifier = Modifier.weight(1f),
-                    actionLabel = "Keep Local",
+                    actionLabel = stringResource(R.string.ui_keep_local),
                     onAction = actions::keepLocal,
                 )
                 SaveConflictColumn(
                     side = model.server,
                     modifier = Modifier.weight(1f),
-                    actionLabel = "Keep Server",
+                    actionLabel = stringResource(R.string.ui_keep_server),
                     onAction = actions::keepServer,
                 )
             }
@@ -93,7 +95,7 @@ fun SaveConflictScreen(
         // Warning note
         item {
             Text(
-                text = "The losing copy is preserved before replacement. Neither file is deleted without an explicit backup.",
+                text = stringResource(R.string.ui_the_losing_copy_is_preserved_before_replacement),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFf44336).copy(alpha = 0.8f),
             )
@@ -103,7 +105,7 @@ fun SaveConflictScreen(
         item {
             Row(horizontalArrangement = Arrangement.Center) {
                 ConflictButton(
-                    text = "Go Back (Cancel)",
+                    text = stringResource(R.string.ui_go_back_cancel),
                     onClick = actions::cancel,
                     modifier = Modifier
                         .focusRequester(cancelFocusRequester)
@@ -138,14 +140,14 @@ private fun SaveConflictColumn(
 
         // Metadata rows
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ConflictMetadataRow(label = "File", value = side.fileName)
-            side.saveId?.let { ConflictMetadataRow(label = "Save ID", value = it.toString()) }
-            side.hashPrefix?.let { ConflictMetadataRow(label = "Hash", value = it + "\u2026") }
-            ConflictMetadataRow(label = "Size", value = side.sizeText ?: "Unknown")
-            side.coreId?.let { ConflictMetadataRow(label = "Core", value = it) }
-            side.slot?.let { ConflictMetadataRow(label = "Slot", value = it) }
-            ConflictMetadataRow(label = "ROM ID", value = side.romId?.toString() ?: "Unknown")
-            side.updatedAtText?.let { ConflictMetadataRow(label = "Updated", value = it) }
+            ConflictMetadataRow(label = stringResource(R.string.ui_file), value = side.fileName)
+            side.saveId?.let { ConflictMetadataRow(label = stringResource(R.string.ui_save_id), value = it.toString()) }
+            side.hashPrefix?.let { ConflictMetadataRow(label = stringResource(R.string.ui_hash), value = it + "\u2026") }
+            ConflictMetadataRow(label = stringResource(R.string.ui_size), value = side.sizeText ?: stringResource(R.string.ui_unknown))
+            side.coreId?.let { ConflictMetadataRow(label = stringResource(R.string.ui_core), value = it) }
+            side.slot?.let { ConflictMetadataRow(label = stringResource(R.string.ui_slot), value = it) }
+            ConflictMetadataRow(label = stringResource(R.string.ui_rom_id), value = side.romId?.toString() ?: stringResource(R.string.ui_unknown))
+            side.updatedAtText?.let { ConflictMetadataRow(label = stringResource(R.string.ui_updated), value = it) }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

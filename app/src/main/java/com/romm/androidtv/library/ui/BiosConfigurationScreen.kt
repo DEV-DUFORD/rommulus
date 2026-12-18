@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -55,13 +57,13 @@ fun BiosConfigurationScreen(
             Column {
                 Text(viewModel.title, style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
                 Text(
-                    viewModel.description,
+                    localizedMessage(viewModel.description),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                 )
             }
             TextButton(onClick = onBack, modifier = Modifier.tvButtonFocus()) {
-                Text("Back", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_back), color = RommTvColors.TextSecondary)
             }
         }
         Spacer(modifier = Modifier.height(20.dp))
@@ -73,9 +75,9 @@ fun BiosConfigurationScreen(
                 CircularProgressIndicator(color = RommTvColors.Romm500)
             }
             is BiosConfigurationState.Error -> Column {
-                Text(current.message, color = RommTvColors.TextSecondary)
+                Text(localizedMessage(current.message), color = RommTvColors.TextSecondary)
                 TextButton(onClick = viewModel::refresh, modifier = Modifier.tvButtonFocus()) {
-                    Text("Retry", color = RommTvColors.Romm300)
+                    Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                 }
             }
             is BiosConfigurationState.Loaded -> {
@@ -100,7 +102,7 @@ fun BiosConfigurationScreen(
                 }
                 current.message?.let {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(it, color = RommTvColors.Romm300, style = MaterialTheme.typography.bodySmall)
+                    Text(localizedMessage(it), color = RommTvColors.Romm300, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

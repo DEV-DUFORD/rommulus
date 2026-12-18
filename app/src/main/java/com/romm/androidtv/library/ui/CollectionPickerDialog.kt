@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -96,7 +98,7 @@ fun GameDetailErrorAlert(
                         .focusRequester(okFocusRequester)
                         .onGloballyPositioned { okReady = true },
                 ) {
-                    Text("OK")
+                    Text(stringResource(R.string.ui_ok))
                 }
             }
         }
@@ -177,7 +179,7 @@ fun AddToCollectionDialog(
                 .background(RommTvColors.NightHi),
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                Text(text = "Add to Collection", style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
+                Text(text = stringResource(R.string.ui_add_to_collection), style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
                 Text(text = gameTitle, style = MaterialTheme.typography.titleSmall, color = RommTvColors.Romm300, modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -192,7 +194,7 @@ fun AddToCollectionDialog(
                     )
                 } else if (loadError != null) {
                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(text = "Unable to load collections.", style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextSecondary)
+                        Text(text = stringResource(R.string.ui_unable_to_load_collections), style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextSecondary)
                         Spacer(modifier = Modifier.height(12.dp))
                         CollectionRetryRow(onClick = onRetry)
                     }
@@ -215,7 +217,7 @@ fun AddToCollectionDialog(
                         if (sortedCollections.isEmpty()) {
                             item {
                                 Text(
-                                    text = "You do not have any collections yet.",
+                                    text = stringResource(R.string.ui_you_do_not_have_any_collections_yet),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = RommTvColors.TextSecondary,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -262,7 +264,7 @@ private fun CollectionCreateRow(
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(imageVector = Icons.Default.Add, contentDescription = null, tint = RommTvColors.Romm300, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(12.dp))
-            Text(text = "Create New Collection", style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextPrimary)
+            Text(text = stringResource(R.string.ui_create_new_collection), style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextPrimary)
         }
     }
 }
@@ -284,7 +286,7 @@ private fun CollectionPickerRow(collection: CollectionSummary, isMember: Boolean
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = collection.name, style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = if (isMember) "Already added" else "${collection.romCount} games",
+                    text = if (isMember) stringResource(R.string.ui_already_added) else stringResource(R.string.ui_games, collection.romCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = RommTvColors.TextSecondary,
                     modifier = Modifier.padding(top = 2.dp),
@@ -310,7 +312,7 @@ private fun CollectionRetryRow(onClick: () -> Unit) {
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Text(text = "Retry", style = MaterialTheme.typography.bodyMedium, color = RommTvColors.Romm300)
+        Text(text = stringResource(R.string.ui_retry), style = MaterialTheme.typography.bodyMedium, color = RommTvColors.Romm300)
     }
 }
 
@@ -325,14 +327,14 @@ private fun CreateCollectionContent(
 ) {
     val profile = com.romm.androidtv.platform.currentDeviceProfile()
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(text = "Create New Collection", style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
+        Text(text = stringResource(R.string.ui_create_new_collection), style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
         Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "Collection name", style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextSecondary)
+        Text(text = stringResource(R.string.ui_collection_name), style = MaterialTheme.typography.bodyMedium, color = RommTvColors.TextSecondary)
         Spacer(modifier = Modifier.height(4.dp))
         ControllerFriendlyTextField(
             value = state.name,
             onValueChange = onNameChange,
-            placeholder = { Text("Enter collection name", color = RommTvColors.TextSecondary) },
+            placeholder = { Text(stringResource(R.string.ui_enter_collection_name), color = RommTvColors.TextSecondary) },
             isError = state.validationError != null,
             touchEditEnabled = profile.hasTouchscreen,
             modifier = Modifier
@@ -341,19 +343,19 @@ private fun CreateCollectionContent(
                 .onGloballyPositioned { onFieldPositioned() },
         )
         if (state.validationError != null) {
-            Text(text = state.validationError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+            Text(text = localizedMessage(state.validationError), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(modifier = Modifier.height(24.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TvOutlinedButton(onClick = onCreateCancel) {
-                Text("Cancel", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_cancel), color = RommTvColors.TextSecondary)
             }
             Spacer(modifier = Modifier.width(12.dp))
             TvButton(onClick = onCreateSubmit, enabled = !state.submitting) {
                 if (state.submitting) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("Create")
+                    Text(stringResource(R.string.ui_create))
                 }
             }
         }
