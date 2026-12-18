@@ -38,12 +38,13 @@ vendored libretro cores, or **stream modern consoles** (PS2, GameCube, Wii, Drea
 more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Multiplayer**.
 
 > [!NOTE]
-> RomMulus supports **iPhone &amp; iPad** (`iOS 16+` / `iPadOS 16+` Universal `arm64`), **Apple TV**
-> (`tvOS 17+`, `arm64`), ARM-based **Android TV** devices and **Android phones/tablets/foldables**
-> (`armeabi-v7a` and `arm64-v8a`), **macOS Apple Silicon (`arm64`)** (self-contained `.dmg` /
-> `RomMulus.app`), **Windows x86_64** (self-contained installer `.exe` and portable `.zip`), and
-> **Linux x86_64 / Steam Deck** (Desktop Mode and Steam Game Mode via a self-contained AppImage).
-> See [`ios/README.md`](ios/README.md) for Apple platform details and
+> RomMulus supports **iPhone &amp; iPad** (`iOS 16+` / `iPadOS 16+` Universal `arm64`, with an
+> optional **Apple Watch** `watchOS 10+` companion controller), **Apple TV** (`tvOS 17+`, `arm64`),
+> ARM-based **Android TV** devices and **Android phones/tablets/foldables** (`armeabi-v7a` and
+> `arm64-v8a`), **macOS Apple Silicon (`arm64`)** (self-contained `.dmg` / `RomMulus.app`),
+> **Windows x86_64** (self-contained installer `.exe` and portable `.zip`), and **Linux x86_64 /
+> Steam Deck** (Desktop Mode and Steam Game Mode via a self-contained AppImage). See
+> [`ios/README.md`](ios/README.md) for Apple platform details and
 > [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution and GPU
 > notes.
 
@@ -68,6 +69,12 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
     <td width="50%" align="center">
       <img src="docs/images/cloud-saves.webp" alt="Choose Stream State and Cloud Saves" /><br />
       <strong>Cloud Save States &amp; Slots</strong> — Pick Latest Save, Start Fresh, or individual RomM 5.4+ saves &amp; states
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/watch-controller.webp" alt="Apple Watch Companion Controller — Connect, 90-degree Landscape Strap-Grip, and Floating D-Pad" /><br />
+      <strong>Apple Watch Companion Controller</strong> — Optional standalone Bluetooth LE remote controller for iPhone &amp; iPad with 90° strap-grip layouts, Floating D-Pad, and live Player 1–4 port selection
     </td>
   </tr>
 </table>
@@ -103,6 +110,29 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
   your RomM server in a **Live Multiplayer** shelf on Home, with one-click / D-pad joining and host
   **Controller Ports 1–4** assignment (including multi-slot controller ports on
   `romm-broker >= 0.16`) right from the in-stream Pause Menu — no drag-and-drop required.
+
+### Apple Watch Companion Controller (iPhone &amp; iPad)
+- **Standalone Direct Bluetooth LE**: Connects directly from Apple Watch (`watchOS 10+`) to
+  RomMulus on iPhone or iPad over low-latency `CoreBluetooth` — no Wi-Fi, router, or relay required.
+- **Privacy-first opt-in**: Disabled by default on iPhone and iPad so Bluetooth permissions are never
+  requested on first launch. Toggle **Settings → Configuration → Apple Watch Controller** ON, tap
+  **Connect** on your Watch, and approve the non-blocking floating top banner right over the library
+  or an active game.
+- **90° Landscape strap-grip &amp; custom layouts**: Automatically switches to a console-specific
+  controller (`2-Button`, `GBA`, `4-Button SNES`, `6-Button Genesis`, or `Streaming Xbox`) rotated
+  90° so you can hold the Watch sideways by the straps. Includes a mid-game **Layout** override
+  picker, orientation toggle (`90°` / `270°` / `Portrait`), center dead-zone moat + inset
+  face-button hitboxes, an optional **Floating D-Pad**, and Taptic **Vibrate on Press**.
+- **Seamless co-op &amp; clean screens**: Automatically hides the iPhone/iPad virtual touch overlay
+  when connected (`On-Screen Controls: Auto`) and supports live **Player 1–N** port selection
+  (up to 4 total controllers across physical gamepads + Watch) for both native on-device 2-player
+  games and multi-controller remote streaming.
+
+> [!TIP]
+> **Best off-wrist Apple Watch experience**: If you take your Apple Watch off your wrist to hold it
+> sideways by the straps, temporarily disable **Wrist Detection** (**Watch Settings → Passcode →
+> Wrist Detection → OFF**) and set **Display &amp; Brightness → Wake Duration → 70 Seconds** so
+> watchOS does not auto-lock the screen while you play.
 
 ### Cloud Saves, Controllers &amp; Library Browsing
 - **RomM 5.4+ Save Slots, Stream States &amp; Sync**: Durable, retryable save and autosave sync
@@ -173,13 +203,15 @@ Pre-built binaries are published on
   [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases) and sideload with Sideloadly or
   Xcode (bundles all 11 tvOS libretro cores plus native hardware-accelerated Metal WebRTC remote
   container streaming).
-- **Apple Watch Companion Controller (`watchOS 10+`, `arm64`)**: Optional standalone remote
-  controller (`RomMulusWatch` target in `ios/RomMulus.xcodeproj`) that connects directly to RomMulus
-  on iPhone or iPad over Bluetooth Low Energy and displays a 90°-rotated landscape console-specific
-  controller once a game launches (designed to be held sideways by the watch straps). **Tip for the
-  best off-wrist experience:** temporarily disable **Wrist Detection** (**Watch Settings → Passcode
-  → Wrist Detection → OFF**) so watchOS doesn't auto-lock the Watch when you take it off your wrist;
-  see [`ios/README.md`](ios/README.md) for setup details.
+- **Apple Watch Companion Controller (`watchOS 10+`, `arm64`)**: Embedded automatically inside the
+  iOS/iPadOS build (and also published standalone as `rommulus-X.Y.Z-watchos-arm64.ipa` on
+  [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases)). Connects directly to RomMulus
+  on iPhone or iPad over Bluetooth Low Energy once **Settings → Apple Watch Controller** is enabled,
+  displaying a 90°-rotated landscape console-specific controller when a game launches (designed to
+  be held sideways by the watch straps). **Tip for the best off-wrist experience:** temporarily
+  disable **Wrist Detection** (**Watch Settings → Passcode → Wrist Detection → OFF**) so watchOS
+  doesn't auto-lock the Watch when you take it off your wrist; see [`ios/README.md`](ios/README.md)
+  for setup details.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
@@ -267,13 +299,13 @@ Maintainers can run the **Release builds** workflow
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) from the repository's Actions tab
 with a new `X.Y.Z` version. The workflow validates the version, builds the signed Android APK/AAB,
 the self-contained Linux x86_64 AppImage, the Windows x86_64 installer &amp; portable zip, the macOS
-Apple Silicon `.dmg`, the Universal iOS/iPadOS `.ipa`, and the Apple TV `.ipa` (all with SHA-256
-checksums), commits and tags `vX.Y.Z`, and publishes `rommulus-X.Y.Z-arm.apk`,
-`rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
+Apple Silicon `.dmg`, the Universal iOS/iPadOS `.ipa`, the Apple TV `.ipa`, and the Apple Watch
+`.ipa` (all with SHA-256 checksums), commits and tags `vX.Y.Z`, and publishes
+`rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
 `rommulus-X.Y.Z-windows-x86_64-setup.exe`, `rommulus-X.Y.Z-windows-x86_64.zip`,
-`rommulus-X.Y.Z-macos-arm64.dmg`, `rommulus-X.Y.Z-ios-arm64.ipa`,
-`rommulus-X.Y.Z-tvos-arm64.ipa`, and their `.sha256` checksum files to GitHub Releases. Upload the
-AAB to Google Play and use the APK for direct Android installation.
+`rommulus-X.Y.Z-macos-arm64.dmg`, `rommulus-X.Y.Z-ios-arm64.ipa`, `rommulus-X.Y.Z-tvos-arm64.ipa`,
+`rommulus-X.Y.Z-watchos-arm64.ipa`, and their `.sha256` checksum files to GitHub Releases. Upload
+the AAB to Google Play and use the APK for direct Android installation.
 
 ## Permissions
 
@@ -325,7 +357,7 @@ Several vendored cores carry their own copyleft or non-commercial terms; see the
 | Path | Description |
 | :--- | :--- |
 | [`app/`](app) | Android application (Compose + Leanback), including Android remote streaming and native libretro host |
-| [`ios/`](ios) | Universal iPhone &amp; iPad (`iOS 16+`) and Apple TV (`tvOS 17+`) SwiftUI apps, shared `RomMulusCore` Swift Package, C++17 libretro bridge, native tvOS Metal WebRTC streaming, and `.ipa` build/packaging scripts |
+| [`ios/`](ios) | Universal iPhone &amp; iPad (`iOS 16+`), Apple TV (`tvOS 17+`), and Apple Watch (`watchOS 10+`) SwiftUI apps, shared `RomMulusCore` &amp; `RomMulusWatchProtocol` Swift Packages, C++17 libretro bridge, native tvOS Metal WebRTC streaming, and `.ipa` build/packaging scripts |
 | [`desktop/`](desktop) | macOS (`arm64`), Windows &amp; Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming, Keychain/DPAPI/Secret Service storage, and Steam Deck support |
 | [`shared/`](shared) | Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and desktop |
 | [`native/`](native) | Shared native engine, CMake core definitions, and macOS/Windows/Linux SDL3 player (`native/player/`) |
