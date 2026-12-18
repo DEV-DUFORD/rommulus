@@ -9,10 +9,25 @@ struct RomGridView: View {
     @Environment(\.rommPalette) private var palette
     @State private var pushedRomId: Int64?
     @State private var screenId = "romgrid-\(UUID().uuidString)"
+    private let onNavigate: ((AppNavRoute) -> Void)?
     private let columns = [GridItem(.adaptive(minimum: 110, maximum: 165), spacing: 14, alignment: .top)]
 
-    init(container: AppContainer, title: String, query: RomQuery) {
+    init(
+        container: AppContainer,
+        title: String,
+        query: RomQuery,
+        onNavigate: ((AppNavRoute) -> Void)? = nil
+    ) {
         _vm = StateObject(wrappedValue: RomGridViewModel(container: container, title: title, query: query))
+        self.onNavigate = onNavigate
+    }
+
+    private func openGame(_ romId: Int64) {
+        if let onNavigate {
+            onNavigate(.gameDetail(romId: romId))
+        } else {
+            pushedRomId = romId
+        }
     }
 
     var body: some View {
@@ -37,7 +52,7 @@ struct RomGridView: View {
                         LazyVGrid(columns: columns, alignment: .center, spacing: 16) {
                             ForEach(vm.roms) { rom in
                                 Button {
-                                    pushedRomId = rom.id
+                                    openGame(rom.id)
                                 } label: {
                                     let isNative = CoreManifest.isNativelySupported(
                                         platformSlug: rom.platformSlug,
@@ -51,7 +66,7 @@ struct RomGridView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .gamepadFocusable(id: "grid-\(rom.id)", screenId: screenId) {
-                                    pushedRomId = rom.id
+                                    openGame(rom.id)
                                 }
                                 .onAppear {
                                     Task { await vm.loadMoreIfNeeded(currentItem: rom) }

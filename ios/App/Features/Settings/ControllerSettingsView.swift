@@ -4,6 +4,9 @@ import RomMulusCore
 struct ControllerSettingsView: View {
     @StateObject private var vm: ControllerSettingsViewModel
     @StateObject private var gamepadManager = PhysicalGamepadManager()
+    @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @Environment(\.dismiss) private var dismiss
+    @State private var screenId = "ctrl-settings-\(UUID().uuidString)"
 
     init(container: AppContainer) {
         _vm = StateObject(wrappedValue: ControllerSettingsViewModel(container: container))
@@ -90,5 +93,11 @@ struct ControllerSettingsView: View {
             }
         }
         .navigationTitle("Controllers")
+        .onAppear {
+            gamepadNavigator.pushScreen(screenId) { dismiss() }
+        }
+        .onDisappear {
+            gamepadNavigator.popScreen(screenId)
+        }
     }
 }

@@ -66,7 +66,8 @@ struct GameDetailView: View {
                         .foregroundStyle(palette.textSecondary)
                     Button("Retry") { Task { await vm.load() } }
                         .buttonStyle(.borderedProminent)
-                        .gamepadFocusable(id: "detail-retry", screenId: screenId, cornerRadius: 10) {
+                        .buttonBorderShape(.capsule)
+                        .gamepadFocusable(id: "detail-retry", screenId: screenId, shape: .capsule) {
                             Task { await vm.load() }
                         }
                 }
@@ -200,9 +201,10 @@ struct GameDetailView: View {
                             .padding(.vertical, 12)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .tint(palette.romm500)
                     .disabled(vm.downloadProgress != nil)
-                    .gamepadFocusable(id: "detail-play", screenId: screenId, cornerRadius: 12) {
+                    .gamepadFocusable(id: "detail-play", screenId: screenId, shape: .capsule) {
                         if vm.downloadProgress == nil {
                             Task { await vm.prepareAndLaunchNative() }
                         }
@@ -219,8 +221,9 @@ struct GameDetailView: View {
                             .padding(.vertical, 12)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .tint(.indigo)
-                    .gamepadFocusable(id: "detail-stream", screenId: screenId, cornerRadius: 12) {
+                    .gamepadFocusable(id: "detail-stream", screenId: screenId, shape: .capsule) {
                         vm.launchStream(multiplayer: false)
                     }
                 }
@@ -349,11 +352,11 @@ struct GameDetailView: View {
             .padding(.vertical, 11)
             .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(palette.isLight ? Color.white : palette.stageLo.opacity(0.68))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(accent.opacity(0.55), lineWidth: 1.25)
             )
             .shadow(color: Color.black.opacity(palette.isLight ? 0.08 : 0.25), radius: 3, y: 1)

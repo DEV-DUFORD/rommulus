@@ -2,6 +2,10 @@ import SwiftUI
 import RomMulusCore
 
 struct LicensesView: View {
+    @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @Environment(\.dismiss) private var dismiss
+    @State private var screenId = "licenses-\(UUID().uuidString)"
+
     private var libretroNotices: String {
         guard let url = Bundle.main.url(forResource: "libretro", withExtension: "txt"),
               let text = try? String(contentsOf: url, encoding: .utf8) else {
@@ -30,11 +34,20 @@ struct LicensesView: View {
             .padding(16)
         }
         .navigationTitle("Licenses")
+        .onAppear {
+            gamepadNavigator.pushScreen(screenId) { dismiss() }
+        }
+        .onDisappear {
+            gamepadNavigator.popScreen(screenId)
+        }
     }
 }
 
 struct SaveQuarantineView: View {
     @StateObject private var vm: SaveQuarantineViewModel
+    @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @Environment(\.dismiss) private var dismiss
+    @State private var screenId = "quarantine-\(UUID().uuidString)"
 
     init(container: AppContainer) {
         _vm = StateObject(wrappedValue: SaveQuarantineViewModel(container: container))
@@ -70,6 +83,12 @@ struct SaveQuarantineView: View {
             }
         }
         .navigationTitle("Save Quarantine")
-        .onAppear { vm.reload() }
+        .onAppear {
+            vm.reload()
+            gamepadNavigator.pushScreen(screenId) { dismiss() }
+        }
+        .onDisappear {
+            gamepadNavigator.popScreen(screenId)
+        }
     }
 }

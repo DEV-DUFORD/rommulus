@@ -9,6 +9,10 @@ enum AppNavRoute: Hashable {
     case romGridPlatform(platformId: Int64, title: String)
     case romGridCollection(collectionId: Int64, title: String)
     case settings
+    case biosConfiguration
+    case controllerSettings
+    case saveQuarantine
+    case licenses
 }
 
 /// Spatial 2D physical controller navigation coordinator for the iOS (iPhone & iPad) app shell.
@@ -27,6 +31,7 @@ final class AppGamepadNavigator: ObservableObject {
     @Published var activeTab: AppTab = .home {
         didSet {
             if oldValue != activeTab {
+                manuallyMovedScreens.remove("tab.\(activeTab.rawValue)")
                 reconcileFocusForActiveScreen()
             }
         }
@@ -133,18 +138,22 @@ final class AppGamepadNavigator: ObservableObject {
         let key = "\(screenId)::\(id)"
         targets[key] = FocusTarget(id: id, screenId: screenId, frame: frame, action: action)
         guard isActive && screenId == activeScreenId else { return }
-        if !manuallyMovedScreens.contains(screenId), let prefs = preferredInitialIds[screenId] {
-            for pref in prefs {
-                if targets["\(screenId)::\(pref)"] != nil {
-                    if focusedId != pref {
-                        focusedId = pref
-                        notifyScrollHandlers(screenId: screenId, targetId: pref)
+        if !manuallyMovedScreens.contains(screenId) {
+            if let prefs = preferredInitialIds[screenId] {
+                for pref in prefs {
+                    if targets["\(screenId)::\(pref)"] != nil {
+                        if focusedId != pref {
+                            focusedId = pref
+                            notifyScrollHandlers(screenId: screenId, targetId: pref)
+                        }
+                        return
                     }
-                    return
                 }
             }
-        }
-        if focusedId == nil {
+            // SwiftUI fires .onAppear bottom-up, so re-evaluate top-leftmost target as rows
+            // finish registering (without scrolling the page to the bottom during initial mount).
+            selectInitialTarget(on: screenId, scroll: false)
+        } else if focusedId == nil {
             selectInitialTarget(on: screenId)
         }
     }
@@ -285,12 +294,14 @@ final class AppGamepadNavigator: ObservableObject {
         }
     }
 
-    private func selectInitialTarget(on screenId: String) {
+    private func selectInitialTarget(on screenId: String, scroll: Bool = true) {
         if let prefs = preferredInitialIds[screenId] {
             for pref in prefs {
                 if targets["\(screenId)::\(pref)"] != nil {
                     focusedId = pref
-                    notifyScrollHandlers(screenId: screenId, targetId: pref)
+                    if scroll {
+                        notifyScrollHandlers(screenId: screenId, targetId: pref)
+                    }
                     return
                 }
             }
@@ -306,7 +317,9 @@ final class AppGamepadNavigator: ObservableObject {
             return
         }
         focusedId = first.id
-        notifyScrollHandlers(screenId: screenId, targetId: first.id)
+        if scroll {
+            notifyScrollHandlers(screenId: screenId, targetId: first.id)
+        }
     }
 
     private func moveFocus(_ dir: Direction) {
@@ -399,13 +412,34 @@ final class AppGamepadNavigator: ObservableObject {
 
 // MARK: - SwiftUI View Modifiers
 
+enum GamepadFocusShape {
+    case roundedRectangle(CGFloat)
+    case capsule
+}
+
 private struct GamepadFocusableModifier: ViewModifier {
     let id: String
     let screenId: String
-    let cornerRadius: CGFloat
+    let shape: GamepadFocusShape
     let action: () -> Void
 
     @EnvironmentObject private var navigator: AppGamepadNavigator
+
+    @ViewBuilder
+    private func focusOverlay(focused: Bool) -> some View {
+        switch shape {
+        case .roundedRectangle(let cornerRadius):
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(focused ? Color.cyan : Color.clear, lineWidth: 3)
+                .shadow(color: focused ? Color.cyan.opacity(0.65) : .clear, radius: 8)
+                .allowsHitTesting(false)
+        case .capsule:
+            Capsule(style: .continuous)
+                .stroke(focused ? Color.cyan : Color.clear, lineWidth: 3)
+                .shadow(color: focused ? Color.cyan.opacity(0.65) : .clear, radius: 8)
+                .allowsHitTesting(false)
+        }
+    }
 
     func body(content: Content) -> some View {
         let focused = navigator.isFocused(id, on: screenId)
@@ -423,12 +457,7 @@ private struct GamepadFocusableModifier: ViewModifier {
                         }
                 }
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(focused ? Color.cyan : Color.clear, lineWidth: 3)
-                    .shadow(color: focused ? Color.cyan.opacity(0.65) : .clear, radius: 8)
-                    .allowsHitTesting(false)
-            )
+            .overlay(focusOverlay(focused: focused))
             .scaleEffect(focused ? 1.03 : 1.0)
             .animation(.easeOut(duration: 0.12), value: focused)
             .onDisappear {
@@ -445,6 +474,26 @@ extension View {
         cornerRadius: CGFloat = 14,
         action: @escaping () -> Void
     ) -> some View {
-        modifier(GamepadFocusableModifier(id: id, screenId: screenId, cornerRadius: cornerRadius, action: action))
+        modifier(GamepadFocusableModifier(
+            id: id,
+            screenId: screenId,
+            shape: .roundedRectangle(cornerRadius),
+            action: action
+        ))
+    }
+
+    /// Registers a SwiftUI view as a spatial gamepad focus target with an explicit focus ring shape.
+    func gamepadFocusable(
+        id: String,
+        screenId: String,
+        shape: GamepadFocusShape,
+        action: @escaping () -> Void
+    ) -> some View {
+        modifier(GamepadFocusableModifier(
+            id: id,
+            screenId: screenId,
+            shape: shape,
+            action: action
+        ))
     }
 }

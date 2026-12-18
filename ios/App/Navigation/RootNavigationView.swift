@@ -29,6 +29,7 @@ struct RootNavigationView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var selectedTab: AppTab = .home
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var activeJoinStream: StreamLaunchRequest?
     @StateObject private var gamepadNavigator = AppGamepadNavigator()
     @State private var tabPaths: [AppTab: [AppNavRoute]] = [:]
@@ -45,6 +46,19 @@ struct RootNavigationView: View {
         var arr = tabPaths[selectedTab] ?? []
         arr.append(route)
         tabPaths[selectedTab] = arr
+        if horizontalSizeClass == .regular && columnVisibility != .detailOnly {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                columnVisibility = .detailOnly
+            }
+        }
+    }
+
+    private func selectSidebarTab(_ tab: AppTab) {
+        if selectedTab == tab {
+            tabPaths[tab] = []
+        } else {
+            selectedTab = tab
+        }
     }
 
     private func popCurrentRoute() -> Bool {
@@ -85,6 +99,9 @@ struct RootNavigationView: View {
         .onChange(of: selectedTab) { tab in
             gamepadNavigator.activeTab = tab
         }
+        .onChange(of: horizontalSizeClass) { _ in
+            configureGamepadNavigator()
+        }
         .onChange(of: activeJoinStream) { req in
             if req != nil {
                 gamepadNavigator.suspend(token: joinStreamSuspendToken)
@@ -103,14 +120,16 @@ struct RootNavigationView: View {
 
     private func configureGamepadNavigator() {
         gamepadNavigator.activeTab = selectedTab
-        let primaryTabs: [AppTab] = [.home, .platforms, .collections, .downloaded, .search]
+        let tabs: [AppTab] = horizontalSizeClass == .regular
+            ? AppTab.allCases
+            : [.home, .platforms, .collections, .downloaded, .search]
         gamepadNavigator.onSwitchTab = { delta in
             guard container.phase == .authenticated, activeJoinStream == nil else { return }
-            guard let idx = primaryTabs.firstIndex(of: selectedTab) else {
+            guard let idx = tabs.firstIndex(of: selectedTab) else {
                 selectedTab = .home
                 return
             }
-            selectedTab = primaryTabs[(idx + delta + primaryTabs.count) % primaryTabs.count]
+            selectedTab = tabs[(idx + delta + tabs.count) % tabs.count]
         }
         gamepadNavigator.onOpenSettings = {
             guard container.phase == .authenticated, activeJoinStream == nil else { return }
@@ -131,28 +150,30 @@ struct RootNavigationView: View {
         case .gameDetail(let romId):
             GameDetailView(container: container, romId: romId)
         case .romGridPlatform(let platformId, let title):
-            RomGridView(container: container, title: title, query: .byPlatform(platformId))
+            RomGridView(container: container, title: title, query: .byPlatform(platformId), onNavigate: pushRoute)
         case .romGridCollection(let collectionId, let title):
-            RomGridView(container: container, title: title, query: .byCollection(collectionId))
+            RomGridView(container: container, title: title, query: .byCollection(collectionId), onNavigate: pushRoute)
         case .settings:
-            SettingsView(container: container)
+            SettingsView(container: container, isRootTab: false, onNavigate: pushRoute)
+        case .biosConfiguration:
+            BiosConfigurationView(container: container)
+        case .controllerSettings:
+            ControllerSettingsView(container: container)
+        case .saveQuarantine:
+            SaveQuarantineView(container: container)
+        case .licenses:
+            LicensesView()
         }
     }
 
     @ViewBuilder
     private var authenticatedShell: some View {
         if horizontalSizeClass == .regular {
-            // iPad / wide layout: NavigationSplitView sidebar
-            NavigationSplitView {
-                List(AppTab.allCases, selection: Binding<AppTab?>(
-                    get: { selectedTab },
-                    set: { if let value = $0 { selectedTab = value } }
-                )) { tab in
-                    Label(tab.rawValue, systemImage: tab.iconName)
-                        .tag(tab)
-                }
-                .navigationTitle("RomMulus")
-                .listStyle(.sidebar)
+            // iPad / wide layout: NavigationSplitView with tap-only themed sidebar so UIKit's
+            // List(selection:) focus engine never steals controller D-Pad input, and auto-collapsing
+            // to .detailOnly whenever the user drills into a game or grid.
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                ipadSidebar
             } detail: {
                 NavigationStack(path: pathBinding(for: selectedTab)) {
                     tabContent(selectedTab)
@@ -205,6 +226,42 @@ struct RootNavigationView: View {
         }
     }
 
+    private var ipadSidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(AppTab.allCases) { tab in
+                    let isSelected = selectedTab == tab
+                    HStack(spacing: 12) {
+                        Image(systemName: tab.iconName)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(isSelected ? palette.romm300 : palette.textSecondary)
+                            .frame(width: 24)
+                        Text(tab.rawValue)
+                            .font(.body.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(isSelected ? palette.romm500.opacity(0.24) : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .onTapGesture {
+                        selectSidebarTab(tab)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+        }
+        .background(palette.stageLo.ignoresSafeArea())
+        .navigationTitle("RomMulus")
+    }
+
     @ToolbarContentBuilder
     private var settingsToolbarItem: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -232,7 +289,7 @@ struct RootNavigationView: View {
         case .search:
             SearchView(container: container, onNavigate: pushRoute)
         case .settings:
-            SettingsView(container: container)
+            SettingsView(container: container, isRootTab: true, onNavigate: pushRoute)
         }
     }
 

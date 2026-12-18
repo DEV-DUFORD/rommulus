@@ -42,7 +42,8 @@ struct DownloadedGamesView: View {
                                         .font(.caption.weight(.semibold))
                                 }
                                 .buttonStyle(.bordered)
-                                .gamepadFocusable(id: "dl-clear", screenId: screenId, cornerRadius: 10) {
+                                .buttonBorderShape(.capsule)
+                                .gamepadFocusable(id: "dl-clear", screenId: screenId, shape: .capsule) {
                                     showClearConfirmation = true
                                 }
                             }

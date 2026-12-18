@@ -4,7 +4,10 @@ import RomMulusCore
 
 struct BiosConfigurationView: View {
     @StateObject private var vm: BiosConfigurationViewModel
+    @EnvironmentObject private var gamepadNavigator: AppGamepadNavigator
+    @Environment(\.dismiss) private var dismiss
     @State private var showFileImporter = false
+    @State private var screenId = "bios-\(UUID().uuidString)"
 
     init(container: AppContainer, initialSystem: BiosSystem = .segacd) {
         _vm = StateObject(wrappedValue: BiosConfigurationViewModel(container: container, initialSystem: initialSystem))
@@ -100,6 +103,12 @@ struct BiosConfigurationView: View {
             if case .success(let url) = result {
                 vm.importLocalFile(url)
             }
+        }
+        .onAppear {
+            gamepadNavigator.pushScreen(screenId) { dismiss() }
+        }
+        .onDisappear {
+            gamepadNavigator.popScreen(screenId)
         }
         .task {
             await vm.load()

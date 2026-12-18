@@ -108,7 +108,8 @@ struct TvSettingsView: View {
                         }
                     }
 
-                    Text("RomMulus v0.5.1 (Apple TV)")
+                    let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.1"
+                    Text("RomMulus v\(appVersion) (Apple TV)")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
                         .padding(.top, 8)
