@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
+import GameController
 import os.log
 
 private let menuHoldLog = Logger(subsystem: "com.devduford.rommulus.tv", category: "MenuHold")
@@ -9,9 +10,13 @@ private let menuHoldLog = Logger(subsystem: "com.devduford.rommulus.tv", categor
 /// Paired with a no-op SwiftUI `.onExitCommand {}` on the full-screen game overlay (which tells
 /// tvOS PineBoard that `.menu` is handled so the system NEVER exits to the Apple TV Home Screen)
 /// and NEVER disabling SwiftUI's own Select/Button gesture recognizers:
-/// - Quick tap (< 1.2s): toggles Pause Menu.
-/// - Hold to completion (1.2s): fills the circular progress ring and invokes Save & Exit.
+/// - During gameplay (`!isPaused`), `.menu` presses synthesized by a physical extended game
+///   controller's `B` / `Start` / `Options` button are consumed silently (so they go strictly to
+///   the game and never pop open the Pause Menu or exit to the Apple TV Home Screen).
+/// - Quick tap on Siri Remote Back (< 1.2s) — or `B` while the Pause Menu is open — toggles Pause.
+/// - Hold Siri Remote Back to completion (1.2s): fills the circular progress ring and Saves & Exits.
 fileprivate final class TvMenuHoldGestureRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var isPaused: Bool = false
     var holdDuration: TimeInterval = 1.2
     var onProgressChanged: ((Double) -> Void)?
     var onTapMenu: (() -> Void)?
@@ -20,6 +25,7 @@ fileprivate final class TvMenuHoldGestureRecognizer: UIGestureRecognizer, UIGest
     private var holdStartDate: Date?
     private var displayLink: CADisplayLink?
     private var completedHold = false
+    private var swallowedGamepadPress = false
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
@@ -49,11 +55,35 @@ fileprivate final class TvMenuHoldGestureRecognizer: UIGestureRecognizer, UIGest
         return otherGestureRecognizer.allowedPressTypes != [menuRaw]
     }
 
+    private static func isExtendedGamepadBackOrMenuPressed() -> Bool {
+        for controller in GCController.controllers() {
+            guard let gp = controller.extendedGamepad else { continue }
+            let vendor = (controller.vendorName ?? "").lowercased()
+            if vendor.contains("keyboard") || vendor.contains("virtual") { continue }
+            if gp.buttonB.isPressed || gp.buttonB.value > 0.1
+                || gp.buttonMenu.isPressed || gp.buttonMenu.value > 0.1
+                || (gp.buttonOptions?.isPressed == true) {
+                return true
+            }
+        }
+        return false
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
         guard presses.contains(where: { $0.type == .menu }) else {
             state = .failed
             return
         }
+        // On tvOS with GCSupportsControllerUserInteraction, pressing B (or Start/Menu) on a
+        // physical extended gamepad synthesizes UIPress.PressType.menu. During active gameplay,
+        // consume it silently so PineBoard does not exit to the Apple TV Home Screen and the game
+        // receives B/Start cleanly without opening the Pause Menu.
+        if !isPaused && Self.isExtendedGamepadBackOrMenuPressed() {
+            swallowedGamepadPress = true
+            state = .began
+            return
+        }
+        swallowedGamepadPress = false
         menuHoldLog.info("Menu press began")
         state = .began
         beginHold()
@@ -61,6 +91,11 @@ fileprivate final class TvMenuHoldGestureRecognizer: UIGestureRecognizer, UIGest
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) {
         guard presses.contains(where: { $0.type == .menu }) else { return }
+        if swallowedGamepadPress {
+            swallowedGamepadPress = false
+            state = .ended
+            return
+        }
         let wasHolding = holdStartDate != nil
         let didComplete = completedHold
         stopTimer()
@@ -75,6 +110,7 @@ fileprivate final class TvMenuHoldGestureRecognizer: UIGestureRecognizer, UIGest
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) {
         guard presses.contains(where: { $0.type == .menu }) else { return }
+        swallowedGamepadPress = false
         stopTimer()
         holdStartDate = nil
         onProgressChanged?(0.0)
@@ -86,6 +122,7 @@ fileprivate final class TvMenuHoldGestureRecognizer: UIGestureRecognizer, UIGest
         stopTimer()
         holdStartDate = nil
         completedHold = false
+        swallowedGamepadPress = false
     }
 
     private func beginHold() {
@@ -150,6 +187,7 @@ struct TvMenuHoldDetector: UIViewRepresentable {
 
     private func configure(_ view: MenuHoldHostView) {
         view.setGameplayFocused(!isPaused)
+        view.recognizer.isPaused = isPaused
         view.recognizer.holdDuration = holdDuration
         view.recognizer.onProgressChanged = { p in
             DispatchQueue.main.async {
