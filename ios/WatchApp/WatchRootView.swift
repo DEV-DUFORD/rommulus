@@ -89,9 +89,12 @@ struct WatchRootView: View {
                 showOffWristTip = false
             }
         }
-        .onAppear {
+        .task {
             if !hasSeenOffWristTip {
-                showOffWristTip = true
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if !hasSeenOffWristTip {
+                    showOffWristTip = true
+                }
             }
         }
         .onChange(of: client.activeGame) { _, _ in
