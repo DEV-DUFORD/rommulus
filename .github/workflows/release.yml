@@ -361,7 +361,8 @@ jobs:
   windows-x86_64:
     name: Build Windows installer & portable zip
     needs: prepare
-    runs-on: windows-latest
+    environment: release-signing
+    runs-on: [self-hosted, Windows, X64, rommulus-trusted-windows]
     timeout-minutes: 90
     env:
       SDL_VERSION: 3.4.14
@@ -387,7 +388,25 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      - name: Check pre-installed MSYS2 UCRT64 toolchain
+        id: msys2-check
+        shell: pwsh
+        run: |
+          $required = @(
+            "C:\msys64\ucrt64\bin\gcc.exe",
+            "C:\msys64\ucrt64\bin\g++.exe",
+            "C:\msys64\ucrt64\bin\ccache.exe",
+            "C:\msys64\ucrt64\bin\cmake.exe",
+            "C:\msys64\ucrt64\bin\ninja.exe",
+            "C:\msys64\ucrt64\bin\nasm.exe",
+            "C:\msys64\ucrt64\bin\pkgconf.exe",
+            "C:\msys64\usr\bin\make.exe"
+          )
+          $ready = ($required | Where-Object { -not (Test-Path $_) }).Count -eq 0
+          "ready=$($ready.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Set up MSYS2 UCRT64 toolchain
+        if: steps.msys2-check.outputs.ready != 'true'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
@@ -405,16 +424,16 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .ccache
-          key: windows-ccache-ucrt64-${{ needs.prepare.outputs.source_sha }}
+          key: trusted-windows-ccache-ucrt64-${{ needs.prepare.outputs.source_sha }}
           restore-keys: |
-            windows-ccache-ucrt64-
+            trusted-windows-ccache-ucrt64-
 
       - name: Restore cached SDL3
         id: sdl-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/sdl-install
-          key: windows-sdl3-${{ env.SDL_VERSION }}-ucrt64-static-v1
+          key: trusted-windows-sdl3-${{ env.SDL_VERSION }}-ucrt64-static-v1
 
       - name: Build static SDL3
         if: steps.sdl-cache.outputs.cache-hit != 'true'
@@ -422,6 +441,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+          $jobs = [Math]::Max(2, [Environment]::ProcessorCount)
           $archive = Join-Path $env:RUNNER_TEMP "SDL3-$env:SDL_VERSION.tar.gz"
           $srcDir = Join-Path $env:RUNNER_TEMP "sdl3-src"
           New-Item -ItemType Directory -Force -Path $srcDir | Out-Null
@@ -435,7 +455,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache `
             "-DCMAKE_INSTALL_PREFIX=$sdlInstall" `
             -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
-          cmake --build build/sdl -j 4
+          cmake --build build/sdl -j $jobs
           cmake --install build/sdl
           Remove-Item -Recurse -Force build/sdl, $srcDir, $archive -ErrorAction SilentlyContinue
 
@@ -444,6 +464,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+          $jobs = [Math]::Min(8, [Math]::Max(2, [Environment]::ProcessorCount))
+          $subJobs = [Math]::Min(6, [Math]::Max(2, [int]([Environment]::ProcessorCount / 2)))
           ccache -z
           $sdlInstall = ($env:GITHUB_WORKSPACE -replace '\\', '/') + "/build/sdl-install"
           cmake -S native/player -B build/player -G Ninja `
@@ -451,9 +473,9 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache `
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
             "-DCMAKE_PREFIX_PATH=$sdlInstall" `
-            -DDOLPHIN_BUILD_PARALLEL_JOBS=2 `
-            -DLRPS2_BUILD_PARALLEL_JOBS=2
-          cmake --build build/player -j 4
+            "-DDOLPHIN_BUILD_PARALLEL_JOBS=$subJobs" `
+            "-DLRPS2_BUILD_PARALLEL_JOBS=$subJobs"
+          cmake --build build/player -j $jobs
           ccache -s
 
       - name: Apply desktop release version
@@ -473,6 +495,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           .\gradlew.bat --no-daemon -c settings-desktop-only.gradle.kts :desktop:jar :desktop:copyRuntimeClasspath
+          Remove-Item -Recurse -Force build/runtime -ErrorAction SilentlyContinue
           $jlink = Join-Path (Split-Path (Get-Command java).Source) "jlink.exe"
           & $jlink `
             --add-modules java.base,java.datatransfer,java.desktop,java.logging,java.management,java.naming,java.net.http,java.prefs,java.sql,java.xml,jdk.crypto.ec,jdk.unsupported `
