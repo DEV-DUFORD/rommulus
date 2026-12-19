@@ -50,6 +50,7 @@ final class AppGamepadNavigator: ObservableObject {
     private var preferredInitialIds: [String: [String]] = [:]
     private var manuallyMovedScreens = Set<String>()
     private var suspensionTokens = Set<UUID>()
+    private var isStarted = false
 
     private var prevA = false
     private var prevB = false
@@ -75,7 +76,19 @@ final class AppGamepadNavigator: ObservableObject {
     }
 
     func start() {
-        guard pollTimer == nil else { return }
+        isStarted = true
+        guard !isSuspended else { return }
+        startTimerIfNeeded()
+    }
+
+    func stop() {
+        isStarted = false
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func startTimerIfNeeded() {
+        guard isStarted, !isSuspended, pollTimer == nil else { return }
         haptic.prepare()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -84,19 +97,17 @@ final class AppGamepadNavigator: ObservableObject {
         }
     }
 
-    func stop() {
-        pollTimer?.invalidate()
-        pollTimer = nil
-    }
-
     func suspend(token: UUID) {
         suspensionTokens.insert(token)
+        pollTimer?.invalidate()
+        pollTimer = nil
         resetInputEdges()
     }
 
     func resume(token: UUID) {
         suspensionTokens.remove(token)
         resetInputEdges()
+        startTimerIfNeeded()
     }
 
     func pushScreen(_ screenId: String, preferredInitialIds: [String] = [], onBack: (() -> Void)? = nil) {

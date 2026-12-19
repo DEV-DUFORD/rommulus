@@ -772,7 +772,6 @@ struct StreamingView: View {
 
                 // Assign distinct ports 0..<4 across physical gamepads and connected Apple Watch.
                 let activePhysical = snaps.compactMap { ($0?.connected == true) ? $0 : nil }
-                watchHost.updatePhysicalControllerCount(activePhysical.count)
                 if watchHost.isConnected {
                     let watchPort = min(max(0, watchHost.assignedPort - 1), 3)
                     let watchButtons = WatchRetroPadBit.w3cButtons(fromRetroPadMask: watchHost.currentRetroPadMask)

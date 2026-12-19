@@ -496,7 +496,6 @@ struct EmulationView: View {
                 let watchPort = min(max(0, watchHost.assignedPort - 1), 3)
                 let watchMask = Int32(watchHost.currentRetroPadMask)
                 let activePhysical = snapshots.compactMap { ($0?.connected == true) ? $0 : nil }
-                watchHost.updatePhysicalControllerCount(activePhysical.count)
 
                 var physIdx = 0
                 for port in 0..<4 {
