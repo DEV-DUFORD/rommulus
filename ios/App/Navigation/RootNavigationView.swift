@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import GameController
 import RomMulusCore
 
 enum AppTab: String, CaseIterable, Identifiable {
@@ -28,10 +30,15 @@ struct RootNavigationView: View {
     @Environment(\.rommPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    @AppStorage("ios.enableWatchController") private var enableWatchController: Bool = false
     @State private var selectedTab: AppTab = .home
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var activeJoinStream: StreamLaunchRequest?
     @StateObject private var gamepadNavigator = AppGamepadNavigator()
+    @StateObject private var watchHost = WatchControllerHost(
+        hostName: UIDevice.current.name,
+        hostPlatform: UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS"
+    )
     @State private var tabPaths: [AppTab: [AppNavRoute]] = [:]
     @State private var joinStreamSuspendToken = UUID()
 
@@ -92,9 +99,12 @@ struct RootNavigationView: View {
             }
         }
         .environmentObject(gamepadNavigator)
+        .environmentObject(watchHost)
+        .watchPairBanner(watchHost)
         .fullScreenCover(item: $activeJoinStream) { request in
             StreamingView(container: container, launchRequest: request)
                 .environmentObject(gamepadNavigator)
+                .environmentObject(watchHost)
         }
         .onChange(of: selectedTab) { tab in
             gamepadNavigator.activeTab = tab
@@ -112,10 +122,38 @@ struct RootNavigationView: View {
         .onAppear {
             configureGamepadNavigator()
             gamepadNavigator.start()
+            syncWatchAvailablePorts()
+            if enableWatchController {
+                watchHost.startAdvertising()
+            }
+        }
+        .onChange(of: enableWatchController) { enabled in
+            if enabled {
+                syncWatchAvailablePorts()
+                watchHost.startAdvertising()
+            } else {
+                watchHost.stopAdvertising()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+            syncWatchAvailablePorts()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+            syncWatchAvailablePorts()
         }
         .onDisappear {
             gamepadNavigator.stop()
+            watchHost.stopAdvertising()
         }
+    }
+
+    private func syncWatchAvailablePorts() {
+        let physicalCount = GCController.controllers().filter { controller in
+            guard controller.extendedGamepad != nil else { return false }
+            let vendor = (controller.vendorName ?? "").lowercased()
+            return !vendor.contains("keyboard") && !vendor.contains("virtual")
+        }.count
+        watchHost.updatePhysicalControllerCount(physicalCount)
     }
 
     private func configureGamepadNavigator() {

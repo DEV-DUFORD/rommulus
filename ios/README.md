@@ -15,6 +15,23 @@ Native Universal iPhone + iPad (`RomMulus`, iOS 16.0+) and Apple TV (`RomMulusTV
   - PlayStation (PS1), N64, GameCube, PS2, Wii, Dreamcast, 3DS, PSP, and other modern systems are supported via RomM Remote Container Streaming.
 - **`App/`**: Universal iPhone/iPad SwiftUI UI with adaptive `TabView`/`NavigationSplitView`, Metal emulator shader view (Sharp Filter, Integer Scaling, Anti-Aliased CRT Scanlines), multi-touch chording virtual controller overlay + orientation-aware Touch Layout Editor, `GCController` multi-gamepad support (ports 1–4), and `WKWebView` RomM Container Streaming with W3C Gamepad API injection (including Xbox 360 virtual touch controls) and Live Multiplayer port management.
 - **`TvApp/`**: 10-foot Apple TV (`tvOS 17.0+`) Focus-Engine SwiftUI app (`com.devduford.rommulus`, unified Universal Purchase bundle ID with iOS/iPadOS) sharing `RomMulusCore`, `RommLibretroBridge`, `MetalEmulatorView`, `PhysicalGamepadManager`, and all 11 tvOS libretro `.framework` cores, plus **native hardware-accelerated Selkies WebRTC streaming** (`WebRTC.xcframework` + custom Metal YUV `WebRTCMetalRenderer` + WebRTC DataChannel `GCController` ports 1–4 + `ws/room` Live Multiplayer — no `WKWebView` needed on tvOS).
+- **`WatchApp/`**: Standalone Apple Watch (`watchOS 10.0+`) companion remote controller (`com.devduford.rommulus.watchkitapp`) that connects directly to RomMulus on iPhone or iPad over Bluetooth Low Energy (`CoreBluetooth`) with zero Wi-Fi or relay required. Displays a 90° landscape console-specific on-screen controller automatically when a game launches (rotated so you can hold the watch sideways by the straps), with configurable orientation, Taptic **Vibrate on Press**, and in-game non-blocking pairing banners.
+
+## Installing & Using the Apple Watch Companion App
+
+### Installation
+1. **Enable Developer Mode on Apple Watch** (required for sideloaded / Xcode builds): Open **Watch Settings → Privacy & Security → Developer Mode → ON**, tap **Restart**, and confirm after reboot.
+2. **Install the Watch app**:
+   - **Pre-built `.ipa` (Sideloadly / Xcode)**: Download `rommulus-0.5.2-watchos-arm64.ipa` from the [`v0.5.2-beta-1` pre-release](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1) and install it directly onto your paired Apple Watch using Sideloadly or Xcode (`Devices and Simulators` / `xcrun devicectl device install app`). *(Note: while `RomMulusWatch.app` is also embedded inside `RomMulus.app/Watch/` for App Store & TestFlight automatic delivery, iOS's **Watch** app blocks installing development-signed personal-team companion apps over companion sync — installing the watch `.ipa` directly or running from Xcode avoids that.)*
+   - **From source in Xcode**: Open `ios/RomMulus.xcodeproj`, select the **`RomMulusWatch`** scheme, choose your paired Apple Watch as the destination, select your Apple Development Team under **Signing & Capabilities**, and press **Run**.
+
+### Pairing & Off-Wrist Tips
+- **Enable on iPhone / iPad first**: Open RomMulus → **Settings → Configuration → Apple Watch Controller** and toggle it **ON** (off by default so Bluetooth permission is never requested until you opt in).
+- **Connect**: Open **RomMulus** on your Watch and tap **Connect**, then tap **Connect** on the floating top banner on your iPhone or iPad (works from the library or mid-game without interrupting playback).
+- **Best off-wrist strap-grip experience**:
+  - **Disable Wrist Detection** while playing (**Watch Settings → Passcode → Wrist Detection → OFF**, or in the iPhone **Watch** app under **Passcode**). Otherwise watchOS will automatically lock the Watch to the passcode screen a few seconds after you take it off your wrist. *(Note: disabling Wrist Detection temporarily pauses Apple Pay and background health tracking until you turn it back on.)*
+  - Set **Watch Settings → Display & Brightness → Wake Duration → Wake for 70 Seconds** and **Settings → General → Return to Clock → RomMulus → After 1 Hour**.
+- **In-app Watch Settings (gear icon)**: Switch **Layout** mid-game (`Auto`, `2-Button`, `GBA`, `4-Button`, `6-Button`, `Streaming`), toggle **Floating D-Pad**, flip **Orientation** (`Landscape 90°`, `Landscape 270°`, `Portrait`), toggle Taptic **Vibrate on Press**, choose **Player Port (`P1`–`P4`)** for local co-op, or **Disconnect**.
 
 ## Prerequisites
 
@@ -48,4 +65,4 @@ make cores-tvos-sim fetch-tvos-webrtc test-tvos-sim
 make cores-tvos-device
 ```
 
-To run on a physical iPhone, iPad, or Apple TV, open `ios/RomMulus.xcodeproj` in Xcode, select the `RomMulus` or `RomMulusTV` scheme, select your Apple Development Team under **Signing & Capabilities**, and press **Run**.
+To run on a physical iPhone, iPad, Apple TV, or Apple Watch, open `ios/RomMulus.xcodeproj` in Xcode, select the `RomMulus`, `RomMulusTV`, or `RomMulusWatch` scheme, select your Apple Development Team under **Signing & Capabilities**, and press **Run**.
