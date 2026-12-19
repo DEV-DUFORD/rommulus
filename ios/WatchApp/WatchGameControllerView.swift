@@ -358,21 +358,29 @@ private struct WatchDPadView: View {
 
     private func maskForPoint(_ point: CGPoint, size: CGFloat) -> UInt32 {
         let center = CGPoint(x: size / 2, y: size / 2)
-        let dx = point.x - center.x
-        let dy = point.y - center.y
-        let deadzone = size * 0.11
-        let dist = hypot(dx, dy)
-        guard dist >= deadzone else { return 0 }
-
-        var mask: UInt32 = 0
-        // Allow diagonals when angle is within ~22.5..67.5 degrees of axes.
-        let angle = atan2(dy, dx) * 180 / .pi // -180..180
-        if angle > -157.5 && angle < -22.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.up) }
-        if angle > 22.5 && angle < 157.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.down) }
-        if abs(angle) > 112.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.left) }
-        if abs(angle) < 67.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.right) }
-        return mask
+        return watchDpadMask(
+            dx: point.x - center.x,
+            dy: point.y - center.y,
+            deadzone: size * 0.16
+        )
     }
+}
+
+/// Maps a 2D touch/drag vector to a RetroPad D-Pad bitmask using generous +/-30 deg (60 deg wide)
+/// cardinal zones and intentional 30 deg diagonal corners (30..60 deg) to prevent accidental
+/// diagonals on small Watch screens (matching and tightening iOS TouchControllerOverlayView).
+private func watchDpadMask(dx: CGFloat, dy: CGFloat, deadzone: CGFloat) -> UInt32 {
+    let dist = hypot(dx, dy)
+    guard dist >= deadzone else { return 0 }
+
+    let angleDeg = atan2(dy, dx) * 180.0 / .pi // -180..180 (0=Right, 90=Down, -90=Up)
+    let absAngle = abs(angleDeg)
+    var mask: UInt32 = 0
+    if absAngle <= 60.0 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.right) }
+    if absAngle >= 120.0 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.left) }
+    if angleDeg >= 30.0 && angleDeg <= 150.0 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.down) }
+    if angleDeg <= -30.0 && angleDeg >= -150.0 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.up) }
+    return mask
 }
 
 /// Touch-down-anchored floating thumbstick D-Pad: wherever the left thumb lands becomes the center
@@ -440,17 +448,7 @@ private struct WatchFloatingDPadView: View {
                         thumbOffset = CGSize(width: dx, height: dy)
                     }
 
-                    guard dist >= deadzone else {
-                        onMaskChanged(0)
-                        return
-                    }
-                    var mask: UInt32 = 0
-                    let angle = atan2(dy, dx) * 180 / .pi
-                    if angle > -157.5 && angle < -22.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.up) }
-                    if angle > 22.5 && angle < 157.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.down) }
-                    if abs(angle) > 112.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.left) }
-                    if abs(angle) < 67.5 { mask |= WatchRetroPadBit.mask(for: WatchRetroPadBit.right) }
-                    onMaskChanged(mask)
+                    onMaskChanged(watchDpadMask(dx: dx, dy: dy, deadzone: deadzone))
                 }
                 .onEnded { _ in
                     anchor = nil
