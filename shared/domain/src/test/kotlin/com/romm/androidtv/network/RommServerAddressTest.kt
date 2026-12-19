@@ -340,6 +340,20 @@ class RommServerAddressTest {
         }
 
         @Test
+        fun `tailscale address http accepted`() {
+            assertThat(valid("http://100.64.0.1:8095").scheme).isEqualTo("http")
+            assertThat(valid("http://100.127.255.254:8095").scheme).isEqualTo("http")
+            assertThat(valid("http://nas.example.ts.net:8095").scheme).isEqualTo("http")
+        }
+
+        @Test
+        fun `public addresses next to the tailscale range stay rejected`() {
+            assertThat(invalid("http://100.63.255.255")).isEqualTo(InvalidReason.INSECURE_PUBLIC_HTTP)
+            assertThat(invalid("http://100.128.0.1")).isEqualTo(InvalidReason.INSECURE_PUBLIC_HTTP)
+            assertThat(invalid("http://ts.net.example.com")).isEqualTo(InvalidReason.INSECURE_PUBLIC_HTTP)
+        }
+
+        @Test
         fun `dot local hostname http accepted`() {
             assertThat(valid("http://romm.local").origin).isEqualTo("http://romm.local")
         }
