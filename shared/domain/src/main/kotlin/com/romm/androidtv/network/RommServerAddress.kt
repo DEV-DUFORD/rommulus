@@ -56,9 +56,7 @@ enum class AddressClassification {
  * objects, no I/O).
  *
  * Policy: HTTPS is accepted for any valid host; HTTP is accepted only for
- * private-network hosts (loopback, RFC1918, link-local, ULA, `.local`, and
- * Tailscale's 100.64.0.0/10 and `.ts.net`, whose traffic is already encrypted
- * by the tunnel). Public HTTP
+ * private-LAN hosts (loopback, RFC1918, link-local, ULA, `.local`). Public HTTP
  * is rejected as [InvalidReason.INSECURE_PUBLIC_HTTP]. HTTPS is never silently
  * downgraded to HTTP.
  */
@@ -181,7 +179,6 @@ object RommServerAddress {
     private fun isPrivateLanHost(host: String): Boolean = when {
         host.equals("localhost", ignoreCase = true) -> true
         host.endsWith(".local", ignoreCase = true) -> true
-        host.endsWith(".ts.net", ignoreCase = true) -> true          // Tailscale MagicDNS
         host.contains(':') -> isPrivateIpv6(host)
         host.matches(IPV4_LITERAL_REGEX) -> isPrivateIpv4(host)
         else -> false
@@ -195,7 +192,6 @@ object RommServerAddress {
             a == 10 ||                                            // RFC1918 10/8
             (a == 172 && b in 16..31) ||                          // RFC1918 172.16/12
             (a == 192 && b == 168) ||                             // RFC1918 192.168/16
-            (a == 100 && b in 64..127) ||                         // RFC6598 100.64/10 (Tailscale)
             (a == 169 && b == 254)                                // IPv4 link-local 169.254/16
     }
 
