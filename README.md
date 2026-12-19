@@ -48,6 +48,14 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 > [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution and GPU
 > notes.
 
+> [!IMPORTANT]
+> **Apple builds (`iPhone`, `iPad`, `Apple TV`, and `Apple Watch`) are currently in Preview**:
+> Because these platforms run on a brand-new native Swift/Metal codebase, initial `.ipa` preview
+> builds are published under the
+> [**`v0.5.2-beta-1` beta pre-release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)
+> rather than `Latest` while we gather testing feedback. Please grab the Apple `.ipa` artifacts from
+> that beta release and report any issues you hit!
+
 ## Screenshots
 
 <table>
@@ -194,24 +202,26 @@ Pre-built binaries are published on
 [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) and
 [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases):
 
-- **iPhone &amp; iPad (`iOS 16+` / `iPadOS 16+`, Universal `arm64`)**: Download
-  `rommulus-X.Y.Z-ios-arm64.ipa` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases)
+- **iPhone &amp; iPad (`iOS 16+` / `iPadOS 16+`, Universal `arm64` — *Preview*)**: Download
+  `rommulus-0.5.2-ios-arm64.ipa` from the
+  [**`v0.5.2-beta-1` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)
   and sideload with AltStore, SideStore, Sideloadly, or Xcode (bundles all 11 App Store-compliant
   non-JIT libretro cores, Metal rendering, multi-touch chording controls, full-app controller
   navigation, and `WKWebView` container streaming).
-- **Apple TV (`tvOS 17+`, `arm64`)**: Download `rommulus-X.Y.Z-tvos-arm64.ipa` from
-  [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases) and sideload with Sideloadly or
-  Xcode (bundles all 11 tvOS libretro cores plus native hardware-accelerated Metal WebRTC remote
-  container streaming).
-- **Apple Watch Companion Controller (`watchOS 10+`, `arm64`)**: Embedded automatically inside the
-  iOS/iPadOS build (and also published standalone as `rommulus-X.Y.Z-watchos-arm64.ipa` on
-  [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases)). Connects directly to RomMulus
-  on iPhone or iPad over Bluetooth Low Energy once **Settings → Apple Watch Controller** is enabled,
-  displaying a 90°-rotated landscape console-specific controller when a game launches (designed to
-  be held sideways by the watch straps). **Tip for the best off-wrist experience:** temporarily
-  disable **Wrist Detection** (**Watch Settings → Passcode → Wrist Detection → OFF**) so watchOS
-  doesn't auto-lock the Watch when you take it off your wrist; see [`ios/README.md`](ios/README.md)
-  for setup details.
+- **Apple TV (`tvOS 17+`, `arm64` — *Preview*)**: Download `rommulus-0.5.2-tvos-arm64.ipa` from the
+  [**`v0.5.2-beta-1` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)
+  and sideload with Sideloadly or Xcode (bundles all 11 tvOS libretro cores plus native
+  hardware-accelerated Metal WebRTC remote container streaming).
+- **Apple Watch Companion Controller (`watchOS 10+`, `arm64` — *Preview*)**: Embedded automatically
+  inside the iOS/iPadOS build (and also published standalone as `rommulus-0.5.2-watchos-arm64.ipa`
+  on the
+  [**`v0.5.2-beta-1` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)).
+  Connects directly to RomMulus on iPhone or iPad over Bluetooth Low Energy once **Settings → Apple
+  Watch Controller** is enabled, displaying a 90°-rotated landscape console-specific controller when
+  a game launches (designed to be held sideways by the watch straps). **Tip for the best off-wrist
+  experience:** temporarily disable **Wrist Detection** (**Watch Settings → Passcode → Wrist
+  Detection → OFF**) so watchOS doesn't auto-lock the Watch when you take it off your wrist; see
+  [`ios/README.md`](ios/README.md) for setup details.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).

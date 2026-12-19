@@ -689,11 +689,11 @@ jobs:
             fi
           done
 
-      - name: Run RomMulusCore unit tests
+      - name: Run RomMulusCore & WatchProtocol unit tests
         run: |
           set -euo pipefail
           cd ios/Packages/RomMulusCore
-          swift test --filter RomMulusCoreTests
+          swift test
 
       - name: Restore cached iOS native engine & libretro cores
         id: ios-cores-cache
@@ -713,6 +713,8 @@ jobs:
           set -euo pipefail
           plutil -replace CFBundleShortVersionString -string "$VERSION" ios/App/Info.plist
           plutil -replace CFBundleVersion -string "$VERSION_CODE" ios/App/Info.plist
+          plutil -replace CFBundleShortVersionString -string "$VERSION" ios/WatchApp/Info.plist
+          plutil -replace CFBundleVersion -string "$VERSION_CODE" ios/WatchApp/Info.plist
           (
             cd ios
             xcodegen generate
