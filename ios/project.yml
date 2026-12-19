@@ -1,0 +1,267 @@
+name: RomMulus
+options:
+  bundleIdPrefix: com.devduford
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+schemes:
+  RomMulus:
+    build:
+      targets:
+        RomMulus: all
+        RomMulusTests: [test]
+    test:
+      targets:
+        - RomMulusTests
+  RomMulusTV:
+    build:
+      targets:
+        RomMulusTV: all
+        RomMulusTVTests: [test]
+    test:
+      targets:
+        - RomMulusTVTests
+
+packages:
+  RomMulusCore:
+    path: Packages/RomMulusCore
+
+targets:
+  RomMulus:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: App
+        excludes:
+          - Tests
+          - Info.plist
+      - path: Native/Bridge/RommLibretroBridge.h
+      - path: Native/Bridge/RommLibretroBridge.mm
+      - path: Native/Bridge/RomMulus-Bridging-Header.h
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.devduford.rommulus
+        PRODUCT_NAME: RomMulus
+        INFOPLIST_FILE: App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Native/Bridge/RomMulus-Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
+        CLANG_CXX_LIBRARY: "libc++"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Native/Bridge"
+          - "$(SRCROOT)/../native/engine/include"
+          - "$(SRCROOT)/../native/engine/src"
+          - "$(SRCROOT)/../third_party/libretro"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lc++"
+      configs:
+        Debug:
+          LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/simulator"
+          LIBRARY_SEARCH_PATHS[sdk=iphoneos*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/device"
+          OTHER_LDFLAGS[sdk=iphonesimulator*]:
+            - "$(inherited)"
+            - "-lromm_engine_ios"
+            - "-lc++"
+          OTHER_LDFLAGS[sdk=iphoneos*]:
+            - "$(inherited)"
+            - "-lromm_engine_ios"
+            - "-lc++"
+        Release:
+          LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/simulator"
+          LIBRARY_SEARCH_PATHS[sdk=iphoneos*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/device"
+          OTHER_LDFLAGS[sdk=iphonesimulator*]:
+            - "$(inherited)"
+            - "-lromm_engine_ios"
+            - "-lc++"
+          OTHER_LDFLAGS[sdk=iphoneos*]:
+            - "$(inherited)"
+            - "-lromm_engine_ios"
+            - "-lc++"
+    dependencies:
+      - package: RomMulusCore
+      - sdk: AVFoundation.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: GameController.framework
+      - sdk: WebKit.framework
+      - sdk: AVKit.framework
+      - sdk: Security.framework
+      - sdk: CoreImage.framework
+    postCompileScripts:
+      - name: Embed Vendored Libretro Core Frameworks
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
+            SRC_FW_DIR="${SRCROOT}/Native/prebuilt/simulator/Frameworks"
+          else
+            SRC_FW_DIR="${SRCROOT}/Native/prebuilt/device/Frameworks"
+          fi
+          DST_FW_DIR="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+          mkdir -p "${DST_FW_DIR}"
+          if [ -d "${SRC_FW_DIR}" ]; then
+            for fw in "${SRC_FW_DIR}"/*.framework; do
+              [ -d "${fw}" ] || continue
+              name="$(basename "${fw}")"
+              rm -rf "${DST_FW_DIR}/${name}"
+              cp -R "${fw}" "${DST_FW_DIR}/${name}"
+              if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ] && [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ]; then
+                /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY}" --timestamp=none "${DST_FW_DIR}/${name}"
+              fi
+            done
+          else
+            echo "warning: Prebuilt core frameworks not found at ${SRC_FW_DIR}. Run ./scripts/build-ios-cores.sh first."
+          fi
+
+  RomMulusTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: App/Tests
+    dependencies:
+      - target: RomMulus
+      - package: RomMulusCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.devduford.rommulus.tests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+
+  RomMulusTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: TvApp
+        excludes:
+          - Tests
+          - Info.plist
+      - path: App/Theme/RommPalette.swift
+      - path: App/Theme/RommAsyncImage.swift
+      - path: App/Features/Emulation/MetalEmulatorView.swift
+      - path: App/Features/Emulation/PhysicalGamepadManager.swift
+      - path: App/Resources/Licenses/libretro.txt
+      - path: App/Resources/PrivacyInfo.xcprivacy
+      - path: Native/Bridge/RommLibretroBridge.h
+      - path: Native/Bridge/RommLibretroBridge.mm
+      - path: Native/Bridge/RomMulus-Bridging-Header.h
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.devduford.rommulus
+        PRODUCT_NAME: RomMulusTV
+        INFOPLIST_FILE: TvApp/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Native/Bridge/RomMulus-Bridging-Header.h
+        CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
+        CLANG_CXX_LIBRARY: "libc++"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Native/Bridge"
+          - "$(SRCROOT)/../native/engine/include"
+          - "$(SRCROOT)/../native/engine/src"
+          - "$(SRCROOT)/../third_party/libretro"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lc++"
+      configs:
+        Debug:
+          LIBRARY_SEARCH_PATHS[sdk=appletvsimulator*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/tvos-simulator"
+          LIBRARY_SEARCH_PATHS[sdk=appletvos*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/tvos-device"
+          OTHER_LDFLAGS[sdk=appletvsimulator*]:
+            - "$(inherited)"
+            - "-lromm_engine_tvos"
+            - "-lc++"
+          OTHER_LDFLAGS[sdk=appletvos*]:
+            - "$(inherited)"
+            - "-lromm_engine_tvos"
+            - "-lc++"
+        Release:
+          LIBRARY_SEARCH_PATHS[sdk=appletvsimulator*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/tvos-simulator"
+          LIBRARY_SEARCH_PATHS[sdk=appletvos*]:
+            - "$(inherited)"
+            - "$(SRCROOT)/Native/prebuilt/tvos-device"
+          OTHER_LDFLAGS[sdk=appletvsimulator*]:
+            - "$(inherited)"
+            - "-lromm_engine_tvos"
+            - "-lc++"
+          OTHER_LDFLAGS[sdk=appletvos*]:
+            - "$(inherited)"
+            - "-lromm_engine_tvos"
+            - "-lc++"
+    dependencies:
+      - package: RomMulusCore
+      - framework: Native/prebuilt/WebRTC.xcframework
+        embed: true
+      - sdk: AVFoundation.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: GameController.framework
+      - sdk: AVKit.framework
+      - sdk: Security.framework
+      - sdk: CoreImage.framework
+    postCompileScripts:
+      - name: Embed Vendored tvOS Libretro Core Frameworks
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          if [ "${PLATFORM_NAME}" = "appletvsimulator" ]; then
+            SRC_FW_DIR="${SRCROOT}/Native/prebuilt/tvos-simulator/Frameworks"
+          else
+            SRC_FW_DIR="${SRCROOT}/Native/prebuilt/tvos-device/Frameworks"
+          fi
+          DST_FW_DIR="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+          mkdir -p "${DST_FW_DIR}"
+          if [ -d "${SRC_FW_DIR}" ]; then
+            for fw in "${SRC_FW_DIR}"/*.framework; do
+              [ -d "${fw}" ] || continue
+              name="$(basename "${fw}")"
+              rm -rf "${DST_FW_DIR}/${name}"
+              cp -R "${fw}" "${DST_FW_DIR}/${name}"
+              if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ] && [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ]; then
+                /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY}" --timestamp=none "${DST_FW_DIR}/${name}"
+              fi
+            done
+          else
+            echo "warning: Prebuilt tvOS core frameworks not found at ${SRC_FW_DIR}. Run ./scripts/build-tvos-cores.sh first."
+          fi
+
+  RomMulusTVTests:
+    type: bundle.unit-test
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: TvApp/Tests
+    dependencies:
+      - target: RomMulusTV
+      - package: RomMulusCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.devduford.rommulus.tv.tests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES

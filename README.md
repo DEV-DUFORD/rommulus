@@ -5,7 +5,7 @@
 <h1 align="center">RomMulus</h1>
 
 <p align="center">
-  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on Android TV, phones, tablets, macOS, Windows, Linux, and Steam Deck.</strong>
+  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
 </p>
 
 <p align="center">
@@ -38,12 +38,14 @@ vendored libretro cores, or **stream modern consoles** (PS2, GameCube, Wii, Drea
 more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Multiplayer**.
 
 > [!NOTE]
-> RomMulus supports ARM-based Android TV devices, Android phones/tablets/foldables (`armeabi-v7a`
-> and `arm64-v8a`), **macOS Apple Silicon (`arm64`)** (self-contained `.dmg` / `RomMulus.app`),
-> **Windows x86_64** (self-contained installer `.exe` and portable `.zip`), and **Linux x86_64 /
-> Steam Deck** (Desktop Mode and Steam Game Mode via a self-contained AppImage).
-> See [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution
-> and GPU notes.
+> RomMulus supports **iPhone &amp; iPad** (`iOS 16+` / `iPadOS 16+` Universal `arm64`), **Apple TV**
+> (`tvOS 17+`, `arm64`), ARM-based **Android TV** devices and **Android phones/tablets/foldables**
+> (`armeabi-v7a` and `arm64-v8a`), **macOS Apple Silicon (`arm64`)** (self-contained `.dmg` /
+> `RomMulus.app`), **Windows x86_64** (self-contained installer `.exe` and portable `.zip`), and
+> **Linux x86_64 / Steam Deck** (Desktop Mode and Steam Game Mode via a self-contained AppImage).
+> See [`ios/README.md`](ios/README.md) for Apple platform details and
+> [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution and GPU
+> notes.
 
 ## Screenshots
 
@@ -82,18 +84,21 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 ### Play Natively &amp; Stream Modern Consoles
 - **Native on-device emulation**: Download, extract (including `.7z` and multi-disc archives), and
   play supported systems locally via vendored libretro cores (see
-  [Supported systems](#supported-systems)) with customizable on-screen touch controls on mobile,
-  physical gamepad and keyboard support, **Video Options** (Scanlines, Integer Scaling, Sharp
-  Filter, and a live **Fullscreen / Windowed** toggle on desktop), and **BIOS management** for
+  [Supported systems](#supported-systems)) with customizable multi-touch on-screen controls on
+  mobile (including true button chording, per-orientation layout editing, and Taptic haptics on
+  iPhone), physical gamepad and keyboard support, **Video Options** (Scanlines, Integer Scaling,
+  Sharp Filter, and a live **Fullscreen / Windowed** toggle on desktop), and **BIOS management** for
   systems that require it (e.g. Sega CD, PlayStation, PlayStation 2).
 - **Remote Container Streaming (RomM 5.1+ / 5.4+)**: Stream games directly from RomM containers on
+  iPhone, iPad, **Apple TV (native hardware-accelerated Metal WebRTC — no browser required)**,
   Android TV, Android phones/tablets/foldables, macOS, Windows desktop, Linux desktop, and Steam
   Deck Game Mode (`gamescope` with Flatpak browser support). Includes a controller-driven in-stream
-  **Pause Menu** (customizable controller shortcut — default `L3 + R3`, compact mobile menu icon, or
-  `F9` / `Shift+Esc` on desktop) with a live **Display Mode (Fullscreen / Windowed)** toggle on
-  desktop, **Video Bitrate**, `4:3` &amp; `16:9` **Stream Resolution** presets, **Live Save
-  States**, an Android **Controller Rumble** toggle (with an Android 14 safeguard), **Save &amp;
-  Exit**, and **Exit Without Save State**, plus a **Show streamable games** toggle in Settings.
+  **Pause Menu** (customizable controller shortcut — default `L3 + R3`, tap Back on Apple TV /
+  Android TV or hold Back to Save &amp; Exit, compact mobile menu icon, or `F9` / `Shift+Esc` on
+  desktop) with a live **Display Mode (Fullscreen / Windowed)** toggle on desktop, **Video
+  Bitrate**, `4:3` &amp; `16:9` **Stream Resolution** presets, **Live Save States**, Xbox 360
+  virtual touch controls on mobile, a **Controller Rumble** toggle, **Save &amp; Exit**, and **Exit
+  Without Save State**, plus a **Show streamable games** toggle in Settings.
 - **Live Multiplayer Streaming**: Automatically surfaces joinable multiplayer sessions hosted on
   your RomM server in a **Live Multiplayer** shelf on Home, with one-click / D-pad joining and host
   **Controller Ports 1–4** assignment (including multi-slot controller ports on
@@ -129,24 +134,24 @@ each with its own `VENDORING.md` and license record in
 (and Linux enablement details in
 [`docs/linux-support-manifest.md`](docs/linux-support-manifest.md)):
 
-| System | Vendored Core | Android (`armeabi-v7a`, `arm64-v8a`) &amp; macOS (`arm64`) | Windows &amp; Linux x86_64 / Steam Deck |
-| :--- | :--- | :---: | :---: |
-| Atari 2600 | Stella | ✅ | ✅ |
-| Atari 7800 | ProSystem | ✅ | ✅ |
-| Atari Lynx | Handy | ✅ | ✅ |
-| Game Boy / Game Boy Color | Gambatte | ✅ | ✅ |
-| Game Boy Advance | mGBA | ✅ | ✅ |
-| NES / Famicom | FCEUmm | ✅ | ✅ |
-| Super Nintendo (SNES) | Snes9x | ✅ | ✅ |
-| Nintendo 64 | Mupen64Plus-Next | ✅ | ✅ |
-| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX | ✅ | ✅ |
-| PlayStation | PCSX-ReARMed | ✅ | ✅ |
-| TurboGrafx-16 / PC Engine | Beetle PCE Fast | ✅ | ✅ |
-| Neo Geo Pocket / Color | Beetle NeoPop | ✅ | ✅ |
-| WonderSwan / Color | Beetle WonderSwan | ✅ | ✅ |
-| GameCube | Dolphin | Stream | ✅ (Native + Stream) |
-| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | ✅ (Native + Stream) |
-| **Wii, Dreamcast, PSP, 3DS &amp; more** | **RomM Container Streaming** | **Stream** | **Stream** |
+| System | Vendored Core | iOS, iPadOS &amp; Apple TV (`arm64`) | Android (`armeabi-v7a`, `arm64-v8a`) &amp; macOS (`arm64`) | Windows &amp; Linux x86_64 / Steam Deck |
+| :--- | :--- | :---: | :---: | :---: |
+| Atari 2600 | Stella | ✅ | ✅ | ✅ |
+| Atari 7800 | ProSystem | ✅ | ✅ | ✅ |
+| Atari Lynx | Handy | ✅ | ✅ | ✅ |
+| Game Boy / Game Boy Color | Gambatte | ✅ | ✅ | ✅ |
+| Game Boy Advance | mGBA | ✅ | ✅ | ✅ |
+| NES / Famicom | FCEUmm | ✅ | ✅ | ✅ |
+| Super Nintendo (SNES) | Snes9x | ✅ | ✅ | ✅ |
+| Nintendo 64 | Mupen64Plus-Next | Stream | ✅ | ✅ |
+| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX | ✅ | ✅ | ✅ |
+| PlayStation | PCSX-ReARMed | Stream | ✅ | ✅ |
+| TurboGrafx-16 / PC Engine | Beetle PCE Fast | ✅ | ✅ | ✅ |
+| Neo Geo Pocket / Color | Beetle NeoPop | ✅ | ✅ | ✅ |
+| WonderSwan / Color | Beetle WonderSwan | ✅ | ✅ | ✅ |
+| GameCube | Dolphin | Stream | Stream | ✅ (Native + Stream) |
+| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream | ✅ (Native + Stream) |
+| **Wii, Dreamcast, PSP, 3DS &amp; more** | **RomM Container Streaming** | **Stream** | **Stream** | **Stream** |
 
 > [!TIP]
 > Any system configured for remote container streaming on your RomM 5.1+ / 5.4+ server can be
@@ -159,6 +164,15 @@ Pre-built binaries are published on
 [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) and
 [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases):
 
+- **iPhone &amp; iPad (`iOS 16+` / `iPadOS 16+`, Universal `arm64`)**: Download
+  `rommulus-X.Y.Z-ios-arm64.ipa` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases)
+  and sideload with AltStore, SideStore, Sideloadly, or Xcode (bundles all 11 App Store-compliant
+  non-JIT libretro cores, Metal rendering, multi-touch chording controls, full-app controller
+  navigation, and `WKWebView` container streaming).
+- **Apple TV (`tvOS 17+`, `arm64`)**: Download `rommulus-X.Y.Z-tvos-arm64.ipa` from
+  [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases) and sideload with Sideloadly or
+  Xcode (bundles all 11 tvOS libretro cores plus native hardware-accelerated Metal WebRTC remote
+  container streaming).
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
@@ -211,6 +225,12 @@ as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
 
 ## Building
 
+- **iOS, iPadOS &amp; Apple TV**: Requires Xcode, CMake, Ninja, and XcodeGen on macOS. Build the
+  native engine and 11 vendored cores via `./ios/scripts/build-ios-cores.sh device` and
+  `./ios/scripts/build-tvos-cores.sh device` (plus `./ios/scripts/fetch-tvos-webrtc.sh` for tvOS
+  WebRTC streaming), generate the Xcode project with `cd ios && xcodegen generate`, and build/package
+  with `xcodebuild` and `./ios/scripts/package-ipa.sh` (see [`ios/README.md`](ios/README.md) and
+  [`.github/workflows/ios-tvos.yml`](.github/workflows/ios-tvos.yml)).
 - **Android**: `./gradlew assembleRelease` (NDK r27.2.12479018, CMake 3.22.1; the libretro cores
   build as pinned shared libraries for `armeabi-v7a` and `arm64-v8a`).
 - **macOS Apple Silicon desktop**: Build static SDL3, `rommulus_player`, `RomMulus` launcher, and
@@ -239,11 +259,13 @@ builds always use an empty origin and connect via the in-app onboarding flow.
 Maintainers can run the **Release builds** workflow
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) from the repository's Actions tab
 with a new `X.Y.Z` version. The workflow validates the version, builds the signed Android APK/AAB,
-the self-contained Linux x86_64 AppImage, the Windows x86_64 installer &amp; portable zip, and the
-macOS Apple Silicon `.dmg` (all with SHA-256 checksums), commits and tags `vX.Y.Z`, and publishes
-`rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
+the self-contained Linux x86_64 AppImage, the Windows x86_64 installer &amp; portable zip, the macOS
+Apple Silicon `.dmg`, the Universal iOS/iPadOS `.ipa`, and the Apple TV `.ipa` (all with SHA-256
+checksums), commits and tags `vX.Y.Z`, and publishes `rommulus-X.Y.Z-arm.apk`,
+`rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
 `rommulus-X.Y.Z-windows-x86_64-setup.exe`, `rommulus-X.Y.Z-windows-x86_64.zip`,
-`rommulus-X.Y.Z-macos-arm64.dmg`, and their `.sha256` checksum files to GitHub Releases. Upload the
+`rommulus-X.Y.Z-macos-arm64.dmg`, `rommulus-X.Y.Z-ios-arm64.ipa`,
+`rommulus-X.Y.Z-tvos-arm64.ipa`, and their `.sha256` checksum files to GitHub Releases. Upload the
 AAB to Google Play and use the APK for direct Android installation.
 
 ## Permissions
@@ -296,6 +318,7 @@ Several vendored cores carry their own copyleft or non-commercial terms; see the
 | Path | Description |
 | :--- | :--- |
 | [`app/`](app) | Android application (Compose + Leanback), including Android remote streaming and native libretro host |
+| [`ios/`](ios) | Universal iPhone &amp; iPad (`iOS 16+`) and Apple TV (`tvOS 17+`) SwiftUI apps, shared `RomMulusCore` Swift Package, C++17 libretro bridge, native tvOS Metal WebRTC streaming, and `.ipa` build/packaging scripts |
 | [`desktop/`](desktop) | macOS (`arm64`), Windows &amp; Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming, Keychain/DPAPI/Secret Service storage, and Steam Deck support |
 | [`shared/`](shared) | Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and desktop |
 | [`native/`](native) | Shared native engine, CMake core definitions, and macOS/Windows/Linux SDL3 player (`native/player/`) |

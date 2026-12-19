@@ -1,0 +1,51 @@
+# RomMulus for iOS, iPadOS & Apple TV (tvOS)
+
+Native Universal iPhone + iPad (`RomMulus`, iOS 16.0+) and Apple TV (`RomMulusTV`, tvOS 17.0+) SwiftUI clients for [RomM](https://github.com/rommapp/romm) targeting Android / Android TV feature parity and App Store (non-JIT) compliance.
+
+## Architecture
+
+- **`Packages/RomMulusCore/`**: Zero-external-dependency Swift Package (compatible with iOS 16+ and macOS 13+ for fast `swift test`) containing:
+  - Domain models (`RommServerAddress`, `CoreManifest`, library/save/streaming/controller/touch layout models, 6 selectable themes)
+  - RomM REST API clients (`HeartbeatService`, `AuthService`, `DeviceAuthService` QR/OIDC, `LibraryApi`, `RommApi`, `RommSyncApi`, `RommStreamingApi`, `AuthRepository`)
+  - Keychain token store, SQLite persistence (`cached_roms`, `save_replicas`, `pending_operations`, `controller_mappings`, `touch_layouts`), ZIP (`zlib`) and native C `.7z` (`CSevenZip`, public-domain 7-Zip LZMA/LZMA2 SDK) archive extraction, BIOS/firmware managers, and negotiated cloud save sync
+  - Observable ViewModels for all screens
+- **`Native/`**: Reuses the repository's platform-neutral C++17 libretro host engine (`native/engine/`) compiled as `libromm_engine_ios.a`, wrapped by an Objective-C++ bridge (`RommLibretroBridge.mm`) with `AVAudioEngine` (lock-free `AudioRingBuffer`), Metal RGBA8888 frame delivery, `dlopen` framework loading, and `os_log`.
+- **Vendored Libretro Cores (11 cores)**: Built as embedded `.framework` bundles under `RomMulus.app/Frameworks/` via `scripts/build-ios-cores.sh` (non-JIT App Store compliant):
+  - Atari 2600 (`stella`), Atari 7800 (`prosystem`), Atari Lynx (`handy`), GB/GBC (`gambatte`), GBA (`mgba`), NES (`fceumm`), SNES (`snes9x`), Genesis/SMS/GG/Sega CD (`genesis_plus_gx`), TG16/PCE (`beetle_pce_fast`), Neo Geo Pocket (`mednafen_ngp`), WonderSwan (`mednafen_wswan`).
+  - PlayStation (PS1), N64, GameCube, PS2, Wii, Dreamcast, 3DS, PSP, and other modern systems are supported via RomM Remote Container Streaming.
+- **`App/`**: Universal iPhone/iPad SwiftUI UI with adaptive `TabView`/`NavigationSplitView`, Metal emulator shader view (Sharp Filter, Integer Scaling, Anti-Aliased CRT Scanlines), multi-touch chording virtual controller overlay + orientation-aware Touch Layout Editor, `GCController` multi-gamepad support (ports 1–4), and `WKWebView` RomM Container Streaming with W3C Gamepad API injection (including Xbox 360 virtual touch controls) and Live Multiplayer port management.
+- **`TvApp/`**: 10-foot Apple TV (`tvOS 17.0+`) Focus-Engine SwiftUI app (`com.devduford.rommulus`, unified Universal Purchase bundle ID with iOS/iPadOS) sharing `RomMulusCore`, `RommLibretroBridge`, `MetalEmulatorView`, `PhysicalGamepadManager`, and all 11 tvOS libretro `.framework` cores, plus **native hardware-accelerated Selkies WebRTC streaming** (`WebRTC.xcframework` + custom Metal YUV `WebRTCMetalRenderer` + WebRTC DataChannel `GCController` ports 1–4 + `ws/room` Live Multiplayer — no `WKWebView` needed on tvOS).
+
+## Prerequisites
+
+- macOS with Xcode (iOS SDK + iOS Simulator runtime)
+- Homebrew tools: `brew install cmake ninja xcodegen`
+
+## Build & Test Commands
+
+Run from `ios/`:
+
+```bash
+# 1. Run pure Swift unit tests (fast, runs on macOS)
+make test-core
+
+# 2. Build native C++ engine + all 12 libretro core frameworks for iOS Simulator (arm64)
+make cores-sim
+
+# 3. Build native C++ engine + all 12 libretro core frameworks for physical iPhone/iPad (arm64)
+make cores-device
+
+# 4. Generate RomMulus.xcodeproj from project.yml
+make project
+
+# 5. Build and run iOS Simulator XCTest suite (verifies dlopen of all 11 cores)
+make test-sim
+
+# 6. Build Apple TV (tvOS) cores, fetch WebRTC.xcframework, and test on Apple TV 4K Simulator
+make cores-tvos-sim fetch-tvos-webrtc test-tvos-sim
+
+# 7. Build Apple TV device cores (arm64 appletvos)
+make cores-tvos-device
+```
+
+To run on a physical iPhone, iPad, or Apple TV, open `ios/RomMulus.xcodeproj` in Xcode, select the `RomMulus` or `RomMulusTV` scheme, select your Apple Development Team under **Signing & Capabilities**, and press **Run**.
