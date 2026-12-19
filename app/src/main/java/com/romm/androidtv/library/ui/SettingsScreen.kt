@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import com.romm.androidtv.library.RommTheme
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -130,7 +132,7 @@ fun SettingsScreen(
     ) {
         // ---- Title ----
         Text(
-            text = "Settings",
+            text = stringResource(R.string.ui_settings),
             style = MaterialTheme.typography.headlineMedium,
             color = RommTvColors.TextPrimary,
             modifier = Modifier.padding(bottom = 24.dp),
@@ -138,7 +140,7 @@ fun SettingsScreen(
 
         // ---- Server section ----
         Text(
-            text = "Server",
+            text = stringResource(R.string.ui_server),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -147,7 +149,7 @@ fun SettingsScreen(
         ControllerFriendlyTextField(
             value = uiState.originText,
             onValueChange = viewModel::onOriginTextChanged,
-            label = { Text("Server address", color = RommTvColors.TextSecondary) },
+            label = { Text(stringResource(R.string.ui_server_address), color = RommTvColors.TextSecondary) },
             placeholder = { Text("https://romm.example.com", color = RommTvColors.TextSecondary) },
             isError = uiState.validationError != null,
             singleLine = true,
@@ -180,7 +182,7 @@ fun SettingsScreen(
                     tint = Color(0xFFf44336),
                     modifier = Modifier.padding(end = 4.dp),
                 )
-                Text(text = error, color = Color(0xFFf44336), style = MaterialTheme.typography.bodySmall)
+                Text(text = localizedMessage(error), color = Color(0xFFf44336), style = MaterialTheme.typography.bodySmall)
             }
         }
 
@@ -229,7 +231,7 @@ fun SettingsScreen(
                         color = RommTvColors.Romm500,
                         modifier = Modifier.padding(end = 8.dp),
                     )
-                    Text("Checking connection…", color = RommTvColors.TextSecondary)
+                    Text(stringResource(R.string.ui_checking_connection), color = RommTvColors.TextSecondary)
                 }
             }
             is ConnectionCheckState.Success -> {
@@ -243,7 +245,7 @@ fun SettingsScreen(
                     )
                     val version = (uiState.connectionCheck as ConnectionCheckState.Success).version
                     Text(
-                        text = if (version != null) "Connected — server $version" else "Connected",
+                        text = if (version != null) stringResource(R.string.ui_connected_server, version) else stringResource(R.string.ui_connected),
                         color = Color(0xFF4caf50),
                     )
                 }
@@ -258,7 +260,7 @@ fun SettingsScreen(
                         modifier = Modifier.padding(end = 4.dp),
                     )
                     Text(
-                        text = (uiState.connectionCheck as ConnectionCheckState.Error).message,
+                        text = localizedMessage((uiState.connectionCheck as ConnectionCheckState.Error).message),
                         color = Color(0xFFf44336),
                     )
                 }
@@ -275,7 +277,7 @@ fun SettingsScreen(
                     tint = Color(0xFF4caf50),
                     modifier = Modifier.padding(end = 4.dp),
                 )
-                Text(text = msg, color = Color(0xFF4caf50))
+                Text(text = localizedMessage(msg), color = Color(0xFF4caf50))
             }
         }
 
@@ -288,7 +290,7 @@ fun SettingsScreen(
                     tint = Color(0xFFf44336),
                     modifier = Modifier.padding(end = 4.dp),
                 )
-                Text(text = msg, color = Color(0xFFf44336))
+                Text(text = localizedMessage(msg), color = Color(0xFFf44336))
             }
         }
 
@@ -296,15 +298,15 @@ fun SettingsScreen(
 
         // ---- Session section (username/password + login) ----
         Text(
-            text = "Session",
+            text = stringResource(R.string.ui_session),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
         )
 
         SettingsInfoRow(
-            label = "Username",
-            value = uiState.currentUsername ?: "(not logged in)",
+            label = stringResource(R.string.ui_username),
+            value = uiState.currentUsername ?: stringResource(R.string.ui_not_logged_in),
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -312,7 +314,7 @@ fun SettingsScreen(
         ControllerFriendlyTextField(
             value = uiState.usernameText,
             onValueChange = viewModel::onUsernameTextChanged,
-            label = { Text("Username", color = RommTvColors.TextSecondary) },
+            label = { Text(stringResource(R.string.ui_username), color = RommTvColors.TextSecondary) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(
@@ -335,7 +337,7 @@ fun SettingsScreen(
         ControllerFriendlyTextField(
             value = uiState.passwordText,
             onValueChange = viewModel::onPasswordTextChanged,
-            label = { Text("Password", color = RommTvColors.TextSecondary) },
+            label = { Text(stringResource(R.string.ui_password), color = RommTvColors.TextSecondary) },
             singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -363,7 +365,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SettingsActionButton(
-                label = "Log In",
+                label = stringResource(R.string.ui_log_in_2),
                 focusRequester = loginFocusRequester,
                 isLoading = uiState.loginState is SettingsLoginState.Loading,
                 onClick = viewModel::onLogin,
@@ -377,7 +379,7 @@ fun SettingsScreen(
                     down = if (loggedIn) logoutFocusRequester else filterToggleFocusRequester
                 },
             ) {
-                Text("Sign in with QR / OIDC")
+                Text(stringResource(R.string.ui_sign_in_with_qr_oidc))
             }
         }
 
@@ -392,7 +394,7 @@ fun SettingsScreen(
                         tint = Color(0xFF4caf50),
                         modifier = Modifier.padding(end = 4.dp),
                     )
-                    Text("Logged in", color = Color(0xFF4caf50))
+                    Text(stringResource(R.string.ui_logged_in), color = Color(0xFF4caf50))
                 }
             }
             is SettingsLoginState.Error -> {
@@ -404,7 +406,7 @@ fun SettingsScreen(
                         tint = Color(0xFFf44336),
                         modifier = Modifier.padding(end = 4.dp),
                     )
-                    Text(text = loginState.message, color = Color(0xFFf44336))
+                    Text(text = localizedMessage(loginState.message), color = Color(0xFFf44336))
                 }
             }
             else -> {}
@@ -422,7 +424,7 @@ fun SettingsScreen(
                         down = filterToggleFocusRequester
                     },
             ) {
-                Text("Log Out")
+                Text(stringResource(R.string.ui_log_out))
             }
         }
 
@@ -430,7 +432,7 @@ fun SettingsScreen(
 
         // ---- Library section ----
         Text(
-            text = "Library",
+            text = stringResource(R.string.ui_library),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -441,9 +443,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Hide unsupported-system games", color = RommTvColors.TextPrimary)
+                Text(text = stringResource(R.string.ui_hide_unsupported_system_games), color = RommTvColors.TextPrimary)
                 Text(
-                    text = "Hide games on platforms with no native emulator core yet, instead of showing them as unsupported",
+                    text = stringResource(R.string.ui_hide_games_on_platforms_with_no_native),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                 )
@@ -468,9 +470,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Show streamable games", color = RommTvColors.TextPrimary)
+                Text(text = stringResource(R.string.ui_show_streamable_games), color = RommTvColors.TextPrimary)
                 Text(
-                    text = "Show games on platforms available for remote streaming from your RomM server",
+                    text = stringResource(R.string.ui_show_games_on_platforms_available_for_remote),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                 )
@@ -491,13 +493,13 @@ fun SettingsScreen(
 
         // ---- Theme section ----
         Text(
-            text = "Theme",
+            text = stringResource(R.string.ui_theme),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Text(
-            text = "Choose the look and feel of the app.",
+            text = stringResource(R.string.ui_choose_the_look_and_feel_of_the),
             style = MaterialTheme.typography.bodySmall,
             color = RommTvColors.TextSecondary,
             modifier = Modifier.padding(bottom = 12.dp),
@@ -511,11 +513,11 @@ fun SettingsScreen(
                     down = controllerSettingsFocusRequester
                 },
         ) {
-            Text("Change Theme")
+            Text(stringResource(R.string.ui_change_theme))
         }
 
         Text(
-            text = "Current: ${uiState.activeTheme.displayName}",
+            text = stringResource(R.string.ui_current, localizedMessage(uiState.activeTheme.displayName)),
             style = MaterialTheme.typography.bodySmall,
             color = RommTvColors.TextSecondary,
             modifier = Modifier.padding(top = 8.dp),
@@ -536,13 +538,13 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "Controllers",
+            text = stringResource(R.string.ui_controllers),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Text(
-            text = "Customize controller layouts for each console.",
+            text = stringResource(R.string.ui_customize_controller_layouts_for_each_console),
             style = MaterialTheme.typography.bodySmall,
             color = RommTvColors.TextSecondary,
             modifier = Modifier.padding(bottom = 12.dp),
@@ -560,7 +562,7 @@ fun SettingsScreen(
                     }
                 },
         ) {
-            Text("Controller Settings")
+            Text(stringResource(R.string.ui_controller_settings))
         }
 
         if (profile.hasTouchscreen) {
@@ -574,20 +576,20 @@ fun SettingsScreen(
                         down = segaCdFocusRequester
                     },
             ) {
-                Text("On-Screen Controller Settings")
+                Text(stringResource(R.string.ui_on_screen_controller_settings))
             }
         }
 
         Spacer(modifier = Modifier.height(24.dp))
 
         Text(
-            text = "BIOS Configuration",
+            text = stringResource(R.string.ui_bios_configuration),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Text(
-            text = "Select BIOS files for systems that require them. Files are downloaded securely from your RomM server.",
+            text = stringResource(R.string.ui_select_bios_files_for_systems_that_require),
             style = MaterialTheme.typography.bodySmall,
             color = RommTvColors.TextSecondary,
             modifier = Modifier.padding(bottom = 12.dp),
@@ -624,7 +626,7 @@ fun SettingsScreen(
 
         // ---- Advanced section ----
         Text(
-            text = "Advanced",
+            text = stringResource(R.string.ui_advanced),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -635,10 +637,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Verify ROM integrity (SHA-1) on launch", color = RommTvColors.TextPrimary)
+                Text(text = stringResource(R.string.ui_verify_rom_integrity_sha_1_on_launch), color = RommTvColors.TextPrimary)
                 Text(
-                    text = "Re-check each ROM's SHA-1 hash before playing and refuse to launch on a mismatch. " +
-                        "Off by default — most libraries never need this.",
+                    text = stringResource(R.string.ui_re_check_each_roms_sha_1_hash),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                 )
@@ -663,10 +664,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Auto-clean uploaded saves", color = RommTvColors.TextPrimary)
+                Text(text = stringResource(R.string.ui_auto_clean_uploaded_saves), color = RommTvColors.TextPrimary)
                 Text(
-                    text = "Ask the server to keep only the most recent 5 files in the autosave slot after " +
-                        "an upload, instead of keeping every copy on exit.",
+                    text = stringResource(R.string.ui_ask_the_server_to_keep_only_the),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                 )
@@ -696,9 +696,9 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "On-screen game controls", color = RommTvColors.TextPrimary)
+                    Text(text = stringResource(R.string.ui_on_screen_game_controls), color = RommTvColors.TextPrimary)
                     Text(
-                        text = "Show touch controls during gameplay. Disable if you use a Bluetooth or USB controller.",
+                        text = stringResource(R.string.ui_show_touch_controls_during_gameplay_disable_if),
                         style = MaterialTheme.typography.bodySmall,
                         color = RommTvColors.TextSecondary,
                     )
@@ -723,9 +723,9 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "Touch control vibration", color = RommTvColors.TextPrimary)
+                    Text(text = stringResource(R.string.ui_touch_control_vibration), color = RommTvColors.TextPrimary)
                     Text(
-                        text = "Provide light vibration feedback when an on-screen control is pressed.",
+                        text = stringResource(R.string.ui_provide_light_vibration_feedback_when_an_on),
                         style = MaterialTheme.typography.bodySmall,
                         color = RommTvColors.TextSecondary,
                     )
@@ -747,14 +747,14 @@ fun SettingsScreen(
 
         // ---- App info section (read-only) ----
         Text(
-            text = "App",
+            text = stringResource(R.string.ui_app),
             style = MaterialTheme.typography.titleLarge,
             color = RommTvColors.Romm300,
             modifier = Modifier.padding(bottom = 8.dp),
         )
 
         SettingsInfoRow(
-            label = "Version",
+            label = stringResource(R.string.ui_version),
             value = uiState.appVersion,
         )
 
@@ -776,7 +776,7 @@ fun SettingsScreen(
                         down = privacyFocusRequester
                     },
             ) {
-            Text("View Licenses")
+            Text(stringResource(R.string.ui_view_licenses))
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -795,7 +795,7 @@ fun SettingsScreen(
                 .focusRequester(privacyFocusRequester)
                 .focusProperties { up = licensesFocusRequester },
         ) {
-            Text("Privacy Notice")
+            Text(stringResource(R.string.ui_privacy_notice))
         }
 
         Text(
@@ -807,7 +807,7 @@ fun SettingsScreen(
 
         if (privacyOpenError) {
             Text(
-                text = "No web browser is installed. Open the address above on another device.",
+                text = stringResource(R.string.ui_no_web_browser_is_installed_open_the),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFf44336),
                 modifier = Modifier.padding(top = 4.dp),
@@ -833,7 +833,7 @@ private fun SettingsServerActionButtons(
     onRestoreDefault: () -> Unit,
 ) {
     SettingsActionButton(
-        label = "Check Connection",
+        label = stringResource(R.string.ui_check_connection),
         focusRequester = checkConnectionFocusRequester,
         isLoading = isCheckingConnection,
         onClick = onCheckConnection,
@@ -842,13 +842,13 @@ private fun SettingsServerActionButtons(
         onClick = onSave,
         modifier = Modifier.focusRequester(saveFocusRequester),
     ) {
-        Text("Save")
+        Text(stringResource(R.string.ui_save))
     }
     TvOutlinedButton(
         onClick = onRestoreDefault,
         modifier = Modifier.focusRequester(restoreDefaultFocusRequester),
     ) {
-        Text("Restore Default")
+        Text(stringResource(R.string.ui_restore_default))
     }
 }
 
@@ -929,7 +929,7 @@ private fun ThemePickerDialog(
                 .padding(24.dp),
         ) {
             Text(
-                text = "Theme",
+                text = stringResource(R.string.ui_theme),
                 style = MaterialTheme.typography.titleLarge,
                 color = RommTvColors.Romm300,
                 modifier = Modifier.padding(bottom = 16.dp),
@@ -937,12 +937,12 @@ private fun ThemePickerDialog(
             themes.forEachIndexed { index, theme ->
                 val isSelected = theme == current
                 val button: @Composable RowScope.() -> Unit = {
-                    Text(theme.displayName)
+                    Text(localizedMessage(theme.displayName))
                     if (isSelected) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = "Current theme",
+                            contentDescription = stringResource(R.string.ui_current_theme),
                             tint = RommTvColors.Romm300,
                         )
                     }
@@ -976,7 +976,7 @@ private fun ThemePickerDialog(
                 }
             }
             Text(
-                text = "The theme updates immediately.",
+                text = stringResource(R.string.ui_the_theme_updates_immediately),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
             )

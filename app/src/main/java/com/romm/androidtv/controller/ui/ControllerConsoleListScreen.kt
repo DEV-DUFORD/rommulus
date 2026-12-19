@@ -1,5 +1,6 @@
 package com.romm.androidtv.controller.ui
 
+import com.romm.androidtv.library.ui.localizedMessage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -156,6 +157,7 @@ private fun StreamingShortcutCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
+    val streamedGamesDescription = stringResource(R.string.ui_streamed_games_pause_menu_shortcut, shortcutLabel)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -180,19 +182,19 @@ private fun StreamingShortcutCard(
             )
             .padding(horizontal = 20.dp, vertical = 16.dp)
             .testTag("console_card_streaming")
-            .semantics { contentDescription = "Streamed Games, Pause Menu shortcut $shortcutLabel" },
+            .semantics { contentDescription = streamedGamesDescription },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Streamed Games",
+                text = stringResource(R.string.ui_streamed_games),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextPrimary,
                 maxLines = 1,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Pause Menu shortcut for remote streaming",
+                text = stringResource(R.string.ui_pause_menu_shortcut_for_remote_streaming),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
                 maxLines = 1,
@@ -229,7 +231,7 @@ private fun ConsoleCard(
     val portSuffix = if (profile.playerCount > 1) "s" else ""
     val cardContentDescription = stringResource(
         R.string.controller_console_card_content_description,
-        profile.consoleName,
+        localizedMessage(profile.consoleName),
         profile.playerCount,
         portSuffix,
     )
@@ -263,7 +265,7 @@ private fun ConsoleCard(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = profile.consoleName,
+                text = localizedMessage(profile.consoleName),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextPrimary,
                 maxLines = 1,
@@ -271,7 +273,7 @@ private fun ConsoleCard(
             profile.consoleSubtitle?.let { subtitle ->
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = subtitle,
+                    text = localizedMessage(subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                     maxLines = 1,

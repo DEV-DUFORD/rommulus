@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -122,7 +124,7 @@ fun RomGridScreen(
                 Text(text = title, style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
                 if (uiState.total > 0) {
                     Text(
-                        text = "${uiState.total} games",
+                        text = stringResource(R.string.ui_games, uiState.total),
                         style = MaterialTheme.typography.bodySmall,
                         color = RommTvColors.TextSecondary,
                     )
@@ -137,16 +139,16 @@ fun RomGridScreen(
             }
             is SectionState.Error -> Column {
                 Text(
-                    text = "Couldn't load $title (${section.error.name.lowercase().replace('_', ' ')})",
+                    text = stringResource(R.string.ui_couldnt_load_2, title, localizedMessage(section.error.name.lowercase().replace('_', ' '))),
                     color = RommTvColors.TextSecondary,
                 )
                 TextButton(onClick = viewModel::refresh, modifier = Modifier.tvButtonFocus()) {
-                    Text("Retry", color = RommTvColors.Romm300)
+                    Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                 }
             }
             is SectionState.Loaded -> {
                 if (section.data.isEmpty()) {
-                    Text(text = "Nothing here yet.", color = RommTvColors.TextSecondary)
+                    Text(text = stringResource(R.string.ui_nothing_here_yet), color = RommTvColors.TextSecondary)
                 } else {
                     LoadMoreOnScrollEnd(gridState = gridState, itemCount = section.data.size, onLoadMore = viewModel::loadMore)
                     val cardWidth = if (portraitTouchLayout) 112.dp else 136.dp
@@ -248,6 +250,7 @@ private fun RomGridBackButton(onClick: () -> Unit) {
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(12.dp)
 
+    val backDescription = stringResource(R.string.ui_back)
     Box(
         modifier = Modifier
             .testTag("rom_grid_back")
@@ -271,7 +274,7 @@ private fun RomGridBackButton(onClick: () -> Unit) {
                 onClick = onClick,
             )
             .semantics(mergeDescendants = true) {
-                contentDescription = "Back"
+                contentDescription = backDescription
             },
         contentAlignment = Alignment.Center,
     ) {

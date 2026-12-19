@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color as AndroidColor
@@ -401,7 +403,7 @@ fun GameplayVideoPreviewDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Gameplay Preview  •  Press Back to close, Up for controls",
+                            text = stringResource(R.string.ui_gameplay_preview_press_back_to_close_up),
                             style = MaterialTheme.typography.bodySmall,
                             color = RommTvColors.TextSecondary,
                         )
@@ -413,7 +415,7 @@ fun GameplayVideoPreviewDialog(
                                 showHudTemporarily()
                             },
                         ) {
-                            Text(if (isPaused) "Resume" else "Pause")
+                            Text(if (isPaused) stringResource(R.string.ui_resume_2) else stringResource(R.string.ui_pause))
                         }
                         if (!youtubeVideoId.isNullOrBlank()) {
                             TvOutlinedButton(
@@ -428,14 +430,14 @@ fun GameplayVideoPreviewDialog(
                                     }
                                 },
                             ) {
-                                Text("Open in YouTube")
+                                Text(stringResource(R.string.ui_open_in_youtube))
                             }
                         }
                         TvButton(
                             onClick = onDismiss,
                             modifier = Modifier.focusRequester(closeFocusRequester),
                         ) {
-                            Text("Close")
+                            Text(stringResource(R.string.ui_close))
                         }
                     }
                 }

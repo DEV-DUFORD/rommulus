@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,18 +49,18 @@ fun DownloadedGamesScreen(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                 Text(
-                    text = "Downloaded Games",
+                    text = stringResource(R.string.ui_downloaded_games),
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                 )
-                val countText = if (roms.size == 1) "1 game" else "${roms.size} games"
+                val countText = if (roms.size == 1) stringResource(R.string.ui_1_game) else stringResource(R.string.ui_games, roms.size)
                 val sizeSegment = if (cacheSizeBytes > 0L) {
                     " • ${formatCachedBytes(cacheSizeBytes)} cached"
                 } else {
                     ""
                 }
                 Text(
-                    text = "$countText$sizeSegment — most recently played first",
+                    text = stringResource(R.string.ui_most_recently_played_first, countText, sizeSegment),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.TextSecondary,
                 )
@@ -69,14 +71,14 @@ fun DownloadedGamesScreen(
                     onClick = { showClearConfirm = true },
                     enabled = !clearingCache,
                 ) {
-                    Text(if (clearingCache) "Clearing…" else "Clear Cache")
+                    Text(if (clearingCache) stringResource(R.string.ui_clearing) else stringResource(R.string.ui_clear_cache))
                 }
             }
         }
 
         if (roms.isEmpty()) {
             Text(
-                text = "Games you play will appear here after they are downloaded.",
+                text = stringResource(R.string.ui_games_you_play_will_appear_here_after),
                 color = RommTvColors.TextSecondary,
             )
         } else {
@@ -103,11 +105,10 @@ fun DownloadedGamesScreen(
         val sizeText = if (cacheSizeBytes > 0L) " (${formatCachedBytes(cacheSizeBytes)})" else ""
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Clear downloaded games?") },
+            title = { Text(stringResource(R.string.ui_clear_downloaded_games)) },
             text = {
                 Text(
-                    "This removes all cached ROM files$sizeText from this device. " +
-                        "Your game saves and BIOS files are kept safe, and games can be re-downloaded anytime.",
+                    stringResource(R.string.ui_this_removes_all_cached_rom_files_from, sizeText),
                 )
             },
             confirmButton = {
@@ -117,13 +118,13 @@ fun DownloadedGamesScreen(
                         onClearCache()
                     },
                     modifier = Modifier.tvButtonFocus(),
-                ) { Text("Clear Cache") }
+                ) { Text(stringResource(R.string.ui_clear_cache)) }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showClearConfirm = false },
                     modifier = Modifier.tvButtonFocus(),
-                ) { Text("Cancel") }
+                ) { Text(stringResource(R.string.ui_cancel)) }
             },
         )
     }

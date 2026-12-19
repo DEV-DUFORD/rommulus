@@ -1,5 +1,9 @@
 package com.romm.androidtv.streaming
 
+import com.romm.androidtv.library.ui.localizeMessage
+import com.romm.androidtv.library.ui.localizedMessage
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -578,7 +582,7 @@ class StreamingActivity : ComponentActivity() {
 
     private fun resetStreamPauseShortcut() {
         val current = uiState.value as? UiState.Active ?: return
-        uiState.value = current.copy(statusNotice = "Pause shortcut reset to L3 + R3")
+        uiState.value = current.copy(statusNotice = getString(R.string.ui_pause_shortcut_reset_to_l3_r3))
         lifecycleScope.launch(Dispatchers.IO) {
             controllerConfigRepository.resetCore(CoreControllerProfiles.STREAMING_CORE_ID)
         }
@@ -586,7 +590,7 @@ class StreamingActivity : ComponentActivity() {
 
     private fun disableStreamPauseShortcut() {
         val current = uiState.value as? UiState.Active ?: return
-        uiState.value = current.copy(statusNotice = "Controller pause shortcut disabled")
+        uiState.value = current.copy(statusNotice = getString(R.string.ui_controller_pause_shortcut_disabled))
         lifecycleScope.launch(Dispatchers.IO) {
             controllerConfigRepository.clearPlayerMappings(CoreControllerProfiles.STREAMING_CORE_ID, 0)
         }
@@ -739,9 +743,9 @@ class StreamingActivity : ComponentActivity() {
     private fun startJoinFlow() {
         heartbeatJob?.cancel()
         sessionReleased.set(true) // Joiners do not own or release the host's container.
-        val hostLabel = hostUsername?.let { "$it's " }.orEmpty()
         val targetName = romTitle.ifBlank { platformSlug.uppercase() }
-        uiState.value = UiState.Claiming("Joining ${hostLabel}multiplayer session for $targetName…")
+        uiState.value = UiState.Claiming(hostUsername?.let { getString(R.string.ui_joining_s_multiplayer_session_for, it, targetName) }
+                ?: getString(R.string.ui_joining_multiplayer_session_for, targetName))
 
         lifecycleScope.launch {
             val joinResult = withContext(Dispatchers.IO) {
@@ -760,7 +764,7 @@ class StreamingActivity : ComponentActivity() {
                     val resolvedUrl = RommStreamingApi.resolveRoomUrl(origin, joined.host)
                     if (resolvedUrl == null) {
                         uiState.value = UiState.Error(
-                            message = "Server returned an invalid room URL for this multiplayer session.",
+                            message = getString(R.string.ui_server_returned_an_invalid_room_url_for),
                             retryable = false,
                         )
                         return@launch
@@ -784,7 +788,7 @@ class StreamingActivity : ComponentActivity() {
                 is JoinStreamResult.Failure -> {
                     uiState.value = UiState.Error(
                         message = joinResult.detail
-                            ?: "Could not join multiplayer session (${joinResult.error.name.lowercase().replace('_', ' ')}).",
+                            ?: getString(R.string.ui_could_not_join_multiplayer_session, localizeMessage(this@StreamingActivity, joinResult.error.name.lowercase().replace('_', ' '))),
                         retryable = joinResult.httpCode != 404 && joinResult.httpCode != 403,
                     )
                 }
@@ -796,7 +800,7 @@ class StreamingActivity : ComponentActivity() {
         heartbeatJob?.cancel()
         sessionReleased.set(false)
         val label = containerLabel.ifBlank { platformSlug.uppercase() }
-        uiState.value = UiState.Claiming("Claiming $label container for $romTitle…")
+        uiState.value = UiState.Claiming(getString(R.string.ui_claiming_container_for, label, romTitle))
 
         lifecycleScope.launch {
             val resumeChoice = when {
@@ -845,23 +849,23 @@ class StreamingActivity : ComponentActivity() {
                     )
                 }
                 is StreamingClaimResult.ContainerBusy -> {
-                    val busyTitle = claimResult.romName?.let { " (playing $it)" }.orEmpty()
+                    val busyTitle = claimResult.romName?.let { " ("+getString(R.string.ui_playing, it) + ")" }.orEmpty()
                     uiState.value = UiState.Error(
-                        message = "${claimResult.message}$busyTitle",
+                        message = localizeMessage(this@StreamingActivity, claimResult.message) + busyTitle,
                         retryable = true,
                     )
                 }
                 is StreamingClaimResult.Forbidden -> {
                     uiState.value = UiState.Error(
                         message = claimResult.detail
-                            ?: "Your RomM account does not have permission to start streaming sessions.",
+                            ?: getString(R.string.ui_your_romm_account_does_not_have_permission),
                         retryable = false,
                     )
                 }
                 is StreamingClaimResult.Failure -> {
                     uiState.value = UiState.Error(
                         message = claimResult.detail
-                            ?: "Failed to start streaming session (${claimResult.error.name.lowercase().replace('_', ' ')})",
+                            ?: getString(R.string.ui_failed_to_start_streaming_session, localizeMessage(this@StreamingActivity, claimResult.error.name.lowercase().replace('_', ' '))),
                         retryable = true,
                     )
                 }
@@ -889,7 +893,7 @@ class StreamingActivity : ComponentActivity() {
                     if (st.status.equals("ended", ignoreCase = true)) {
                         sessionReleased.set(true)
                         uiState.value = UiState.Error(
-                            message = st.terminationReason ?: "Streaming session ended before launch completed.",
+                            message = st.terminationReason ?: getString(R.string.ui_streaming_session_ended_before_launch_completed),
                             retryable = true,
                         )
                         return
@@ -909,7 +913,7 @@ class StreamingActivity : ComponentActivity() {
                         return
                     }
                     val phaseNote = st.extractionPhase?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                    uiState.value = UiState.Claiming("Starting $label$phaseNote…")
+                    uiState.value = UiState.Claiming(getString(R.string.ui_starting, label, phaseNote))
                 }
                 is StreamingStatusResult.Failure -> {
                     Log.d(TAG, "pollUntilReady: transient status failure=${statusResult.error} code=${statusResult.httpCode}")
@@ -919,7 +923,7 @@ class StreamingActivity : ComponentActivity() {
         }
 
         uiState.value = UiState.Error(
-            message = "Timed out waiting for the $label container to start.",
+            message = getString(R.string.ui_timed_out_waiting_for_the_container_to, label),
             retryable = true,
         )
     }
@@ -944,8 +948,8 @@ class StreamingActivity : ComponentActivity() {
                 ) {
                     sessionReleased.set(true)
                     val reason = result.status.terminationReason
-                        ?: result.status.endedBy?.let { "Session ended by $it" }
-                        ?: "Streaming session ended."
+                        ?: result.status.endedBy?.let { getString(R.string.ui_session_ended_by, it) }
+                        ?: getString(R.string.ui_streaming_session_ended)
                     uiState.value = UiState.Error(message = reason, retryable = false)
                     return@launch
                 }
@@ -1012,7 +1016,7 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = current.copy(
             subMenu = StreamSubMenu.CONTROLLER_PORTS,
             selectedPortForAssignment = null,
-            statusNotice = "Assigned Port $port to ${participant.username}",
+            statusNotice = getString(R.string.ui_assigned_port_to, port, participant.username),
         )
     }
 
@@ -1022,7 +1026,7 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = current.copy(
             subMenu = StreamSubMenu.CONTROLLER_PORTS,
             selectedPortForAssignment = null,
-            statusNotice = "Unassigned Port $port from ${holder.username}",
+            statusNotice = getString(R.string.ui_unassigned_port_from, port, holder.username),
         )
     }
 
@@ -1034,9 +1038,9 @@ class StreamingActivity : ComponentActivity() {
             streamWebView?.evaluateJavascript(script, null)
         }
         val notice = if (missing.isEmpty()) {
-            "Ports 1–$localCount already assigned to ${host.username}"
+            getString(R.string.ui_ports_1_already_assigned_to, localCount, host.username)
         } else {
-            "Assigned Ports 1–$localCount to ${host.username}"
+            getString(R.string.ui_assigned_ports_1_to, localCount, host.username)
         }
         uiState.value = current.copy(
             connectedLocalGamepadCount = localCount,
@@ -1057,7 +1061,7 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = current.copy(
             selectedBitrateKbps = kbps,
             subMenu = StreamSubMenu.NONE,
-            statusNotice = "Video bitrate: $label",
+            statusNotice = getString(R.string.ui_video_bitrate_2, localizeMessage(this, label)),
         )
     }
 
@@ -1076,9 +1080,9 @@ class StreamingActivity : ComponentActivity() {
         streamingPrefs.edit().putBoolean(KEY_CONTROLLER_RUMBLE_ENABLED, nextEnabled).apply()
         applyRumbleConfigToWebView(nextEnabled)
         val notice = if (nextEnabled) {
-            "Controller rumble: On (rate-limited)"
+            getString(R.string.ui_controller_rumble_on_rate_limited)
         } else {
-            "Controller rumble: Off"
+            getString(R.string.ui_controller_rumble_off_2)
         }
         uiState.value = current.copy(
             rumbleEnabled = nextEnabled,
@@ -1100,7 +1104,7 @@ class StreamingActivity : ComponentActivity() {
         uiState.value = current.copy(
             selectedResolution = option,
             subMenu = StreamSubMenu.NONE,
-            statusNotice = "Resolution: ${option.shortLabel}",
+            statusNotice = getString(R.string.ui_resolution, option.shortLabel),
         )
     }
 
@@ -1173,7 +1177,7 @@ class StreamingActivity : ComponentActivity() {
     private fun performSlotControl(isSave: Boolean, slot: Int) {
         val current = uiState.value as? UiState.Active ?: return
         val platform = current.claim.platform.ifBlank { platformSlug }
-        uiState.value = current.copy(statusNotice = if (isSave) "Saving state to slot $slot…" else "Loading state from slot $slot…")
+        uiState.value = current.copy(statusNotice = if (isSave) getString(R.string.ui_saving_state_to_slot, slot) else getString(R.string.ui_loading_state_from_slot, slot))
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 if (isSave) {
@@ -1185,9 +1189,9 @@ class StreamingActivity : ComponentActivity() {
             val latest = uiState.value as? UiState.Active ?: return@launch
             val notice = when (result) {
                 is StreamingControlResult.Success ->
-                    if (isSave) "Saved state to slot $slot" else "Loaded state from slot $slot"
+                    if (isSave) getString(R.string.ui_saved_state_to_slot, slot) else getString(R.string.ui_loaded_state_from_slot, slot)
                 is StreamingControlResult.Failure ->
-                    result.detail ?: "State action failed (${result.error.name.lowercase()})"
+                    result.detail ?: getString(R.string.ui_state_action_failed, localizeMessage(this@StreamingActivity, result.error.name.lowercase().replace('_', ' ')))
             }
             uiState.value = latest.copy(statusNotice = notice)
         }
@@ -1204,7 +1208,7 @@ class StreamingActivity : ComponentActivity() {
             uiState.value = current.copy(
                 overlayOpen = true,
                 exiting = true,
-                statusNotice = if (save) "Saving progress and releasing container…" else "Disconnecting…",
+                statusNotice = if (save) getString(R.string.ui_saving_progress_and_releasing_container) else getString(R.string.ui_disconnecting),
             )
         }
         heartbeatJob?.cancel()
@@ -1391,14 +1395,14 @@ private fun StreamingRoot(
                     CircularProgressIndicator(color = RommTvColors.Romm500)
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
-                        text = state.message,
+                        text = localizedMessage(state.message),
                         style = MaterialTheme.typography.titleMedium,
                         color = RommTvColors.TextPrimary,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     TextButton(onClick = onClose, modifier = Modifier.tvButtonFocus()) {
-                        Text("Cancel", color = RommTvColors.TextSecondary)
+                        Text(stringResource(R.string.ui_cancel), color = RommTvColors.TextSecondary)
                     }
                 }
             }
@@ -1416,7 +1420,7 @@ private fun StreamingRoot(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "Existing Memory Card Found",
+                        text = stringResource(R.string.ui_existing_memory_card_found),
                         style = MaterialTheme.typography.headlineSmall,
                         color = RommTvColors.TextPrimary,
                     )
@@ -1424,7 +1428,7 @@ private fun StreamingRoot(
                     Text(
                         text = state.summary
                             ?: state.reason
-                            ?: "The streaming container holds an unadopted memory card. Would you like to adopt it or start fresh?",
+                            ?: stringResource(R.string.ui_the_streaming_container_holds_an_unadopted_memory),
                         style = MaterialTheme.typography.bodyMedium,
                         color = RommTvColors.TextSecondary,
                         textAlign = TextAlign.Center,
@@ -1435,10 +1439,10 @@ private fun StreamingRoot(
                             onClick = { onCardImportDecision("adopt") },
                             modifier = Modifier.focusRequester(adoptFocus),
                         ) {
-                            Text("Adopt Memory Card")
+                            Text(stringResource(R.string.ui_adopt_memory_card))
                         }
                         TvOutlinedButton(onClick = { onCardImportDecision("discard") }) {
-                            Text("Discard & Start Fresh")
+                            Text(stringResource(R.string.ui_discard_start_fresh))
                         }
                     }
                 }
@@ -1457,13 +1461,13 @@ private fun StreamingRoot(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "Streaming Unavailable",
+                        text = stringResource(R.string.ui_streaming_unavailable),
                         style = MaterialTheme.typography.headlineSmall,
                         color = RommTvColors.TextPrimary,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = state.message,
+                        text = localizedMessage(state.message),
                         style = MaterialTheme.typography.bodyMedium,
                         color = RommTvColors.TextSecondary,
                         textAlign = TextAlign.Center,
@@ -1475,17 +1479,17 @@ private fun StreamingRoot(
                                 onClick = onRetry,
                                 modifier = Modifier.focusRequester(actionFocus),
                             ) {
-                                Text("Retry")
+                                Text(stringResource(R.string.ui_retry))
                             }
                             TvOutlinedButton(onClick = onClose) {
-                                Text("Back")
+                                Text(stringResource(R.string.ui_back))
                             }
                         } else {
                             TvButton(
                                 onClick = onClose,
                                 modifier = Modifier.focusRequester(actionFocus),
                             ) {
-                                Text("Back")
+                                Text(stringResource(R.string.ui_back))
                             }
                         }
                     }
@@ -1523,7 +1527,7 @@ private fun StreamingRoot(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Menu,
-                                    contentDescription = "Stream Menu",
+                                    contentDescription = stringResource(R.string.ui_stream_menu),
                                     tint = RommTvColors.TextPrimary,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -1628,15 +1632,13 @@ private fun StreamPauseMenuOverlay(
         lastFocusedSubMenu = StreamingActivity.StreamSubMenu.NONE
     }
 
-    val currentBitrateLabel = remember(state.selectedBitrateKbps) {
+    val currentBitrateLabel = localizedMessage(
         STREAM_BITRATE_OPTIONS.firstOrNull { it.kbps == state.selectedBitrateKbps }?.label
             ?: state.selectedBitrateKbps?.let { "${it / 1000} Mbps" }
-            ?: "Auto (Default)"
-    }
-    val currentResolutionLabel = state.selectedResolution?.shortLabel ?: "Default (1280×720)"
-    val currentShortcutLabel = remember(state.pauseShortcut) {
-        state.pauseShortcut.summaryLabel(BindingLabelFormatter::label)
-    }
+            ?: "Auto (Default)",
+    )
+    val currentResolutionLabel = state.selectedResolution?.shortLabel ?: stringResource(R.string.ui_default_1280_720)
+    val currentShortcutLabel = localizedMessage(state.pauseShortcut.summaryLabel(BindingLabelFormatter::label))
 
     Box(
         modifier = Modifier
@@ -1654,16 +1656,16 @@ private fun StreamPauseMenuOverlay(
                 .verticalScroll(scrollState),
         ) {
             Text(
-                text = romTitle.ifBlank { "Paused" },
+                text = romTitle.ifBlank { stringResource(R.string.ui_paused) },
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Text(
                 text = when {
-                    isJoiner && !hostUsername.isNullOrBlank() -> "Joined $hostUsername's stream ($containerLabel)"
-                    isJoiner -> "Multiplayer stream ($containerLabel)"
-                    multiplayer -> "Streaming via $containerLabel • Multiplayer"
-                    else -> "Streaming via $containerLabel"
+                    isJoiner && !hostUsername.isNullOrBlank() -> stringResource(R.string.ui_joined_s_stream, hostUsername, containerLabel)
+                    isJoiner -> stringResource(R.string.ui_multiplayer_stream, containerLabel)
+                    multiplayer -> stringResource(R.string.ui_streaming_via_multiplayer, containerLabel)
+                    else -> stringResource(R.string.ui_streaming_via, containerLabel)
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = RommTvColors.Romm300,
@@ -1673,7 +1675,7 @@ private fun StreamPauseMenuOverlay(
             state.statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -1698,16 +1700,16 @@ private fun StreamPauseMenuOverlay(
                         .fillMaxWidth()
                         .focusRequester(resumeFocus),
                 ) {
-                    Text("Resume")
+                    Text(stringResource(R.string.ui_resume_2))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
                 if (!isJoiner && (multiplayer || state.roomParticipants.size > 1)) {
                     val waitingCount = state.roomParticipants.count { it.isWaiting }
                     val portsLabel = when {
-                        waitingCount > 0 -> "Controller Ports ($waitingCount waiting)"
-                        state.roomParticipants.isNotEmpty() -> "Controller Ports (${state.roomParticipants.size} online)"
-                        else -> "Controller Ports"
+                        waitingCount > 0 -> stringResource(R.string.ui_controller_ports_waiting, waitingCount)
+                        state.roomParticipants.isNotEmpty() -> stringResource(R.string.ui_controller_ports_online, state.roomParticipants.size)
+                        else -> stringResource(R.string.ui_controller_ports)
                     }
                     TvOutlinedButton(
                         onClick = {
@@ -1734,7 +1736,7 @@ private fun StreamPauseMenuOverlay(
                         .fillMaxWidth()
                         .focusRequester(bitrateFocus),
                 ) {
-                    Text("Video Bitrate: $currentBitrateLabel")
+                    Text(stringResource(R.string.ui_video_bitrate, currentBitrateLabel))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -1748,7 +1750,7 @@ private fun StreamPauseMenuOverlay(
                         .fillMaxWidth()
                         .focusRequester(resolutionFocus),
                 ) {
-                    Text("Resolution: $currentResolutionLabel")
+                    Text(stringResource(R.string.ui_resolution, currentResolutionLabel))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -1757,7 +1759,7 @@ private fun StreamPauseMenuOverlay(
                     enabled = mainMenuEnabled,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (state.rumbleEnabled) "Controller Rumble: On" else "Controller Rumble: Off")
+                    Text(if (state.rumbleEnabled) stringResource(R.string.ui_controller_rumble_on) else stringResource(R.string.ui_controller_rumble_off))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -1771,7 +1773,7 @@ private fun StreamPauseMenuOverlay(
                         .fillMaxWidth()
                         .focusRequester(pauseShortcutFocus),
                 ) {
-                    Text("Pause Menu Shortcut: $currentShortcutLabel")
+                    Text(stringResource(R.string.ui_pause_menu_shortcut_2, currentShortcutLabel))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -1781,7 +1783,7 @@ private fun StreamPauseMenuOverlay(
                         enabled = mainMenuEnabled,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Leave Stream")
+                        Text(stringResource(R.string.ui_leave_stream))
                     }
                 } else {
                     if (supportsLiveStates && maxSlots > 0) {
@@ -1795,7 +1797,7 @@ private fun StreamPauseMenuOverlay(
                                 .fillMaxWidth()
                                 .focusRequester(saveStatesFocus),
                         ) {
-                            Text("Save States")
+                            Text(stringResource(R.string.ui_save_states))
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     }
@@ -1805,7 +1807,7 @@ private fun StreamPauseMenuOverlay(
                         enabled = mainMenuEnabled,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Save & Exit")
+                        Text(stringResource(R.string.ui_save_exit))
                     }
                     Spacer(modifier = Modifier.height(8.dp))
 
@@ -1819,7 +1821,7 @@ private fun StreamPauseMenuOverlay(
                             .fillMaxWidth()
                             .focusRequester(disconnectFocus),
                     ) {
-                        Text("Exit Without Save State")
+                        Text(stringResource(R.string.ui_exit_without_save_state))
                     }
                 }
             }
@@ -1893,10 +1895,10 @@ private fun StreamPauseMenuOverlay(
             StreamingActivity.StreamSubMenu.DISCONNECT_CONFIRM -> {
                 AlertDialog(
                     onDismissRequest = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
-                    title = { Text("Exit without saving state?") },
+                    title = { Text(stringResource(R.string.ui_exit_without_saving_state)) },
                     text = {
                         Text(
-                            "No exit save state will be created. Any in-game saves written during this session will still sync to RomM.",
+                            stringResource(R.string.ui_no_exit_save_state_will_be_created),
                         )
                     },
                     confirmButton = {
@@ -1906,13 +1908,13 @@ private fun StreamPauseMenuOverlay(
                                 onDisconnectWithoutSaving()
                             },
                             modifier = Modifier.tvButtonFocus(),
-                        ) { Text("Exit Stream") }
+                        ) { Text(stringResource(R.string.ui_exit_stream)) }
                     },
                     dismissButton = {
                         TextButton(
                             onClick = { onOpenSubMenu(StreamingActivity.StreamSubMenu.NONE) },
                             modifier = Modifier.tvButtonFocus(),
-                        ) { Text("Cancel") }
+                        ) { Text(stringResource(R.string.ui_cancel)) }
                     },
                 )
             }
@@ -1951,12 +1953,12 @@ private fun StreamControllerPortsOverlay(
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                text = "Controller Ports",
+                text = stringResource(R.string.ui_controller_ports),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Text(
-                text = "Select a port to assign it to a connected player.",
+                text = stringResource(R.string.ui_select_a_port_to_assign_it_to),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
                 modifier = Modifier.padding(top = 4.dp),
@@ -1964,7 +1966,7 @@ private fun StreamControllerPortsOverlay(
             if (waitingPlayers.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Unassigned: ${waitingPlayers.joinToString(", ") { it.username }}",
+                    text = stringResource(R.string.ui_unassigned, waitingPlayers.joinToString(", ") { it.username }),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color(0xFFFCA5A5),
                 )
@@ -1972,7 +1974,7 @@ private fun StreamControllerPortsOverlay(
             statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -1983,9 +1985,9 @@ private fun StreamControllerPortsOverlay(
                 val holder = findPortHolder(participants, port)
                 val label = if (holder != null) {
                     val hostTag = if (holder.isHost) " (Host)" else ""
-                    "Port $port: ${holder.username}$hostTag"
+                    stringResource(R.string.ui_port, port, holder.username + hostTag)
                 } else {
-                    "Port $port: Unassigned"
+                    stringResource(R.string.ui_port_unassigned, port)
                 }
                 val modifier = Modifier
                     .fillMaxWidth()
@@ -2006,9 +2008,9 @@ private fun StreamControllerPortsOverlay(
                 val targetCount = connectedLocalGamepadCount.coerceAtMost(4)
                 val allAssigned = (1..targetCount).all { hostParticipant.holdsPort(it) }
                 val shortcutLabel = if (allAssigned) {
-                    "✓ Ports 1–$targetCount Assigned to Host"
+                    stringResource(R.string.ui_ports_1_assigned_to_host, targetCount)
                 } else {
-                    "Assign Ports 1–$targetCount to Host ($targetCount controllers)"
+                    stringResource(R.string.ui_assign_ports_1_to_host_controllers, targetCount, targetCount)
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 TvOutlinedButton(
@@ -2022,7 +2024,7 @@ private fun StreamControllerPortsOverlay(
 
             Spacer(modifier = Modifier.height(4.dp))
             TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
     }
@@ -2056,15 +2058,15 @@ private fun StreamAssignPortOverlay(
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                text = "Assign Port $port",
+                text = stringResource(R.string.ui_assign_port, port),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Text(
                 text = if (participants.isEmpty()) {
-                    "Waiting for players to connect to the room…"
+                    stringResource(R.string.ui_waiting_for_players_to_connect_to_the)
                 } else {
-                    "Choose who controls Player $port."
+                    stringResource(R.string.ui_choose_who_controls_player, port)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
@@ -2097,7 +2099,7 @@ private fun StreamAssignPortOverlay(
                     onClick = { onUnassign(currentHolder) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Unassign Port $port")
+                    Text(stringResource(R.string.ui_unassign_port, port))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -2109,7 +2111,7 @@ private fun StreamAssignPortOverlay(
                     .fillMaxWidth()
                     .then(if (participants.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier),
             ) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
     }
@@ -2140,12 +2142,12 @@ private fun StreamBitratePickerOverlay(
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                text = "Video Bitrate",
+                text = stringResource(R.string.ui_video_bitrate_3),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Text(
-                text = "Higher bitrates look sharper on fast LANs; lower bitrates reduce stutter.",
+                text = stringResource(R.string.ui_higher_bitrates_look_sharper_on_fast_lans),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
                 modifier = Modifier.padding(top = 4.dp),
@@ -2159,11 +2161,11 @@ private fun StreamBitratePickerOverlay(
                     .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
                 if (isSelected) {
                     TvButton(onClick = { onSelect(option.kbps) }, modifier = modifier) {
-                        Text("${option.label}  ✓")
+                        Text("${localizedMessage(option.label)}  ✓")
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelect(option.kbps) }, modifier = modifier) {
-                        Text(option.label)
+                        Text(localizedMessage(option.label))
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2171,7 +2173,7 @@ private fun StreamBitratePickerOverlay(
 
             Spacer(modifier = Modifier.height(4.dp))
             TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
     }
@@ -2203,12 +2205,12 @@ private fun StreamResolutionPickerOverlay(
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                text = "Stream Resolution",
+                text = stringResource(R.string.ui_stream_resolution),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Text(
-                text = "Choose a 4:3 resolution for classic games or 16:9 for widescreen.",
+                text = stringResource(R.string.ui_choose_a_4_3_resolution_for_classic),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
                 modifier = Modifier.padding(top = 4.dp),
@@ -2222,11 +2224,11 @@ private fun StreamResolutionPickerOverlay(
                     .then(if (isSelected) Modifier.focusRequester(selectedFocus) else Modifier)
                 if (isSelected) {
                     TvButton(onClick = { onSelect(option) }, modifier = modifier) {
-                        Text("${option.label}  ✓")
+                        Text("${localizedMessage(option.label)}  ✓")
                     }
                 } else {
                     TvOutlinedButton(onClick = { onSelect(option) }, modifier = modifier) {
-                        Text(option.label)
+                        Text(localizedMessage(option.label))
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2234,7 +2236,7 @@ private fun StreamResolutionPickerOverlay(
 
             Spacer(modifier = Modifier.height(4.dp))
             TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
     }
@@ -2271,9 +2273,9 @@ private fun StreamPauseShortcutOverlay(
         wasCapturing = capturingSlot != null
     }
 
-    val primaryLabel = shortcut.primary?.let(BindingLabelFormatter::label) ?: "Unmapped"
-    val secondaryLabel = shortcut.secondary?.let(BindingLabelFormatter::label) ?: "Unmapped"
-    val activeDescription = shortcut.actionDescription(BindingLabelFormatter::label)
+    val primaryLabel = shortcut.primary?.let { localizedMessage(BindingLabelFormatter.label(it)) } ?: stringResource(R.string.ui_unmapped)
+    val secondaryLabel = shortcut.secondary?.let { localizedMessage(BindingLabelFormatter.label(it)) } ?: stringResource(R.string.ui_unmapped)
+    val activeDescription = localizedMessage(shortcut.actionDescription(BindingLabelFormatter::label))
 
     Box(
         modifier = Modifier
@@ -2291,18 +2293,18 @@ private fun StreamPauseShortcutOverlay(
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                text = "Pause Menu Shortcut",
+                text = stringResource(R.string.ui_pause_menu_shortcut),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             Text(
-                text = "Active: $activeDescription",
+                text = stringResource(R.string.ui_active, activeDescription),
                 style = MaterialTheme.typography.labelLarge,
                 color = RommTvColors.Romm300,
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                text = "Set both buttons to require holding two inputs, clear one for a single button, or disable.",
+                text = stringResource(R.string.ui_set_both_buttons_to_require_holding_two),
                 style = MaterialTheme.typography.bodySmall,
                 color = RommTvColors.TextSecondary,
                 modifier = Modifier.padding(top = 4.dp),
@@ -2310,7 +2312,7 @@ private fun StreamPauseShortcutOverlay(
             statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -2327,7 +2329,7 @@ private fun StreamPauseShortcutOverlay(
                     .fillMaxWidth()
                     .focusRequester(primaryFocus),
             ) {
-                Text("Primary Button: $primaryLabel")
+                Text(stringResource(R.string.ui_primary_button_2, primaryLabel))
             }
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -2341,7 +2343,7 @@ private fun StreamPauseShortcutOverlay(
                     .fillMaxWidth()
                     .focusRequester(secondaryFocus),
             ) {
-                Text("Secondary Button: $secondaryLabel")
+                Text(stringResource(R.string.ui_secondary_button_2, secondaryLabel))
             }
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -2350,7 +2352,7 @@ private fun StreamPauseShortcutOverlay(
                 enabled = capturingSlot == null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Reset to Default (L3 + R3)")
+                Text(stringResource(R.string.ui_reset_to_default_l3_r3))
             }
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -2359,7 +2361,7 @@ private fun StreamPauseShortcutOverlay(
                 enabled = capturingSlot == null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Disable Controller Shortcut")
+                Text(stringResource(R.string.ui_disable_controller_shortcut))
             }
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -2368,14 +2370,14 @@ private fun StreamPauseShortcutOverlay(
                 enabled = capturingSlot == null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
 
         capturingSlot?.let { slot ->
             ControllerCaptureDialog(
-                controlLabel = "Pause Menu (${slot.displayName})",
-                playerLabel = "Any Controller",
+                controlLabel = stringResource(R.string.ui_pause_menu, localizedMessage(slot.displayName)),
+                playerLabel = stringResource(R.string.ui_any_controller),
                 captureState = captureState,
                 connectedDeviceName = connectedDeviceName,
                 onDismiss = onDismissCapture,
@@ -2413,14 +2415,14 @@ private fun StreamSaveStatesOverlay(
                 .verticalScroll(rememberScrollState()),
         ) {
             Text(
-                text = "Live Save States",
+                text = stringResource(R.string.ui_live_save_states),
                 style = MaterialTheme.typography.headlineSmall,
                 color = RommTvColors.TextPrimary,
             )
             statusNotice?.let { notice ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = notice,
+                    text = localizedMessage(notice),
                     style = MaterialTheme.typography.bodySmall,
                     color = RommTvColors.Romm300,
                 )
@@ -2438,13 +2440,13 @@ private fun StreamSaveStatesOverlay(
                             .weight(1f)
                             .then(if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier),
                     ) {
-                        Text("Save #$slot")
+                        Text(stringResource(R.string.ui_save_2, slot))
                     }
                     TvOutlinedButton(
                         onClick = { onLoadState(slot) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Load #$slot")
+                        Text(stringResource(R.string.ui_load, slot))
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2452,7 +2454,7 @@ private fun StreamSaveStatesOverlay(
 
             Spacer(modifier = Modifier.height(4.dp))
             TvOutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                Text("Back")
+                Text(stringResource(R.string.ui_back))
             }
         }
     }

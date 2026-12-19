@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -86,7 +88,7 @@ fun LicensesDialog(
                     else -> if (loaded.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "No license notices found.",
+                                text = stringResource(R.string.ui_no_license_notices_found),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = RommTvColors.TextSecondary,
                             )
@@ -117,13 +119,13 @@ private fun DialogHeader(count: Int?, onDismiss: () -> Unit) {
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Open Source Licenses",
+                text = stringResource(R.string.ui_open_source_licenses),
                 style = MaterialTheme.typography.headlineMedium,
                 color = RommTvColors.TextPrimary,
             )
             count?.let {
                 Text(
-                    text = "$it libraries",
+                    text = stringResource(R.string.ui_libraries, it),
                     style = MaterialTheme.typography.titleSmall,
                     color = RommTvColors.Romm300,
                 )
@@ -135,7 +137,7 @@ private fun DialogHeader(count: Int?, onDismiss: () -> Unit) {
                 .focusRequester(closeFocusRequester)
                 .onGloballyPositioned { closeReady = true },
         ) {
-            Text("Close")
+            Text(stringResource(R.string.ui_close))
         }
     }
     LaunchedEffect(closeReady) {

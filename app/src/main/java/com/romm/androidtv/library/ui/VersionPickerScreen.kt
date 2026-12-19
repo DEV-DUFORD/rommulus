@@ -1,5 +1,7 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -67,14 +69,14 @@ fun VersionPickerScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(text = "Couldn't load versions (${state.message})", color = RommTvColors.TextSecondary)
+                Text(text = stringResource(R.string.ui_couldnt_load_versions, localizedMessage(state.message)), color = RommTvColors.TextSecondary)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row {
                     TextButton(onClick = onRetry, modifier = Modifier.tvButtonFocus()) {
-                        Text("Retry", color = RommTvColors.Romm300)
+                        Text(stringResource(R.string.ui_retry), color = RommTvColors.Romm300)
                     }
                     TextButton(onClick = onBack, modifier = Modifier.tvButtonFocus()) {
-                        Text("Back", color = RommTvColors.TextSecondary)
+                        Text(stringResource(R.string.ui_back), color = RommTvColors.TextSecondary)
                     }
                 }
             }
@@ -105,7 +107,7 @@ private fun VersionPickerContent(
         ) {
             Column {
                 Text(
-                    text = "Choose Game File",
+                    text = stringResource(R.string.ui_choose_game_file),
                     style = MaterialTheme.typography.headlineSmall,
                     color = RommTvColors.TextPrimary,
                 )
@@ -117,7 +119,7 @@ private fun VersionPickerContent(
                 )
             }
             TextButton(onClick = onBack, modifier = Modifier.tvButtonFocus()) {
-                Text("Back", color = RommTvColors.TextSecondary)
+                Text(stringResource(R.string.ui_back), color = RommTvColors.TextSecondary)
             }
         }
 
@@ -125,7 +127,7 @@ private fun VersionPickerContent(
 
         if (model.entries.isEmpty()) {
             Text(
-                text = "No other versions found for this game.",
+                text = stringResource(R.string.ui_no_other_versions_found_for_this_game),
                 style = MaterialTheme.typography.bodyMedium,
                 color = RommTvColors.TextSecondary,
             )
@@ -177,7 +179,7 @@ private fun VersionEntryRow(entry: VersionPickerEntryUiModel, onClick: () -> Uni
                 )
                 if (entry.isMainSibling) {
                     Text(
-                        text = "Default version",
+                        text = stringResource(R.string.ui_default_version),
                         style = MaterialTheme.typography.labelSmall,
                         color = RommTvColors.TextSecondary,
                         modifier = Modifier.padding(top = 2.dp),

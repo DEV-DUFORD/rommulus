@@ -1,5 +1,6 @@
 package com.romm.androidtv.controller.ui
 
+import com.romm.androidtv.library.ui.localizedMessage
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -201,7 +202,7 @@ fun ControllerConfigScreen(
             },
     ) {
         ControllerHeader(
-            title = state.consoleName,
+            title = localizedMessage(state.consoleName),
             onBack = currentOnBack,
             onResetPlayer = onResetPlayer,
             onClearMappingsRequest = onClearMappingsRequest,
@@ -209,7 +210,9 @@ fun ControllerConfigScreen(
 
         PlayerTabRow(
             playerCount = state.playerCount,
-            controllerLabels = state.playerControllerLabels,
+            controllerLabels = state.playerControllerLabels.map { label ->
+                if (label == null) null else localizedMessage(label)
+            },
             activePlayerIndex = state.activePlayerIndex,
             selectedIndex = currentPlayer,
             tabFocusRequesters = tabFocusRequesters,
@@ -284,7 +287,7 @@ fun ControllerConfigScreen(
                 .background(RommTvColors.Romm500)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
-            Text(text = message, color = RommTvColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            Text(text = localizedMessage(message), color = RommTvColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
         }
     }
     }
@@ -292,7 +295,7 @@ fun ControllerConfigScreen(
     // Capture dialog overlay (owned by the parallel worker).
     state.capture?.let { capture ->
         ControllerCaptureDialog(
-            controlLabel = "${capture.controlLabel} (${capture.bindingSlotLabel})",
+            controlLabel = localizedMessage("${capture.controlLabel} (${capture.bindingSlotLabel})"),
             playerLabel = capture.playerLabel,
             captureState = capture.captureState,
             connectedDeviceName = capture.connectedDeviceName,
@@ -304,8 +307,8 @@ fun ControllerConfigScreen(
     // Conflict dialog.
     state.conflict?.let { conflict ->
         ConflictDialog(
-            targetLabel = conflict.targetControlLabel,
-            conflictingLabel = conflict.conflictingControlLabel,
+            targetLabel = localizedMessage(conflict.targetControlLabel),
+            conflictingLabel = localizedMessage(conflict.conflictingControlLabel),
             onSwap = { onConflictResolution(ConflictResolution.SWAP) },
             onReplace = { onConflictResolution(ConflictResolution.REPLACE) },
             onCancel = { onConflictResolution(ConflictResolution.CANCEL) },
@@ -534,13 +537,13 @@ private fun BindingList(
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
             Text(text = "", modifier = Modifier.weight(0.34f))
             Text(
-                text = BindingSlot.PRIMARY.displayName,
+                text = localizedMessage(BindingSlot.PRIMARY.displayName),
                 style = MaterialTheme.typography.labelMedium,
                 color = RommTvColors.TextSecondary,
                 modifier = Modifier.weight(0.33f).padding(horizontal = 6.dp),
             )
             Text(
-                text = BindingSlot.SECONDARY.displayName,
+                text = localizedMessage(BindingSlot.SECONDARY.displayName),
                 style = MaterialTheme.typography.labelMedium,
                 color = RommTvColors.TextSecondary,
                 modifier = Modifier.weight(0.33f).padding(horizontal = 6.dp),
@@ -605,25 +608,25 @@ private fun BindingRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = row.label,
+            text = localizedMessage(row.label),
             style = MaterialTheme.typography.bodyLarge,
             color = RommTvColors.TextPrimary,
             maxLines = 1,
             modifier = Modifier.weight(0.34f).padding(horizontal = 6.dp),
         )
         BindingCell(
-            controlLabel = row.label,
+            controlLabel = localizedMessage(row.label),
             slot = BindingSlot.PRIMARY,
-            bindingLabel = row.primaryBindingLabel,
+            bindingLabel = localizedMessage(row.primaryBindingLabel),
             focusRequester = primaryFocusRequester,
             onFocusChanged = { focused -> onFocusChanged(BindingSlot.PRIMARY, focused) },
             onClick = { onMappingSelected(BindingSlot.PRIMARY) },
             modifier = Modifier.weight(0.33f),
         )
         BindingCell(
-            controlLabel = row.label,
+            controlLabel = localizedMessage(row.label),
             slot = BindingSlot.SECONDARY,
-            bindingLabel = row.secondaryBindingLabel,
+            bindingLabel = localizedMessage(row.secondaryBindingLabel),
             focusRequester = secondaryFocusRequester,
             onFocusChanged = { focused -> onFocusChanged(BindingSlot.SECONDARY, focused) },
             onClick = { onMappingSelected(BindingSlot.SECONDARY) },
@@ -645,6 +648,7 @@ private fun BindingCell(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
+    val slotLabel = localizedMessage(slot.displayName)
     Text(
         text = bindingLabel,
         style = MaterialTheme.typography.bodyMedium,
@@ -663,7 +667,7 @@ private fun BindingCell(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp)
             .semantics {
-                contentDescription = "$controlLabel, ${slot.displayName}, $bindingLabel"
+                contentDescription = "$controlLabel, $slotLabel, $bindingLabel"
             },
     )
 }
@@ -719,7 +723,7 @@ private fun ArtworkPlaceholder(
             .background(RommTvColors.NightLo),
     ) {
         Text(
-            text = consoleName,
+            text = localizedMessage(consoleName),
             style = MaterialTheme.typography.titleMedium,
             color = RommTvColors.TextPrimary,
             modifier = Modifier

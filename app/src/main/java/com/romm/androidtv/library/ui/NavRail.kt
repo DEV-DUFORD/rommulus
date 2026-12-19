@@ -1,5 +1,8 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.R
+import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -62,13 +65,13 @@ import androidx.compose.material.icons.filled.Settings
 import com.romm.androidtv.platform.currentDeviceProfile
 
 /** One destination reachable from the [NavRail]. */
-enum class NavDestination(val label: String) {
-    HOME("Home"),
-    PLATFORMS("Platforms"),
-    COLLECTIONS("Collections"),
-    DOWNLOADED("Downloaded Games"),
-    SEARCH("Search"),
-    SETTINGS("Settings"),
+enum class NavDestination(@StringRes val labelRes: Int) {
+    HOME(R.string.nav_home),
+    PLATFORMS(R.string.ui_platforms),
+    COLLECTIONS(R.string.ui_collections),
+    DOWNLOADED(R.string.ui_downloaded_games),
+    SEARCH(R.string.nav_search),
+    SETTINGS(R.string.ui_settings),
 }
 
 private val navIcons: Map<NavDestination, ImageVector> = mapOf(
@@ -221,12 +224,12 @@ private fun BottomNavBar(
             ) {
                 Icon(
                     imageVector = icons.getValue(destination),
-                    contentDescription = destination.label,
+                    contentDescription = stringResource(destination.labelRes),
                     tint = if (isSelected) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
                     modifier = Modifier.size(22.dp),
                 )
                 Text(
-                    text = destination.label,
+                    text = stringResource(destination.labelRes),
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isSelected) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
                     maxLines = 1,
@@ -348,11 +351,11 @@ private fun NavRailItem(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = destination.label,
+            contentDescription = stringResource(destination.labelRes),
             tint = if (accent) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
         )
         Text(
-            text = destination.label,
+            text = stringResource(destination.labelRes),
             style = MaterialTheme.typography.bodyMedium,
             color = if (accent) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
             maxLines = 1,
