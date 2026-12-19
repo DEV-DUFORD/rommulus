@@ -35,23 +35,32 @@ struct WatchSettingsView: View {
                                 )
                                 .font(.caption2)
                                 .foregroundStyle(.teal)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
 
-                    Toggle("Vibrate on Press", isOn: $vibrateOnPress)
-                        .onChange(of: vibrateOnPress) { _, enabled in
-                            if enabled {
-                                WKInterfaceDevice.current().play(.click)
-                            }
+                    Toggle(isOn: $vibrateOnPress) {
+                        Text("Vibrate on Press")
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .onChange(of: vibrateOnPress) { _, enabled in
+                        if enabled {
+                            WKInterfaceDevice.current().play(.click)
                         }
+                    }
 
-                    Toggle("Floating D-Pad", isOn: $floatingDPad)
-                        .onChange(of: floatingDPad) { _, _ in
-                            if vibrateOnPress {
-                                WKInterfaceDevice.current().play(.click)
-                            }
+                    Toggle(isOn: $floatingDPad) {
+                        Text("Floating D-Pad")
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .onChange(of: floatingDPad) { _, _ in
+                        if vibrateOnPress {
+                            WKInterfaceDevice.current().play(.click)
                         }
+                    }
 
                     Button {
                         if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
@@ -65,6 +74,7 @@ struct WatchSettingsView: View {
                             Text(currentOrientation.displayName)
                                 .font(.caption2)
                                 .foregroundStyle(.teal)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -74,6 +84,7 @@ struct WatchSettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(hostName)
                                 .font(.footnote.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(hostPlatform)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -91,6 +102,7 @@ struct WatchSettingsView: View {
                                     Text("Player \(client.assignedPort) of \(client.availablePorts)")
                                         .font(.caption2)
                                         .foregroundStyle(.teal)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         } else {
@@ -113,8 +125,98 @@ struct WatchSettingsView: View {
                         }
                     }
                 }
+
+                Section("Tips") {
+                    NavigationLink {
+                        WatchOffWristTipView(vibrateOnPress: vibrateOnPress, onDismiss: nil)
+                    } label: {
+                        Label {
+                            Text("Off-Wrist Tip")
+                                .font(.footnote)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "applewatch")
+                                .foregroundStyle(.teal)
+                        }
+                    }
+                }
             }
             .navigationTitle("Settings")
+        }
+    }
+}
+
+/// Readable, Digital-Crown-scrollable tip explaining how to disable Wrist Detection for
+/// uninterrupted off-wrist handheld play by the straps.
+struct WatchOffWristTipView: View {
+    let vibrateOnPress: Bool
+    let onDismiss: (() -> Void)?
+
+    private let tealAccent = Color(red: 0.25, green: 0.72, blue: 0.78)
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "applewatch")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(tealAccent)
+                    Text("Off-Wrist Tip")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                }
+
+                Text("Holding your Watch by the straps? Turn off Wrist Detection so it won't auto-lock:")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    stepRow("1.", "Open Watch Settings")
+                    stepRow("2.", "Tap Passcode")
+                    stepRow("3.", "Turn Wrist Detection OFF")
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                )
+
+                Text("Also set Display & Brightness → Wake Duration → 70 Seconds.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let onDismiss {
+                    Button {
+                        if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
+                        onDismiss()
+                    } label: {
+                        Text("Got It")
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(tealAccent)
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+        }
+        .navigationTitle("Off-Wrist Tip")
+    }
+
+    private func stepRow(_ num: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(num)
+                .font(.caption2.bold())
+                .foregroundStyle(tealAccent)
+            Text(text)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -136,9 +238,11 @@ private struct WatchLayoutPickerView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Auto (Default)")
                             .font(.footnote.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(defaultLayout.displayName)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     if layoutOverride == nil {
@@ -158,6 +262,7 @@ private struct WatchLayoutPickerView: View {
                     HStack {
                         Text(kind.displayName)
                             .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         if layoutOverride == kind {
                             Image(systemName: "checkmark")
