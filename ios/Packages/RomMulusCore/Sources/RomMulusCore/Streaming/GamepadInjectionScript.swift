@@ -130,14 +130,22 @@ public enum GamepadInjectionScript {
             }
           });
 
+          var _cachedFrames = null;
+          var _cachedFramesAt = 0;
+
           window.__rommUpdateGamepads = function(jsonData) {
             var ok = applyGamepadPayload(jsonData);
             // Selkies runs inside Webstation's child <iframe id="session-frame">, so relay
             // every update into all child iframes (direct call + postMessage fallback).
+            // Cache iframe lookup briefly to avoid repeated DOM queries at 60Hz.
             try {
-              var frames = document.querySelectorAll('iframe');
-              for (var i = 0; i < frames.length; i++) {
-                var cw = frames[i].contentWindow;
+              var now = performance.now();
+              if (!_cachedFrames || (now - _cachedFramesAt) > 1000 || (_cachedFrames.length > 0 && !_cachedFrames[0].isConnected)) {
+                _cachedFrames = document.querySelectorAll('iframe');
+                _cachedFramesAt = now;
+              }
+              for (var i = 0; i < _cachedFrames.length; i++) {
+                var cw = _cachedFrames[i].contentWindow;
                 if (!cw) continue;
                 try {
                   if (typeof cw.__rommUpdateGamepads === 'function') {
@@ -202,15 +210,23 @@ public enum GamepadInjectionScript {
     """
 
     /// Serializes up to 4 virtual gamepad snapshots into the JSON payload expected by `window.__rommUpdateGamepads(...)`.
+    /// Quantizes analog axes/triggers to 3 decimal places with a tiny center deadzone so resting
+    /// stick micro-jitter produces identical payloads and avoids unnecessary WKWebView XPC calls.
     public static func serializeSnapshots(_ snapshots: [GamepadPortSnapshot?]) -> String {
         var array: [Any] = []
         for i in 0..<4 {
             if i < snapshots.count, let snap = snapshots[i], snap.connected {
+                let qButtons = snap.buttons.map { v -> Double in
+                    v < 0.005 ? 0.0 : (v * 1000.0).rounded() / 1000.0
+                }
+                let qAxes = snap.axes.map { v -> Double in
+                    abs(v) < 0.015 ? 0.0 : (v * 1000.0).rounded() / 1000.0
+                }
                 array.append([
                     "connected": true,
                     "id": snap.id,
-                    "buttons": snap.buttons,
-                    "axes": snap.axes,
+                    "buttons": qButtons,
+                    "axes": qAxes,
                 ])
             } else {
                 array.append(NSNull())

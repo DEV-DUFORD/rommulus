@@ -752,6 +752,10 @@ struct StreamingView: View {
     private func startGamepadLoop() {
         gamepadTimer?.invalidate()
         let shortcut = container.storage.streamPauseShortcut
+        let loopStartedAt = Date().timeIntervalSinceReferenceDate
+        var lastSentJson: String?
+        var lastSentAt: TimeInterval = 0
+
         gamepadTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { _ in
             Task { @MainActor in
                 var snaps = gamepadManager.pollSnapshots()
@@ -823,6 +827,15 @@ struct StreamingView: View {
                 }
 
                 let json = GamepadInjectionScript.serializeSnapshots(snaps)
+                let now = Date().timeIntervalSinceReferenceDate
+                // Refresh every 0.5s during the first 6s while Selkies's iframe boots, then only
+                // cross WKWebView XPC when controller state actually changes (or a 2s keepalive).
+                let keepaliveInterval = (now - loopStartedAt < 6.0) ? 0.5 : 2.0
+                if json == lastSentJson && (now - lastSentAt) < keepaliveInterval {
+                    return
+                }
+                lastSentJson = json
+                lastSentAt = now
                 let escaped = json.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
                 webViewCoordinator.evaluate("window.__rommUpdateGamepads && window.__rommUpdateGamepads('\(escaped)');")
             }
