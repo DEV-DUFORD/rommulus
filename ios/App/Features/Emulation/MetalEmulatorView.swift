@@ -75,6 +75,8 @@ final class MetalEmulatorRenderer: NSObject, MTKViewDelegate {
     private var frameHeight: Int = 0
     private var aspectRatio: Double = 4.0 / 3.0
     private var hasNewFrame: Bool = false
+    private var lastRenderedOptions: EmulationVideoOptions?
+    private var lastDrawableSize: CGSize = .zero
 
     var videoOptions: EmulationVideoOptions = EmulationVideoOptions()
 
@@ -124,15 +126,20 @@ final class MetalEmulatorRenderer: NSObject, MTKViewDelegate {
     func draw(in view: MTKView) {
         guard let device,
               let commandQueue,
-              let pipelineState,
-              let drawable = view.currentDrawable,
-              let passDesc = view.currentRenderPassDescriptor else { return }
+              let pipelineState else { return }
 
         lock.lock()
         let w = frameWidth
         let h = frameHeight
         let aspect = aspectRatio
         let dirty = hasNewFrame
+        let needsRedraw = dirty
+            || lastRenderedOptions != videoOptions
+            || lastDrawableSize != view.drawableSize
+        if !needsRedraw {
+            lock.unlock()
+            return
+        }
         if dirty && w > 0 && h > 0 {
             if texture == nil || texture?.width != w || texture?.height != h {
                 let texDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -160,6 +167,11 @@ final class MetalEmulatorRenderer: NSObject, MTKViewDelegate {
         }
         let activeTex = texture
         lock.unlock()
+
+        guard let drawable = view.currentDrawable,
+              let passDesc = view.currentRenderPassDescriptor else { return }
+        lastRenderedOptions = videoOptions
+        lastDrawableSize = view.drawableSize
 
         passDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 

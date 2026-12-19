@@ -16,7 +16,9 @@ public final class WatchControllerHost: NSObject, ObservableObject {
     @Published public private(set) var isAdvertising: Bool = false
     @Published public private(set) var pendingPairRequest: WatchPairRequest?
     @Published public private(set) var connectedWatchName: String?
-    @Published public private(set) var currentRetroPadMask: UInt32 = 0
+    /// Latest RetroPad button bitmask streamed from the Watch (non-Published so 60Hz/BLE
+    /// button updates never trigger SwiftUI view-tree invalidations).
+    public private(set) var currentRetroPadMask: UInt32 = 0
     /// 1-based player port assigned to the connected Apple Watch (`1...availablePorts`, max 4).
     @Published public private(set) var assignedPort: Int = 1
     /// Total available player ports (`min(4, max(1, physicalControllerCount + 1))`).
@@ -170,10 +172,11 @@ public final class WatchControllerHost: NSObject, ObservableObject {
         let newAvailable = min(4, max(1, physicalCount + 1))
         let newAssigned = min(max(1, assignedPort), newAvailable)
         let changed = (newAvailable != availablePorts) || (newAssigned != assignedPort)
-        availablePorts = newAvailable
-        assignedPort = newAssigned
+        guard changed else { return }
+        if newAvailable != availablePorts { availablePorts = newAvailable }
+        if newAssigned != assignedPort { assignedPort = newAssigned }
         #if os(iOS) || os(macOS)
-        if changed, let central = activeCentral {
+        if let central = activeCentral {
             enqueueNotify(.portConfig(assignedPort: assignedPort, availablePorts: availablePorts), to: central)
         }
         #endif
@@ -182,7 +185,9 @@ public final class WatchControllerHost: NSObject, ObservableObject {
     /// Assigns the Watch to a 1-based player port (`1...availablePorts`).
     public func setAssignedPort(_ port: Int) {
         let clamped = min(max(1, port), availablePorts)
-        assignedPort = clamped
+        if clamped != assignedPort {
+            assignedPort = clamped
+        }
         #if os(iOS) || os(macOS)
         if let central = activeCentral {
             enqueueNotify(.portConfig(assignedPort: assignedPort, availablePorts: availablePorts), to: central)
