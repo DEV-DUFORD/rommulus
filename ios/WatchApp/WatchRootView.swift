@@ -36,7 +36,9 @@ struct WatchRootView: View {
     @AppStorage("watch.vibrateOnPress") private var vibrateOnPress: Bool = true
     @AppStorage("watch.floatingDPad") private var floatingDPad: Bool = false
     @AppStorage("watch.orientation") private var orientationRaw: String = WatchControllerOrientation.landscapeCrownTop.rawValue
+    @AppStorage("watch.hasSeenOffWristTip") private var hasSeenOffWristTip: Bool = false
     @State private var showSettings = false
+    @State private var showOffWristTip = false
     @State private var layoutOverride: WatchControllerLayoutKind? = nil
 
     private var orientation: WatchControllerOrientation {
@@ -80,6 +82,17 @@ struct WatchRootView: View {
                 layoutOverride: $layoutOverride
             )
             .environmentObject(client)
+        }
+        .sheet(isPresented: $showOffWristTip) {
+            WatchOffWristTipView(vibrateOnPress: vibrateOnPress) {
+                hasSeenOffWristTip = true
+                showOffWristTip = false
+            }
+        }
+        .onAppear {
+            if !hasSeenOffWristTip {
+                showOffWristTip = true
+            }
         }
         .onChange(of: client.activeGame) { _, _ in
             // Always open each newly launched game with its console-default layout.
@@ -131,18 +144,17 @@ struct WatchRootView: View {
                         .font(.caption2)
                         .foregroundStyle(.orange)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("Enable Apple Watch Controller in RomMulus Settings on iPhone or iPad.")
-                        .font(.system(size: 10))
+                    Text("Turn on Apple Watch Controller in RomMulus Settings on iPhone or iPad.")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.bottom, 6)
+            .padding(.bottom, 8)
         }
     }
 
@@ -153,16 +165,17 @@ struct WatchRootView: View {
                     .tint(tealAccent)
                     .scaleEffect(1.05)
 
-                Text(discoveredHosts == 0 ? "Searching Bluetooth…" : "Approve on Device")
+                Text(discoveredHosts == 0 ? "Searching…" : "Approve on Device")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Text(
                     client.statusMessage ?? (
                         discoveredHosts == 0
-                            ? "Turn on Apple Watch Controller in RomMulus Settings on your iPhone or iPad."
-                            : "Sent pairing prompt to \(discoveredHosts) nearby RomMulus \(discoveredHosts == 1 ? "app" : "apps")."
+                            ? "Turn on Apple Watch Controller in RomMulus Settings on iPhone or iPad."
+                            : "Tap Connect on your iPhone or iPad."
                     )
                 )
                 .font(.caption2)
@@ -181,91 +194,96 @@ struct WatchRootView: View {
                 .buttonStyle(.bordered)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.vertical, 6)
         }
     }
 
     private func reconnectingView(hostName: String) -> some View {
-        VStack(spacing: 10) {
-            ProgressView()
-                .tint(tealAccent)
-                .scaleEffect(1.05)
+        ScrollView {
+            VStack(spacing: 10) {
+                ProgressView()
+                    .tint(tealAccent)
+                    .scaleEffect(1.05)
 
-            Text("Reconnecting…")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-
-            Text(hostName)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Button(role: .cancel) {
-                if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
-                client.disconnect()
-            } label: {
-                Text("Cancel")
+                Text("Reconnecting…")
                     .font(.footnote.weight(.semibold))
-                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(hostName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button(role: .cancel) {
+                    if vibrateOnPress { WKInterfaceDevice.current().play(.click) }
+                    client.disconnect()
+                } label: {
+                    Text("Cancel")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 10)
     }
 
     private func connectedIdleView(hostName: String, hostPlatform: String) -> some View {
-        VStack(spacing: 8) {
-            HStack {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 7, height: 7)
-                    Text("Synced")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.green)
+        ScrollView {
+            VStack(spacing: 8) {
+                HStack {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 7, height: 7)
+                        Text("Synced")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
+                    Spacer()
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                Spacer()
+
+                Image(systemName: hostIcon(for: hostPlatform))
+                    .font(.system(size: 26))
+                    .foregroundStyle(tealAccent)
+                    .padding(.top, 2)
+
+                Text(hostName)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("Launch a game to show controls.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 Button {
                     showSettings = true
                 } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Label("Settings", systemImage: "slider.horizontal.3")
+                        .font(.caption2.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .padding(.top, 2)
             }
-
-            Spacer(minLength: 2)
-
-            Image(systemName: hostIcon(for: hostPlatform))
-                .font(.system(size: 28))
-                .foregroundStyle(tealAccent)
-
-            Text(hostName)
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-
-            Text("Launch a game to show controls.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-
-            Spacer(minLength: 2)
-
-            Button {
-                showSettings = true
-            } label: {
-                Label("Settings", systemImage: "slider.horizontal.3")
-                    .font(.caption2.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
     }
 
     private func hostIcon(for platform: String) -> String {
