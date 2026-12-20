@@ -28,7 +28,13 @@ enum AppTab: String, CaseIterable, Identifiable {
 struct RootNavigationView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.rommPalette) private var palette
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    // Use hardware idiom (constant across rotation and Split View resizing) rather than
+    // horizontalSizeClass, which flips .compact <-> .regular on Plus/Pro Max iPhones when
+    // rotating to landscape and would otherwise tear down the active TabView + fullScreenCover.
+    private var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
 
     @AppStorage("ios.enableWatchController") private var enableWatchController: Bool = false
     @State private var selectedTab: AppTab = .home
@@ -53,7 +59,7 @@ struct RootNavigationView: View {
         var arr = tabPaths[selectedTab] ?? []
         arr.append(route)
         tabPaths[selectedTab] = arr
-        if horizontalSizeClass == .regular && columnVisibility != .detailOnly {
+        if isPad && columnVisibility != .detailOnly {
             withAnimation(.easeInOut(duration: 0.22)) {
                 columnVisibility = .detailOnly
             }
@@ -109,9 +115,6 @@ struct RootNavigationView: View {
         .onChange(of: selectedTab) { tab in
             gamepadNavigator.activeTab = tab
         }
-        .onChange(of: horizontalSizeClass) { _ in
-            configureGamepadNavigator()
-        }
         .onChange(of: activeJoinStream) { req in
             if req != nil {
                 gamepadNavigator.suspend(token: joinStreamSuspendToken)
@@ -158,7 +161,7 @@ struct RootNavigationView: View {
 
     private func configureGamepadNavigator() {
         gamepadNavigator.activeTab = selectedTab
-        let tabs: [AppTab] = horizontalSizeClass == .regular
+        let tabs: [AppTab] = isPad
             ? AppTab.allCases
             : [.home, .platforms, .collections, .downloaded, .search]
         gamepadNavigator.onSwitchTab = { delta in
@@ -171,7 +174,7 @@ struct RootNavigationView: View {
         }
         gamepadNavigator.onOpenSettings = {
             guard container.phase == .authenticated, activeJoinStream == nil else { return }
-            if horizontalSizeClass == .regular {
+            if isPad {
                 selectedTab = .settings
             } else if tabPaths[selectedTab]?.last != .settings {
                 pushRoute(.settings)
@@ -206,7 +209,7 @@ struct RootNavigationView: View {
 
     @ViewBuilder
     private var authenticatedShell: some View {
-        if horizontalSizeClass == .regular {
+        if isPad {
             // iPad / wide layout: NavigationSplitView with tap-only themed sidebar so UIKit's
             // List(selection:) focus engine never steals controller D-Pad input, and auto-collapsing
             // to .detailOnly whenever the user drills into a game or grid.
