@@ -77,7 +77,7 @@ bool RommApp3DS::init() {
     logBoot("4:box3d_worker_ok");
 
     telemetry_ = Platform3DS::getTelemetry();
-    texCache_.setMaxTextures(telemetry_.isNew3ds ? 48 : 20);
+    texCache_.setMaxTextures(telemetry_.isNew3ds ? 48 : 12);
     logBoot("5:settings_ok");
 
     if (!settings_.serverOrigin.empty()) {
@@ -1196,10 +1196,15 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
 
         romPath = dlPath;
         if (isArchiveExtension(dlPath)) {
+            // Free HTTP TLS buffers and pause cover worker so libarchive 7z/LZMA2 gets max contiguous heap on Old 2DS!
+            texCache_.setPaused(true);
+            http_.closePersistentHandle();
             drawProgressOverlayFrame(detail_.title, "Extracting archive...", 0.85f, fileName);
             auto ext = extractArchive(dlPath, cacheDir + "/extracted", core->supportedExtensions);
             StorageManager::removeFile(dlPath);
+            texCache_.setPaused(false);
             if (!ext.success || ext.primaryRomPath.empty()) {
+                StorageManager::removeDirectoryRecursive(cacheDir);
                 showToast("Extract failed: " + ext.errorMessage);
                 return;
             }

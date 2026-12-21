@@ -329,7 +329,7 @@ ExtractedArchiveResult extractArchive(
     archive_read_support_format_tar(a);
     archive_read_support_filter_all(a);
 
-    if (archive_read_open_filename(a, archivePath.c_str(), 262144) != ARCHIVE_OK) {
+    if (archive_read_open_filename(a, archivePath.c_str(), 65536) != ARCHIVE_OK) {
         res.errorMessage = archive_error_string(a) ? archive_error_string(a) : "Failed to open archive";
         archive_read_free(a);
         return res;
@@ -338,8 +338,8 @@ ExtractedArchiveResult extractArchive(
     struct archive_entry* entry = nullptr;
     int filesExtracted = 0;
     int64_t totalBytes = 0;
-    std::vector<uint8_t> buf(262144);
-    std::vector<char> ioBuf(262144);
+    std::vector<uint8_t> buf(65536);
+    std::vector<char> ioBuf(65536);
 
     while (archive_read_next_header(a, &entry) == ARCHIVE_OK) {
         const char* rawPath = archive_entry_pathname(entry);
@@ -386,6 +386,7 @@ ExtractedArchiveResult extractArchive(
         }
         std::fclose(out);
         if (n < 0) {
+            std::remove(outPath.c_str());
             res.errorMessage = archive_error_string(a) ? archive_error_string(a) : "Archive decompression error";
             archive_read_free(a);
             return res;

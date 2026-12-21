@@ -14,9 +14,9 @@ extern u32 __ctru_heap_size;
 extern u32 __ctru_linear_heap_size;
 
 // Dynamic Old 3DS / New 3DS heap split:
-//   - New 3DS (~106 MB avail): 32 MB linear (fits 720p Level 3.2/4.x mvdstd workbuf + GPU covers) + ~74 MB regular heap
-//   - Old 3DS/2DS (~46 MB avail): 10 MB linear (20 GPU covers + framebuffers + audio) + ~36 MB regular heap
-//     so 16-32 MB GBA ROMs run cleanly without OOM!
+//   - New 3DS (~96 MB avail): 24 MB linear (fits 720p Level 3.2/4.x mvdstd workbuf + GPU covers) + ~72 MB regular heap
+//   - Old 3DS/2DS (~37 MB avail): 6 MB linear (12 GPU covers + framebuffers + audio) + ~31 MB regular heap
+//     so 4-16 MB .7z LZMA2 extractions & GBA/SNES ROMs run cleanly without OOM!
 void __system_allocateHeaps(void) {
     u32 tmp = 0;
     Handle reslimit = 0;
@@ -33,7 +33,7 @@ void __system_allocateHeaps(void) {
     u32 avail = static_cast<u32>(maxMem - curMem) & ~0xFFFu;
     u32 wantLinear = (avail >= 80u * 1024u * 1024u)
         ? (24u * 1024u * 1024u)
-        : (10u * 1024u * 1024u);
+        : (6u * 1024u * 1024u);
     if (wantLinear > avail / 2) wantLinear = (avail / 2) & ~0xFFFu;
 
     __ctru_linear_heap_size = wantLinear;
