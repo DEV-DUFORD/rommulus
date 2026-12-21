@@ -1119,13 +1119,13 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
     cfg.platformSlug = detail_.platformSlug;
     // On Old 3DS/2DS (268 MHz), always use ARM11-optimized gpSP (JIT) for GBA and Snes9x 2002 for SNES
     // for locked 60 FPS gameplay with identical .srm save compatibility.
-    // On New 3DS/2DS, honor the user's Settings toggle between mGBA and gpSP!
+    // On New 3DS/2DS, honor the user's Settings toggles (defaulting to gpSP / Snes9x 2002 for speed)!
     cfg.coreId = core->coreId;
     cfg.coreDisplayName = core->displayName;
     if (cfg.coreId == "mgba" && (!telemetry_.isNew3ds || settings_.preferGpspOnNew3ds)) {
         cfg.coreId = "gpsp";
         cfg.coreDisplayName = "gpSP";
-    } else if (!telemetry_.isNew3ds && cfg.coreId == "snes9x") {
+    } else if (cfg.coreId == "snes9x" && (!telemetry_.isNew3ds || settings_.preferSnes9x2002OnNew3ds)) {
         cfg.coreId = "snes9x2002";
         cfg.coreDisplayName = "Snes9x 2002";
     }
@@ -2118,9 +2118,9 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
         }
         case MainTab::Settings: {
             const bool isNew3ds = telemetry_.isNew3ds;
-            const int settingRows = isNew3ds ? 8 : 7;
-            const float startY = isNew3ds ? 26.0f : 28.0f;
-            const float rowStep = isNew3ds ? 22.5f : 25.0f;
+            const int settingRows = isNew3ds ? 9 : 7;
+            const float startY = isNew3ds ? 23.0f : 28.0f;
+            const float rowStep = isNew3ds ? 20.5f : 25.0f;
             if (settingsSel_ >= settingRows) settingsSel_ = settingRows - 1;
             if (kDown & KEY_DUP) settingsSel_ = (settingsSel_ + settingRows - 1) % settingRows;
             if (kDown & KEY_DDOWN) settingsSel_ = (settingsSel_ + 1) % settingRows;
@@ -2136,10 +2136,10 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                 act = settingsSel_;
             }
 
-            // Map visible row index to logical action (row 4 = New 3DS GBA Core toggle)
-            const int idxShowBrowse = isNew3ds ? 5 : 4;
-            const int idxBios       = isNew3ds ? 6 : 5;
-            const int idxLogout     = isNew3ds ? 7 : 6;
+            // Map visible row index to logical action (rows 4 & 5 = New 3DS GBA/SNES Core toggles)
+            const int idxShowBrowse = isNew3ds ? 6 : 4;
+            const int idxBios       = isNew3ds ? 7 : 5;
+            const int idxLogout     = isNew3ds ? 8 : 6;
 
             if (act == 0) {
                 // Cycle all 6 RomMulus themes live!
@@ -2166,6 +2166,12 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                 showToast(settings_.preferGpspOnNew3ds
                     ? "GBA Emulator: gpSP (Fast ARM JIT)"
                     : "GBA Emulator: mGBA (Higher Accuracy)");
+            } else if (isNew3ds && act == 5) {
+                settings_.preferSnes9x2002OnNew3ds = !settings_.preferSnes9x2002OnNew3ds;
+                storage_.saveSettings(settings_);
+                showToast(settings_.preferSnes9x2002OnNew3ds
+                    ? "SNES Emulator: Snes9x 2002 (Fast)"
+                    : "SNES Emulator: Snes9x (Higher Accuracy)");
             } else if (act == idxShowBrowse) {
                 settings_.showUnsupportedSystems = !settings_.showUnsupportedSystems;
                 storage_.saveSettings(settings_);

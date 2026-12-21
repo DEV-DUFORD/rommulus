@@ -1156,15 +1156,16 @@ void RommApp3DS::renderBottomSettings() {
     };
     if (isNew3ds) {
         rows.push_back(std::string("GBA Core (New 3DS): ") + (settings_.preferGpspOnNew3ds ? "gpSP (Fast)" : "mGBA (Accurate)"));
+        rows.push_back(std::string("SNES Core (New 3DS): ") + (settings_.preferSnes9x2002OnNew3ds ? "Snes9x 2002 (Fast)" : "Snes9x (Accurate)"));
     }
     rows.push_back(std::string("Show Browse-Only Systems: ") + (settings_.showUnsupportedSystems ? "ON" : "OFF"));
     rows.push_back("BIOS / Firmware Manager  >");
     rows.push_back("Log Out (" + settings_.username + ")");
 
-    const float startY  = isNew3ds ? 26.0f : 28.0f;
-    const float rowStep = isNew3ds ? 22.5f : 25.0f;
-    const float rowH    = isNew3ds ? 20.0f : 22.0f;
-    const float textOff = isNew3ds ? 3.0f  : 4.0f;
+    const float startY  = isNew3ds ? 23.0f : 28.0f;
+    const float rowStep = isNew3ds ? 20.5f : 25.0f;
+    const float rowH    = isNew3ds ? 18.5f : 22.0f;
+    const float textOff = isNew3ds ? 2.5f  : 4.0f;
     const int   n       = static_cast<int>(rows.size());
 
     for (int i = 0; i < n; ++i) {
@@ -1172,7 +1173,7 @@ void RommApp3DS::renderBottomSettings() {
         float y = startY + i * rowStep;
         ColorRGBA bg = (i == n - 1 && sel) ? pal.badgeDanger() : (sel ? pal.romm600 : pal.cardSurface());
         C2D_DrawRectSolid(8, y, 0.3f, 304, rowH, bg.toC2D());
-        drawText(14, y + textOff, 0.5f, isNew3ds ? 0.38f : 0.40f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, rows[i]);
+        drawText(14, y + textOff, 0.5f, isNew3ds ? 0.36f : 0.40f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, rows[i]);
     }
 }
 

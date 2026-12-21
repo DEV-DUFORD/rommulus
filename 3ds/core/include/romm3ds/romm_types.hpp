@@ -340,6 +340,7 @@ struct AppSettings {
     bool autoSyncSaves = true;
     bool azaharCompat3dsSaves = false;
     bool preferGpspOnNew3ds = true;
+    bool preferSnes9x2002OnNew3ds = true;
     bool showUnsupportedSystems = true;
     std::string ndsRomsDir = "sdmc:/roms/nds";
     std::string ndsSavesDir = "sdmc:/roms/nds/saves";
