@@ -23,6 +23,7 @@ bool gPtmuInitialized = false;
 bool gAcInitialized = false;
 bool gSslcInitialized = false;
 bool gBottomDimmed = false;
+bool gIsOld2ds = false;
 bool gSocInitialized = false;
 u32* gSocBuffer = nullptr;
 bool gIsNew3ds = false;
@@ -452,6 +453,15 @@ bool Platform3DS::initServices() {
     gAcInitialized = R_SUCCEEDED(acInit());
     gAmInitialized = R_SUCCEEDED(amInit());
     gSslcInitialized = R_SUCCEEDED(sslcInit(0));
+    if (R_SUCCEEDED(cfguInit())) {
+        u8 model = 0;
+        if (R_SUCCEEDED(CFGU_GetSystemModel(&model))) {
+            // Model 3 = Old Nintendo 2DS (single unified physical LCD panel; turning off bottom
+            // backlight via gsp::Lcd kills BOTH screens, so we simulate dimming in software!)
+            gIsOld2ds = (model == CFG_MODEL_2DS);
+        }
+        cfguExit();
+    }
     // gspLcdInit() is deferred lazily to setBottomBacklight() so we don't touch LCD hardware at boot
     return true;
 }
@@ -496,11 +506,25 @@ SystemTelemetry Platform3DS::getTelemetry() {
     return t;
 }
 
+bool Platform3DS::isBottomDimmed() {
+    return gBottomDimmed;
+}
+
+bool Platform3DS::isOld2ds() {
+    return gIsOld2ds;
+}
+
 void Platform3DS::setBottomBacklight(bool enabled) {
     // Never hold gsp::Lcd open across frames or HOME/sleep transitions: Horizon OS allows
     // only one exclusive gsp::Lcd session at a time, so keeping it open deadlocks HOME Menu!
     if (enabled && !gBottomDimmed) return;
     if (!enabled && gBottomDimmed) return;
+    if (gIsOld2ds) {
+        // Old 2DS has one shared backlight for both top & bottom screens — simulate bottom dim
+        // by rendering a pitch-black bottom screen without powering off the shared LCD backlight!
+        gBottomDimmed = !enabled;
+        return;
+    }
     if (R_SUCCEEDED(gspLcdInit())) {
         if (enabled) {
             GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);

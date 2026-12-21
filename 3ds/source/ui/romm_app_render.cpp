@@ -1235,6 +1235,13 @@ void RommApp3DS::renderBottomEmulating() {
     auto pal = paletteForTheme(settings_.theme);
 
     if (!emuPaused_) {
+        if (Platform3DS::isBottomDimmed()) {
+            C2D_DrawRectSolid(0, 0, 0.9f, 320, 240, C2D_Color32(0, 0, 0, 255));
+            if (Platform3DS::isOld2ds()) {
+                drawTextCentered(160, 114, 0.95f, 0.36f, ColorRGBA(38, 38, 42, 255), "Tap screen to wake");
+            }
+            return;
+        }
         // Active Gameplay Companion Deck on Bottom Screen!
         C2D_DrawRectSolid(10, 10, 0.3f, 300, 66, pal.cardSurface().toC2D());
         drawText(18, 16, 0.5f, 0.46f, pal.textPrimary, truncateText(emu_.config().romTitle, 30));
@@ -1284,6 +1291,13 @@ void RommApp3DS::renderBottomStreaming() {
     auto pal = paletteForTheme(settings_.theme);
 
     if (!streamPaused_) {
+        if (Platform3DS::isBottomDimmed()) {
+            C2D_DrawRectSolid(0, 0, 0.9f, 320, 240, C2D_Color32(0, 0, 0, 255));
+            if (Platform3DS::isOld2ds()) {
+                drawTextCentered(160, 114, 0.95f, 0.36f, ColorRGBA(38, 38, 42, 255), "Tap screen to wake");
+            }
+            return;
+        }
         C2D_DrawRectSolid(10, 10, 0.3f, 300, 72, pal.cardSurface().toC2D());
         drawText(18, 16, 0.5f, 0.46f, pal.textPrimary, truncateText(stream_.params().romTitle, 30));
         char stats[112];
