@@ -328,11 +328,29 @@ std::optional<CachedRomRecord> StorageManager::findCachedRom(int64_t romId) cons
 int64_t StorageManager::totalRomCacheBytes() const {
     int64_t total = 0;
     for (const auto& r : loadCachedRoms()) {
-        if (!r.isInstalled3ds) {
+        if (!r.isInstalled3ds && !r.isInstalledNds) {
             total += r.fileSizeBytes;
         }
     }
     return total;
+}
+
+int64_t StorageManager::totalCoverCacheBytes() const {
+    int64_t total = 0;
+    const std::string dir = coverCacheDir();
+    DIR* d = opendir(dir.c_str());
+    if (!d) return 0;
+    while (struct dirent* ent = readdir(d)) {
+        if (ent->d_name[0] == '.') continue;
+        int64_t sz = fileSize(joinPath(dir, ent->d_name));
+        if (sz > 0) total += sz;
+    }
+    closedir(d);
+    return total;
+}
+
+int64_t StorageManager::totalSdCacheBytes() const {
+    return totalRomCacheBytes() + totalCoverCacheBytes();
 }
 
 bool StorageManager::clearRomCache() const {
@@ -344,6 +362,7 @@ bool StorageManager::clearRomCache() const {
             kept.push_back({
                 {"romId", r.romId},
                 {"title", r.title},
+                {"fsName", r.fsName},
                 {"platformSlug", r.platformSlug},
                 {"platformDisplayName", r.platformDisplayName},
                 {"localPath", r.localPath},

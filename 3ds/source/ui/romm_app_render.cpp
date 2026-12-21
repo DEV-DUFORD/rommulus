@@ -593,8 +593,14 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
         drawTextCentered(200, 148, 0.5f, 0.40f, pal.textSecondary,
                          std::string("3DS AM Installer: ") + (telemetry_.amAvailable ? "Ready" : "Unavailable") +
                          "  |  TWiLight++: " + (Platform3DS::isTwilightMenuInstalled() ? "Detected" : "SD Folder Mode"));
+        static float lastCacheSampleTime = -10.0f;
+        static int64_t cachedSdBytes = 0;
+        if (animTime_ - lastCacheSampleTime >= 3.0f || animTime_ < lastCacheSampleTime) {
+            cachedSdBytes = storage_.totalSdCacheBytes();
+            lastCacheSampleTime = animTime_;
+        }
         drawTextCentered(200, 174, 0.5f, 0.40f, pal.textSecondary,
-                         "SD Cache: " + formatSizeLabel(storage_.totalRomCacheBytes()) + "  |  13 Built-in Libretro Cores");
+                         "SD Cache: " + formatSizeLabel(cachedSdBytes) + "  |  13 Built-in Libretro Cores");
         return;
     }
 

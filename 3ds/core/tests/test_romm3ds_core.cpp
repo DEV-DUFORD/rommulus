@@ -836,21 +836,38 @@ void testRomVariantMatching() {
     CHECK(regionBonusFor3dsProductCode("Pokemon Sun (USA).cia", "CTR-P-BNDE") > 0.0f);
     CHECK(regionBonusFor3dsProductCode("Pokemon Sun (Europe).cia", "CTR-P-BNDE") < 0.0f);
 
-    // CachedRomRecord::fsName round-trip persistence
+    // CachedRomRecord::fsName round-trip persistence & SD cache size accounting (roms + covers, excluding 3DS/DS)
     std::string tmpBase = "/tmp/romm3ds_fsname_test_" + std::to_string(getpid());
     StorageManager::removeDirectoryRecursive(tmpBase);
     StorageManager storage(tmpBase);
+    storage.ensureDirectories();
     CachedRomRecord rec;
     rec.romId = 25014;
     rec.title = "Super Mario 64 DS";
     rec.fsName = "Super Mario 64 DS (USA) (Rev 1).zip";
     rec.platformSlug = "nds";
     rec.localPath = "sdmc:/roms/nds/Super Mario 64 DS (USA) (Rev 1).nds";
+    rec.fileSizeBytes = 64 * 1024 * 1024;
     rec.isInstalledNds = true;
     CHECK(storage.upsertCachedRom(rec));
+
+    CachedRomRecord retro;
+    retro.romId = 21713;
+    retro.title = "Pokemon Emerald";
+    retro.platformSlug = "gba";
+    retro.fileSizeBytes = 4096;
+    CHECK(storage.upsertCachedRom(retro));
+
+    CHECK(StorageManager::writeFileAtomic(storage.coverCacheDir() + "/sample.p3d", std::string(1024, 'A')));
+    CHECK(storage.totalRomCacheBytes() == 4096);
+    CHECK(storage.totalCoverCacheBytes() == 1024);
+    CHECK(storage.totalSdCacheBytes() == 5120);
+
+    CHECK(storage.clearRomCache());
     auto loaded = storage.findCachedRom(25014);
     CHECK(loaded.has_value());
     CHECK(loaded->fsName == "Super Mario 64 DS (USA) (Rev 1).zip");
+    CHECK(storage.totalRomCacheBytes() == 0);
     StorageManager::removeDirectoryRecursive(tmpBase);
 }
 

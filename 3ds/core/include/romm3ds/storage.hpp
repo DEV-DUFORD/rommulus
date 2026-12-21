@@ -40,6 +40,8 @@ public:
     bool removeCachedRom(int64_t romId) const;
     std::optional<CachedRomRecord> findCachedRom(int64_t romId) const;
     int64_t totalRomCacheBytes() const;
+    int64_t totalCoverCacheBytes() const;
+    int64_t totalSdCacheBytes() const;
     bool clearRomCache() const; // Preserves saves, states, and BIOS files!
 
     // Save replicas index
