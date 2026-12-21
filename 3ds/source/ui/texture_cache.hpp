@@ -86,6 +86,7 @@ private:
     static void workerThreadMain(void* arg);
     DecodedBitmap fetchAndDecode(const std::string& url);
     bool decodeImageBytes(const uint8_t* data, size_t len, DecodedBitmap& out);
+    bool decodeImageFile(const std::string& filePath, DecodedBitmap& out);
     bool uploadBitmap(const DecodedBitmap& bmp, CachedTexture& outTex);
     void evictIfNeeded();
 

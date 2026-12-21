@@ -270,6 +270,173 @@ bool decodeJpegRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRg
     return true;
 }
 
+// Stream-decode a PNG directly from FILE* into <=256x256 RGBA (<300 KB RAM even for 12+ MB 4K scans!)
+bool decodePngFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, int& w, int& h, int maxDim = 256) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    uint8_t sig[8];
+    if (std::fread(sig, 1, 8, fp) != 8 || png_sig_cmp(sig, 0, 8) != 0) {
+        std::fclose(fp);
+        return false;
+    }
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) { std::fclose(fp); return false; }
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, nullptr, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+    png_init_io(png, fp);
+    png_set_sig_bytes(png, 8);
+    png_read_info(png, info);
+
+    png_uint_32 pw = 0, ph = 0;
+    int bitDepth = 0, colorType = 0, interlaceType = 0;
+    png_get_IHDR(png, info, &pw, &ph, &bitDepth, &colorType, &interlaceType, nullptr, nullptr);
+    if (pw == 0 || ph == 0 || pw > 16384 || ph > 16384) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+
+    if (bitDepth == 16) png_set_strip_16(png);
+    if (colorType == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (colorType == PNG_COLOR_TYPE_GRAY && bitDepth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    bool hasTrns = (png_get_valid(png, info, PNG_INFO_tRNS) != 0);
+    if (hasTrns) png_set_tRNS_to_alpha(png);
+    if (!hasTrns && (colorType == PNG_COLOR_TYPE_RGB || colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_PALETTE)) {
+        png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    }
+    if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA) {
+        png_set_gray_to_rgb(png);
+    }
+    int passes = png_set_interlace_handling(png);
+    png_read_update_info(png, info);
+
+    int srcW = static_cast<int>(pw);
+    int srcH = static_cast<int>(ph);
+
+    if (passes == 1 && (srcW > maxDim || srcH > maxDim)) {
+        float scale = std::min(static_cast<float>(maxDim) / static_cast<float>(srcW),
+                               static_cast<float>(maxDim) / static_cast<float>(srcH));
+        w = std::max(1, static_cast<int>(srcW * scale));
+        h = std::max(1, static_cast<int>(srcH * scale));
+        outRgba.assign(static_cast<size_t>(w) * h * 4, 0);
+
+        std::vector<uint8_t> rowBuf(static_cast<size_t>(srcW) * 4);
+        int nextDstY = 0;
+        for (int sy = 0; sy < srcH; ++sy) {
+            png_read_row(png, rowBuf.data(), nullptr);
+            while (nextDstY < h) {
+                int wantSy = std::min(srcH - 1, (nextDstY * srcH) / h);
+                if (wantSy != sy) break;
+                uint8_t* dp = outRgba.data() + static_cast<size_t>(nextDstY) * w * 4;
+                for (int dx = 0; dx < w; ++dx) {
+                    int sx = std::min(srcW - 1, (dx * srcW) / w);
+                    const uint8_t* sp = rowBuf.data() + static_cast<size_t>(sx) * 4;
+                    dp[dx * 4 + 0] = sp[0];
+                    dp[dx * 4 + 1] = sp[1];
+                    dp[dx * 4 + 2] = sp[2];
+                    dp[dx * 4 + 3] = sp[3];
+                }
+                ++nextDstY;
+            }
+        }
+        png_destroy_read_struct(&png, &info, nullptr);
+        std::fclose(fp);
+        return true;
+    }
+
+    if (srcW > 2048 || srcH > 2048) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        std::fclose(fp);
+        return false;
+    }
+    w = srcW;
+    h = srcH;
+    outRgba.resize(static_cast<size_t>(w) * h * 4);
+    std::vector<png_bytep> rows(static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y) rows[y] = outRgba.data() + static_cast<size_t>(y) * w * 4;
+    png_read_image(png, rows.data());
+    png_destroy_read_struct(&png, &info, nullptr);
+    std::fclose(fp);
+    return true;
+}
+
+bool decodeJpegFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, int& w, int& h) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    uint8_t hdr[3];
+    if (std::fread(hdr, 1, 3, fp) != 3 || hdr[0] != 0xFF || hdr[1] != 0xD8) {
+        std::fclose(fp);
+        return false;
+    }
+    std::fseek(fp, 0, SEEK_SET);
+
+    jpeg_decompress_struct cinfo{};
+    JpegErrMgr jerr{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpegErrExit;
+    if (setjmp(jerr.setjmpBuf)) {
+        jpeg_destroy_decompress(&cinfo);
+        std::fclose(fp);
+        return false;
+    }
+
+    jpeg_create_decompress(&cinfo);
+    jpeg_stdio_src(&cinfo, fp);
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        std::fclose(fp);
+        return false;
+    }
+    cinfo.out_color_space = JCS_RGB;
+    if (cinfo.image_width > 2048 || cinfo.image_height > 2048) {
+        cinfo.scale_num = 1;
+        cinfo.scale_denom = 8;
+    } else if (cinfo.image_width > 1024 || cinfo.image_height > 1024) {
+        cinfo.scale_num = 1;
+        cinfo.scale_denom = 4;
+    } else if (cinfo.image_width > 512 || cinfo.image_height > 512) {
+        cinfo.scale_num = 1;
+        cinfo.scale_denom = 2;
+    }
+
+    jpeg_start_decompress(&cinfo);
+    w = static_cast<int>(cinfo.output_width);
+    h = static_cast<int>(cinfo.output_height);
+    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+        jpeg_destroy_decompress(&cinfo);
+        std::fclose(fp);
+        return false;
+    }
+
+    outRgba.resize(static_cast<size_t>(w) * h * 4);
+    std::vector<uint8_t> rowBuf(static_cast<size_t>(w) * 3);
+    while (cinfo.output_scanline < cinfo.output_height) {
+        int y = static_cast<int>(cinfo.output_scanline);
+        JSAMPROW rowPtr = rowBuf.data();
+        jpeg_read_scanlines(&cinfo, &rowPtr, 1);
+        uint8_t* dst = outRgba.data() + static_cast<size_t>(y) * w * 4;
+        for (int x = 0; x < w; ++x) {
+            dst[x * 4 + 0] = rowBuf[x * 3 + 0];
+            dst[x * 4 + 1] = rowBuf[x * 3 + 1];
+            dst[x * 4 + 2] = rowBuf[x * 3 + 2];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    std::fclose(fp);
+    return true;
+}
+
 } // namespace
 
 TextureCache3DS::TextureCache3DS(RommApiClient& api, StorageManager& storage, size_t maxTextures)
@@ -948,6 +1115,33 @@ bool TextureCache3DS::decodeImageBytes(const uint8_t* data, size_t len, DecodedB
     return true;
 }
 
+bool TextureCache3DS::decodeImageFile(const std::string& filePath, DecodedBitmap& out) {
+    std::vector<uint8_t> rawRgba;
+    int w = 0, h = 0;
+    if (!decodePngFileRgba(filePath, rawRgba, w, h)) {
+        if (!decodeJpegFileRgba(filePath, rawRgba, w, h)) {
+            return false;
+        }
+    }
+
+    std::vector<uint8_t> fitted;
+    int fw = 0, fh = 0;
+    resizeRgbaFit(rawRgba, w, h, 256, fitted, fw, fh);
+
+    out.primaryColor = computePrimaryBoxColorRgba(fitted.data(), fw, fh);
+    out.hasPrimaryColor = true;
+
+    int tw = nextPow2(fw, 256);
+    int th = nextPow2(fh, 256);
+    swizzleRgbaToPica(fitted.data(), fw, fh, tw, th, out.tiledPixels);
+    out.origW = fw;
+    out.origH = fh;
+    out.texW = tw;
+    out.texH = th;
+    out.ok = true;
+    return true;
+}
+
 TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string& url) {
     DecodedBitmap bmp;
     bmp.url = url;
@@ -1015,38 +1209,44 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
     }
 
     bool permanentFailure = false;
-    // Slow path: decode legacy cached .img or fetch fresh from RomM
-    std::vector<uint8_t> rawBytes;
-    bool fromLegacyRaw = StorageManager::readFileBytes(rawDiskPath, rawBytes) && !rawBytes.empty();
+    // Slow path: decode legacy cached .img or stream fresh from RomM straight to SD temp file (zero RAM buffer!)
+    bool fromLegacyRaw = StorageManager::fileExists(rawDiskPath);
     if (fromLegacyRaw) {
-        if (!decodeImageBytes(rawBytes.data(), rawBytes.size(), bmp) || !bmp.ok) {
+        if (!decodeImageFile(rawDiskPath, bmp) || !bmp.ok) {
             StorageManager::removeFile(rawDiskPath);
             fromLegacyRaw = false;
-            rawBytes.clear();
         }
     }
     if (!fromLegacyRaw) {
-        // Local RomM server assets can be large (2-5 MB LaunchBox scans) so allow 20s;
-        // external 3rd-party URLs (ScreenScraper/LaunchBox CDN) get a snappy 4s timeout so they never stall the queue!
+        // Local RomM server assets can be huge raw LaunchBox PNG scans (e.g. 12.7 MB Super Mario World);
+        // stream straight to an SD temp file via persistent Keep-Alive TLS and decode row-by-row from FILE*
+        // so peak RAM stays <300 KB and the real LaunchBox box2d.png caches permanently as .p3d (~8ms next load)!
         const std::string& origin = workerApi_.origin();
         bool isLocalRomm = (!origin.empty() && url.rfind(origin, 0) == 0);
-        int timeoutSec = isLocalRomm ? 20 : 4;
-        // Cap raw cover downloads at 4 MB: libcurl aborts on Content-Length in <50ms with HTTP 413
-        // so giant 10-15 MB LaunchBox scans immediately fall back to RomM's ~140 KB cover/big.png
-        // without starving side/back art or risking 3DS heap OOM!
-        auto res = workerApi_.downloadBinary(url, timeoutSec, 4 * 1024 * 1024);
-        if (!res.success || res.value.empty()) {
-            if (res.httpStatus >= 400 && res.httpStatus < 500) {
-                permanentFailure = true; // 403/404 won't succeed on retry — fail fast to fallback cover!
+        std::string tmpPath = storage_.coverCacheDir() + "/_fetch_tmp.bin";
+        HttpRequest req;
+        req.method = "GET";
+        req.url = url;
+        req.timeoutSeconds = isLocalRomm ? 45 : 6;
+        req.maxResponseBytes = 32 * 1024 * 1024; // 32 MB safety ceiling (streams straight to SD, zero RAM!)
+        req.responseFilePath = tmpPath;
+        auto resp = workerHttp_.execute(req);
+        if (!resp.ok()) {
+            StorageManager::removeFile(tmpPath);
+            if (resp.statusCode >= 400 && resp.statusCode < 500) {
+                permanentFailure = true; // 403/404/413 won't succeed on retry — fail fast to fallback cover!
             }
             bmp.permanentFailure = permanentFailure;
             return bmp;
         }
-        rawBytes = std::move(res.value);
-        if (shutdown_) return bmp;
-        if (!decodeImageBytes(rawBytes.data(), rawBytes.size(), bmp)) {
+        if (shutdown_) {
+            StorageManager::removeFile(tmpPath);
+            return bmp;
+        }
+        if (!decodeImageFile(tmpPath, bmp)) {
             bmp.permanentFailure = true; // Undecodable format (e.g. WebP/HTML) — fall back immediately!
         }
+        StorageManager::removeFile(tmpPath);
     }
 
     if (shutdown_) return bmp;

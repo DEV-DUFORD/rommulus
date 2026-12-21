@@ -20,6 +20,7 @@ struct HttpRequest {
     int64_t rangeStart = -1;
     int64_t rangeEnd = -1;
     size_t maxResponseBytes = 0; // 0 = unlimited; >0 aborts cleanly before OOM on oversized responses
+    std::string responseFilePath; // If non-empty, stream response body directly to this file (zero RAM buffer!)
 };
 
 struct MultipartPart {

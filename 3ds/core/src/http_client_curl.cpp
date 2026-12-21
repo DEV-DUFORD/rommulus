@@ -24,10 +24,13 @@ size_t writeToStringCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
 
 struct ExecBodyState {
     std::string* out = nullptr;
+    FILE* file = nullptr;
     const std::atomic<bool>* abortFlag = nullptr;
     size_t maxBytes = 0;
+    size_t writtenBytes = 0;
     bool aborted = false;
     bool exceededMax = false;
+    bool writeError = false;
 };
 
 size_t writeToExecBodyCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
@@ -37,11 +40,20 @@ size_t writeToExecBodyCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
         st->aborted = true;
         return 0;
     }
-    if (st->maxBytes > 0 && st->out->size() + total > st->maxBytes) {
+    if (st->maxBytes > 0 && st->writtenBytes + total > st->maxBytes) {
         st->exceededMax = true;
         return 0;
     }
+    if (st->file) {
+        if (std::fwrite(ptr, 1, total, st->file) != total) {
+            st->writeError = true;
+            return 0;
+        }
+        st->writtenBytes += total;
+        return total;
+    }
     st->out->append(ptr, total);
+    st->writtenBytes += total;
     return total;
 }
 
@@ -568,7 +580,19 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
 
         std::string capturedCookie;
         HeaderCollector hc{&resp.headers, &capturedCookie};
-        ExecBodyState execState{&resp.body, &abortRequested_, request.maxResponseBytes, false, false};
+        FILE* outFile = nullptr;
+        std::vector<char> outFileBuf;
+        if (!request.responseFilePath.empty()) {
+            outFile = std::fopen(request.responseFilePath.c_str(), "wb");
+            if (!outFile) {
+                if (hdrs) curl_slist_free_all(hdrs);
+                resp.errorMessage = "Cannot open response file: " + request.responseFilePath;
+                return resp;
+            }
+            outFileBuf.resize(64 * 1024);
+            std::setvbuf(outFile, outFileBuf.data(), _IOFBF, outFileBuf.size());
+        }
+        ExecBodyState execState{&resp.body, outFile, &abortRequested_, request.maxResponseBytes, 0, false, false, false};
         curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCb);
         curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hc);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToExecBodyCb);
@@ -582,6 +606,10 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
 
         CURLcode res = curl_easy_perform(curl);
         if (hdrs) curl_slist_free_all(hdrs);
+        if (outFile) {
+            std::fclose(outFile);
+            outFile = nullptr;
+        }
 
         if (res == CURLE_OK) {
             long code = 0;
@@ -591,7 +619,14 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
                 resp.setCookieHeader = capturedCookie;
                 mergeCookieString(sessionCookie_, capturedCookie);
             }
+            if (!resp.ok() && !request.responseFilePath.empty()) {
+                std::remove(request.responseFilePath.c_str());
+            }
             return resp;
+        }
+
+        if (!request.responseFilePath.empty()) {
+            std::remove(request.responseFilePath.c_str());
         }
 
         // Destroy broken/stale handle before returning or retrying once on a fresh socket
@@ -607,6 +642,10 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
             resp.statusCode = 413; // Payload Too Large -> permanentFailure in TextureCache3DS for instant coverUrl fallback!
             resp.body.clear();
             resp.errorMessage = "Response exceeded max size limit";
+            return resp;
+        }
+        if (execState.writeError) {
+            resp.errorMessage = "Disk write error";
             return resp;
         }
 
