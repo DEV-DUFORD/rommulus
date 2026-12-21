@@ -76,8 +76,10 @@ public:
     );
     static const std::vector<InstalledNdsRomInfo>& scanInstalledNdsRoms(
         const std::string& ndsRomsDir,
-        bool forceRefresh = false
+        bool forceRefresh = false,
+        bool readHeaders = false
     );
+    static void readNdsRomHeader(InstalledNdsRomInfo& info);
     static bool findMatchingInstalledNdsRom(
         const std::string& romTitle,
         const std::string& romFsName,

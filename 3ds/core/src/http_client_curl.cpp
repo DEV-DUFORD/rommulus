@@ -552,6 +552,10 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
         resp = HttpResponse{};
         applyCommonCurlOpts(curl, caBundlePath_, allowInsecureTls_, request.timeoutSeconds, request.followRedirects);
         curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
+        // Request gzip/deflate on JSON API responses (4x smaller wire payloads & 4x less TLS decryption on 268 MHz Old 2DS!)
+        if (request.responseFilePath.empty() && request.rangeStart < 0) {
+            curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+        }
 
         if (request.method == "POST") {
             curl_easy_setopt(curl, CURLOPT_POST, 1L);

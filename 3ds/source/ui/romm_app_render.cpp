@@ -593,14 +593,17 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
         drawTextCentered(200, 148, 0.5f, 0.40f, pal.textSecondary,
                          std::string("3DS AM Installer: ") + (telemetry_.amAvailable ? "Ready" : "Unavailable") +
                          "  |  TWiLight++: " + (Platform3DS::isTwilightMenuInstalled() ? "Detected" : "SD Folder Mode"));
-        int64_t cachedSdBytes = storage_.cachedCoverCacheBytes();
+        int64_t romBytes = 0;
         for (const auto& rec : localRoms_) {
             if (!rec.isInstalled3ds && !rec.isInstalledNds) {
-                cachedSdBytes += rec.fileSizeBytes;
+                romBytes += rec.fileSizeBytes;
             }
         }
+        std::string cacheLabel = storage_.hasCachedCoverCacheBytes()
+            ? formatSizeLabel(romBytes + storage_.cachedCoverCacheBytes())
+            : (romBytes > 0 ? (formatSizeLabel(romBytes) + " (+ covers)") : "Not calculated");
         drawTextCentered(200, 174, 0.5f, 0.40f, pal.textSecondary,
-                         "SD Cache: " + formatSizeLabel(cachedSdBytes) + "  |  13 Built-in Libretro Cores");
+                         "SD Cache: " + cacheLabel + "  |  13 Built-in Libretro Cores");
         return;
     }
 
@@ -1154,7 +1157,6 @@ void RommApp3DS::renderBottomLocal() {
 
 void RommApp3DS::renderBottomSettings() {
     auto pal = paletteForTheme(settings_.theme);
-    drawText(10, 5, 0.5f, 0.45f, pal.romm200, "Settings");
 
     const bool isNew3ds = telemetry_.isNew3ds;
     std::vector<std::string> rows = {
@@ -1169,20 +1171,31 @@ void RommApp3DS::renderBottomSettings() {
     }
     rows.push_back(std::string("Show Browse-Only Systems: ") + (settings_.showUnsupportedSystems ? "ON" : "OFF"));
     rows.push_back("BIOS / Firmware Manager  >");
+    rows.push_back("Recalculate SD Cache Size");
     rows.push_back("Log Out (" + settings_.username + ")");
 
-    const float startY  = isNew3ds ? 23.0f : 28.0f;
-    const float rowStep = isNew3ds ? 20.5f : 25.0f;
-    const float rowH    = isNew3ds ? 18.5f : 22.0f;
-    const float textOff = isNew3ds ? 2.5f  : 4.0f;
-    const int   n       = static_cast<int>(rows.size());
+    constexpr int kVisible = 7;
+    const int n = static_cast<int>(rows.size());
+    int maxScroll = std::max(0, n - kVisible);
+    int scroll = std::clamp(settingsScroll_, 0, maxScroll);
 
-    for (int i = 0; i < n; ++i) {
+    drawText(10, 5, 0.5f, 0.45f, pal.romm200, "Settings");
+    if (n > kVisible) {
+        char ind[24];
+        std::snprintf(ind, sizeof(ind), "%d/%d", settingsSel_ + 1, n);
+        drawText(278, 6, 0.5f, 0.36f, pal.textSecondary, ind);
+    }
+
+    const float startY  = 28.0f;
+    const float rowStep = 25.0f;
+    const float rowH    = 22.0f;
+    for (int vis = 0; vis < kVisible && (scroll + vis) < n; ++vis) {
+        int i = scroll + vis;
         bool sel = (i == settingsSel_);
-        float y = startY + i * rowStep;
+        float y = startY + vis * rowStep;
         ColorRGBA bg = (i == n - 1 && sel) ? pal.badgeDanger() : (sel ? pal.romm600 : pal.cardSurface());
         C2D_DrawRectSolid(8, y, 0.3f, 304, rowH, bg.toC2D());
-        drawText(14, y + textOff, 0.5f, isNew3ds ? 0.36f : 0.40f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, rows[i]);
+        drawText(14, y + 4, 0.5f, 0.39f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, rows[i]);
     }
 }
 

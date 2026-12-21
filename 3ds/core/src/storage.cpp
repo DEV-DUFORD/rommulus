@@ -341,6 +341,7 @@ int64_t StorageManager::totalCoverCacheBytes() const {
     DIR* d = opendir(dir.c_str());
     if (!d) {
         cachedCoverBytes_.store(0, std::memory_order_relaxed);
+        saveCoverCacheBytes();
         return 0;
     }
     while (struct dirent* ent = readdir(d)) {
@@ -350,12 +351,31 @@ int64_t StorageManager::totalCoverCacheBytes() const {
     }
     closedir(d);
     cachedCoverBytes_.store(total, std::memory_order_relaxed);
+    saveCoverCacheBytes();
     return total;
 }
 
 int64_t StorageManager::cachedCoverCacheBytes() const {
     int64_t v = cachedCoverBytes_.load(std::memory_order_relaxed);
     return v >= 0 ? v : 0;
+}
+
+void StorageManager::loadSavedCoverCacheBytes() const {
+    std::string txt;
+    if (readFileText(joinPath(baseDir_, "cover_cache_bytes.txt"), txt) && !txt.empty()) {
+        char* end = nullptr;
+        long long val = std::strtoll(txt.c_str(), &end, 10);
+        if (end != txt.c_str() && val >= 0) {
+            cachedCoverBytes_.store(static_cast<int64_t>(val), std::memory_order_relaxed);
+        }
+    }
+}
+
+void StorageManager::saveCoverCacheBytes() const {
+    int64_t v = cachedCoverBytes_.load(std::memory_order_relaxed);
+    if (v >= 0) {
+        writeFileAtomic(joinPath(baseDir_, "cover_cache_bytes.txt"), std::to_string(v));
+    }
 }
 
 void StorageManager::addCoverCacheBytes(int64_t delta) const {

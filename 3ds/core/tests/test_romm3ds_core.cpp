@@ -862,6 +862,13 @@ void testRomVariantMatching() {
     CHECK(storage.totalRomCacheBytes() == 4096);
     CHECK(storage.totalCoverCacheBytes() == 1024);
     CHECK(storage.totalSdCacheBytes() == 5120);
+    {
+        StorageManager storage2(tmpBase);
+        CHECK(!storage2.hasCachedCoverCacheBytes());
+        storage2.loadSavedCoverCacheBytes();
+        CHECK(storage2.hasCachedCoverCacheBytes());
+        CHECK(storage2.cachedCoverCacheBytes() == 1024);
+    }
 
     CHECK(storage.clearRomCache());
     auto loaded = storage.findCachedRom(25014);

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <unordered_set>
 
 namespace romm3ds {
 
@@ -65,8 +66,9 @@ bool RommApp3DS::init() {
     logBoot("3:c3d_c2d_ok");
 
     box3d_.init();
-    // Load persisted settings & CA bundle from romfs:/cacert.pem
+    // Load persisted settings, saved cover-cache size & CA bundle from romfs:/cacert.pem
     settings_ = storage_.loadSettings();
+    storage_.loadSavedCoverCacheBytes();
     http_.setCaBundlePath("romfs:/cacert.pem");
     configureHttpFromSettings();
     texCache_.startWorker();
@@ -166,6 +168,7 @@ void RommApp3DS::shutdown() {
 
     // Stop cover-art worker thread & close Keep-Alive curl handles BEFORE tearing down GPU or soc:U!
     texCache_.stopWorker();
+    storage_.saveCoverCacheBytes();
     http_.closePersistentHandle();
     box3d_.shutdown();
     texCache_.clearGpuCache();
@@ -266,24 +269,37 @@ void RommApp3DS::attemptAutoLogin() {
     });
     if (me.success) {
         runWithSpinner("RomMulus 3DS", "Finishing sign-in...", 0.50f, me.value.username, [&]() {
-            settings_.username = me.value.username;
-            settings_.isAdmin = me.value.isAdmin;
-            auto hb = api_.fetchHeartbeat();
-            if (hb.success) settings_.serverVersion = hb.value.version;
+            bool dirty = false;
+            if (settings_.username != me.value.username) { settings_.username = me.value.username; dirty = true; }
+            if (settings_.isAdmin != me.value.isAdmin)   { settings_.isAdmin = me.value.isAdmin;   dirty = true; }
+            if (settings_.serverVersion.empty()) {
+                auto hb = api_.fetchHeartbeat();
+                if (hb.success && !hb.value.version.empty()) {
+                    settings_.serverVersion = hb.value.version;
+                    dirty = true;
+                }
+            }
             if (settings_.deviceId.empty()) {
                 auto dev = api_.registerDevice(telemetry_.isNew3ds ? "New Nintendo 3DS" : "Nintendo 3DS", settings_.clientDeviceIdentifier);
-                if (dev.success) settings_.deviceId = dev.value;
+                if (dev.success && !dev.value.empty()) { settings_.deviceId = dev.value; dirty = true; }
             }
             if (settings_.bearerToken.empty()) {
                 auto tok = api_.mintClientToken("RomMulus 3DS", me.value.oauthScopes);
                 if (tok.success && !tok.value.empty()) {
                     settings_.bearerToken = tok.value;
                     http_.setBearerToken(tok.value);
+                    dirty = true;
                 }
             }
-            settings_.sessionCookie = http_.sessionCookie();
+            std::string curCookie = http_.sessionCookie();
+            if (settings_.sessionCookie != curCookie) {
+                settings_.sessionCookie = curCookie;
+                dirty = true;
+            }
             configureHttpFromSettings();
-            storage_.saveSettings(settings_);
+            if (dirty) {
+                storage_.saveSettings(settings_);
+            }
         });
         loadInitialLibrary();
         screen_ = AppScreen::Library;
@@ -316,9 +332,12 @@ void RommApp3DS::filterVisibleRoms(std::vector<LibraryRom>& roms) const {
 
 void RommApp3DS::loadInitialLibrary() {
     runWithSpinner("RomMulus 3DS", "Loading library...", 0.65f, settings_.serverOrigin, [&]() {
-        auto scfg = api_.fetchStreamingConfig();
-        if (scfg.success) {
-            streamingConfig_ = std::move(scfg.value);
+        // Streaming is New 3DS/2DS only — skip extra HTTPS round-trip on Old 3DS/2DS!
+        if (telemetry_.isNew3ds) {
+            auto scfg = api_.fetchStreamingConfig();
+            if (scfg.success) {
+                streamingConfig_ = std::move(scfg.value);
+            }
         }
 
         auto plats = api_.fetchPlatforms();
@@ -347,14 +366,15 @@ void RommApp3DS::loadInitialLibrary() {
             });
         }
 
-        const int shelfLimit = settings_.showUnsupportedSystems ? 20 : 40;
-        auto recent = api_.fetchRecentlyAdded(shelfLimit);
+        // Keep initial shelf fetches at 20 so Old 2DS (268 MHz) parses JSON quickly at boot!
+        constexpr int kShelfLimit = 20;
+        auto recent = api_.fetchRecentlyAdded(kShelfLimit);
         if (recent.success) {
             recentlyAdded_ = std::move(recent.value.roms);
             filterVisibleRoms(recentlyAdded_);
         }
 
-        auto cont = api_.fetchContinuePlaying(shelfLimit);
+        auto cont = api_.fetchContinuePlaying(kShelfLimit);
         if (cont.success) {
             continuePlaying_ = std::move(cont.value.roms);
             filterVisibleRoms(continuePlaying_);
@@ -362,9 +382,6 @@ void RommApp3DS::loadInitialLibrary() {
 
         auto cols = api_.fetchCollections();
         if (cols.success) collections_ = std::move(cols.value);
-
-        // Warm up cover cache byte count ONCE off-thread so Settings tab renders at 60 FPS with 0 SD I/O!
-        storage_.totalCoverCacheBytes();
     });
 
     // Automatically download any missing retro BIOS files available on the user's RomM server
@@ -437,15 +454,10 @@ void RommApp3DS::runSearchQuery(const std::string& term) {
     }
 }
 
-void RommApp3DS::refreshLocalLibrary(bool forceRescanTitles) {
-    // Fast 5ms AM_GetTitleList check (NO slow SMDH file reads!) so tab switching is instant
-    // while still immediately pruning any 3DS title deleted externally in System Settings or FBI!
-    std::vector<uint64_t> liveSdTids;
-    bool haveLiveTids = false;
-    if (forceRescanTitles) {
-        liveSdTids = Platform3DS::listInstalled3dsTitles();
-        haveLiveTids = true;
-    }
+void RommApp3DS::refreshLocalLibrary(bool /*forceRescanTitles*/) {
+    // Always use the fast 3ms AM_GetTitleList check (ZERO slow SMDH file opens!) so startup
+    // and tab switching are instant while still immediately pruning externally deleted 3DS titles!
+    std::vector<uint64_t> liveSdTids = Platform3DS::listInstalled3dsTitles();
 
     auto loaded = storage_.loadCachedRoms();
     std::vector<CachedRomRecord> valid;
@@ -460,9 +472,7 @@ void RommApp3DS::refreshLocalLibrary(bool forceRescanTitles) {
                 okTid = (end && *end == '\0' && tid != 0);
             }
             if (okTid) {
-                bool stillInstalled = haveLiveTids
-                    ? (std::find(liveSdTids.begin(), liveSdTids.end(), tid) != liveSdTids.end())
-                    : Platform3DS::is3dsTitleInstalled(tid);
+                bool stillInstalled = (std::find(liveSdTids.begin(), liveSdTids.end(), tid) != liveSdTids.end());
                 if (!stillInstalled) {
                     storage_.removeCachedRom(rec.romId);
                     continue;
@@ -513,23 +523,32 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
         return;
     }
 
-    std::vector<Installed3dsTitleInfo> installed3ds;
+    // Fast 5ms scan: list SD 3DS Title IDs via AM_GetTitleList (NO slow SMDH reads!) and list
+    // DS filenames via opendir (NO opening every .nds header!). Full SMDH / NDS header reads
+    // happen ONLY when new/unmatched titles actually need matching!
+    std::vector<uint64_t> sdAppTids;
     std::vector<InstalledNdsRomInfo> installedNds;
-    runWithSpinner("RomMulus 3DS", "Scanning installed 3DS & DS titles...", 0.72f, "Checking SD card...", [&]() {
-        if (plat3dsId != 0) installed3ds = Platform3DS::scanInstalled3dsTitles(true);
-        if (platNdsId != 0) installedNds = Platform3DS::scanInstalledNdsRoms(settings_.ndsRomsDir, true);
-    });
+    if (plat3dsId != 0) {
+        for (uint64_t tid : Platform3DS::listInstalled3dsTitles()) {
+            if ((tid >> 32) != 0x00040000ULL) continue;
+            if (tid == 0x000400000F53D000ULL) continue;
+            sdAppTids.push_back(tid);
+        }
+    }
+    if (platNdsId != 0) {
+        installedNds = Platform3DS::scanInstalledNdsRoms(settings_.ndsRomsDir, true, false);
+    }
 
-    // Build sets of already-recorded Title IDs & DS paths so repeat boots need ZERO extra API queries!
-    // Auto-heal any legacy DS cache entries missing fsName (or failing tag-aware validation, e.g. Demo vs Rev 1)
-    // so they re-match cleanly to the exact right RomM version once and stay verified thereafter!
+    // Build in-memory sets of already-recorded ROM IDs, Title IDs & DS paths (eliminates O(N^2) SD reads!)
     auto existing = storage_.loadCachedRoms();
-    std::vector<uint64_t> knownTids;
-    std::vector<std::string> knownNdsPaths;
+    std::unordered_set<int64_t> knownRomIds;
+    std::unordered_set<uint64_t> knownTids;
+    std::unordered_set<std::string> knownNdsPaths;
     for (const auto& rec : existing) {
+        knownRomIds.insert(rec.romId);
         if (rec.isInstalled3ds && !rec.titleId.empty()) {
             uint64_t tid = std::strtoull(rec.titleId.c_str(), nullptr, 16);
-            if (tid != 0) knownTids.push_back(tid);
+            if (tid != 0) knownTids.insert(tid);
         }
         if (rec.isInstalledNds && !rec.localPath.empty()) {
             const InstalledNdsRomInfo* localInfo = nullptr;
@@ -545,9 +564,10 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
             if (rec.fsName.empty() ||
                 scoreNdsRomMatch(rec.title, rec.fsName, localInfo->fileStem, localInfo->headerTitle) < 0.80f) {
                 storage_.removeCachedRom(rec.romId);
+                knownRomIds.erase(rec.romId);
                 continue;
             }
-            knownNdsPaths.push_back(rec.localPath);
+            knownNdsPaths.insert(rec.localPath);
         }
     }
 
@@ -575,16 +595,10 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
     };
 
     // 1. Match ALL unmatched SD-installed 3DS titles by exact 64-bit Title ID (with product-code / SMDH fallback)!
-    //    RomM includes title_id on 3DS list entries, so paging platform_ids=3ds (100/page) matches every
-    //    pre-installed 3DS game A-Z even when SMDH text cannot be read, and caches the scanned TID signature
-    //    so repeat boots need ZERO API calls until new 3DS titles are installed or added to RomM!
-    std::unordered_map<uint64_t, const Installed3dsTitleInfo*> unmatched3dsByTid;
+    //    Checks cached TID signature FIRST so repeat boots skip both SMDH disk reads AND API calls (0ms)!
     std::vector<uint64_t> unmatched3dsTids;
-    for (const auto& t : installed3ds) {
-        if (t.mediaType != MEDIATYPE_SD) continue;
-        if (std::find(knownTids.begin(), knownTids.end(), t.titleId) != knownTids.end()) continue;
-        unmatched3dsByTid[t.titleId] = &t;
-        unmatched3dsTids.push_back(t.titleId);
+    for (uint64_t tid : sdAppTids) {
+        if (knownTids.count(tid) == 0) unmatched3dsTids.push_back(tid);
     }
     std::sort(unmatched3dsTids.begin(), unmatched3dsTids.end());
 
@@ -603,7 +617,17 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
     StorageManager::readFileText(sigPath, prevSig);
     std::string curSig = build3dsSig(unmatched3dsTids);
 
-    if (plat3dsId != 0 && !unmatched3dsByTid.empty() && curSig != prevSig) {
+    if (plat3dsId != 0 && !unmatched3dsTids.empty() && curSig != prevSig) {
+        std::vector<Installed3dsTitleInfo> installed3ds;
+        runWithSpinner("RomMulus 3DS", "Scanning installed 3DS titles...", 0.72f, "Reading title metadata...", [&]() {
+            installed3ds = Platform3DS::scanInstalled3dsTitles(true);
+        });
+        std::unordered_map<uint64_t, const Installed3dsTitleInfo*> unmatched3dsByTid;
+        for (const auto& t : installed3ds) {
+            if (t.mediaType != MEDIATYPE_SD) continue;
+            if (knownTids.count(t.titleId) == 0) unmatched3dsByTid[t.titleId] = &t;
+        }
+
         struct Best3dsMatch {
             LibraryRom rom;
             float score = 0.0f;
@@ -632,7 +656,7 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
             if (res.value.roms.empty()) break;
 
             for (const auto& r : res.value.roms) {
-                if (storage_.findCachedRom(r.id).has_value()) continue;
+                if (knownRomIds.count(r.id) > 0) continue;
                 uint64_t romTid = 0;
                 if (!r.titleId.empty()) {
                     char* end = nullptr;
@@ -677,7 +701,7 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
         for (const auto& kv : bestPerTid) {
             const uint64_t tid = kv.first;
             const LibraryRom& r = kv.second.rom;
-            if (r.id <= 0 || storage_.findCachedRom(r.id).has_value()) continue;
+            if (r.id <= 0 || knownRomIds.count(r.id) > 0) continue;
             CachedRomRecord rec;
             rec.romId = r.id;
             rec.title = r.title;
@@ -693,7 +717,8 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
             std::snprintf(tidBuf, sizeof(tidBuf), "%016llx", static_cast<unsigned long long>(tid));
             rec.titleId = tidBuf;
             storage_.upsertCachedRom(rec);
-            knownTids.push_back(tid);
+            knownRomIds.insert(r.id);
+            knownTids.insert(tid);
         }
 
         if (sweepComplete) {
@@ -706,19 +731,18 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
         }
     }
 
-    std::vector<const InstalledNdsRomInfo*> unmatchedNds;
-    for (const auto& n : installedNds) {
-        if (std::find(knownNdsPaths.begin(), knownNdsPaths.end(), n.fullPath) != knownNdsPaths.end()) continue;
-        unmatchedNds.push_back(&n);
+    std::vector<InstalledNdsRomInfo*> unmatchedNds;
+    for (auto& n : installedNds) {
+        if (knownNdsPaths.count(n.fullPath) == 0) unmatchedNds.push_back(&n);
     }
     int totalWork = static_cast<int>(unmatchedNds.size());
     int doneWork = 0;
 
     // 2. Match ONLY unmatched pre-existing TWiLight Menu++ DS ROMs by targeted RomM search (works A-Z!)
-    //    Scores EVERY candidate using tag-aware matching (Demo/Kiosk, Region, Rev N) so e.g. "(USA) (Rev 1)"
-    //    always picks the exact Rev 1 entry instead of stopping on an earlier "(Demo) (Kiosk)" entry!
-    for (const auto* n : unmatchedNds) {
+    //    Reads the 16-byte NDS header lazily ONLY for unmatched files (0ms on repeat boots!).
+    for (auto* n : unmatchedNds) {
         ++doneWork;
+        Platform3DS::readNdsRomHeader(*n);
         std::string q = cleanSearchTerm(n->fileStem);
         if (q.size() < 2) continue;
         float frac = 0.88f + 0.10f * static_cast<float>(doneWork) / static_cast<float>(std::max(1, totalWork));
@@ -731,7 +755,7 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
         float bestScore = 0.0f;
         const LibraryRom* bestRom = nullptr;
         for (const auto& r : res.value.roms) {
-            if (storage_.findCachedRom(r.id).has_value()) continue;
+            if (knownRomIds.count(r.id) > 0) continue;
             float sc = scoreNdsRomMatch(r.title, r.fsName, n->fileStem, n->headerTitle);
             if (sc > bestScore) {
                 bestScore = sc;
@@ -752,7 +776,8 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
             rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
             rec.isInstalledNds = true;
             storage_.upsertCachedRom(rec);
-            knownNdsPaths.push_back(n->fullPath);
+            knownRomIds.insert(bestRom->id);
+            knownNdsPaths.insert(n->fullPath);
         }
     }
 
@@ -1058,7 +1083,21 @@ void RommApp3DS::refreshBiosStatus() {
 }
 
 void RommApp3DS::autoDownloadAvailableBios() {
-    refreshBiosStatus();
+    // Fast local check first: if all known retro BIOS files are already on SD, skip network completely!
+    static const char* kAllBios[] = {
+        "bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin",
+        "gba_bios.bin", "gb_bios.bin", "gbc_bios.bin",
+        "disksys.rom", "syscard3.pce", "lynxboot.img"
+    };
+    bool anyMissing = false;
+    for (const char* f : kAllBios) {
+        if (!storage_.hasBiosFile(f)) { anyMissing = true; break; }
+    }
+    if (!anyMissing) return;
+
+    runWithSpinner("RomMulus 3DS", "Checking BIOS files...", 0.70f, settings_.serverOrigin, [&]() {
+        refreshBiosStatus();
+    });
     int toDownload = 0;
     for (const auto& r : biosRows_) {
         if (!r.installed && r.firmwareId > 0) ++toDownload;
@@ -1642,7 +1681,7 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
                     durationMs
                 );
             }
-            auto cont = api_.fetchContinuePlaying(settings_.showUnsupportedSystems ? 20 : 40);
+            auto cont = api_.fetchContinuePlaying(20);
             if (cont.success) {
                 continuePlaying_ = std::move(cont.value.roms);
                 filterVisibleRoms(continuePlaying_);
@@ -1793,11 +1832,36 @@ void RommApp3DS::run() {
     bool prevTouch = false;
     u64 emuLastTickMs = 0;
     double emuAccumMs = 0.0;
+    u32 dpadRepeatDir = 0;
+    int dpadRepeatTimer = 0;
 
     while (aptMainLoop() && running_) {
         hidScanInput();
         u32 kDown = hidKeysDown();
         u32 kHeld = hidKeysHeld();
+
+        // Modern UI hold-to-repeat for D-Pad (~330ms initial delay, then 12 items/sec) across
+        // all lists, menus, modals, and pause menus without affecting active gameplay input!
+        bool inUiNav = (modal_ != ActiveModal::None) ||
+                       (screen_ != AppScreen::Emulating && screen_ != AppScreen::Streaming) ||
+                       (screen_ == AppScreen::Emulating && emuPaused_) ||
+                       (screen_ == AppScreen::Streaming && streamPaused_);
+        if (inUiNav) {
+            constexpr u32 kDpadMask = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
+            u32 heldDir = kHeld & kDpadMask;
+            if (heldDir == 0 || heldDir != dpadRepeatDir) {
+                dpadRepeatDir = heldDir;
+                dpadRepeatTimer = 0;
+            } else {
+                ++dpadRepeatTimer;
+                if (dpadRepeatTimer >= 20 && ((dpadRepeatTimer - 20) % 5) == 0) {
+                    kDown |= heldDir;
+                }
+            }
+        } else {
+            dpadRepeatDir = 0;
+            dpadRepeatTimer = 0;
+        }
 
         touchPosition touch{};
         hidTouchRead(&touch);
@@ -2008,12 +2072,18 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
         }
     }
 
+    auto onTabChanged = [&]() {
+        if (activeTab_ == MainTab::Local) {
+            refreshLocalLibrary(true);
+        }
+    };
+
     // Bottom persistent Tab Bar (y = 208..240, 6 tabs of 53.3px width)
     if (tap && ty >= 208.0f) {
         int tabIdx = std::clamp(static_cast<int>(tx / (320.0f / 6.0f)), 0, 5);
         activeTab_ = static_cast<MainTab>(tabIdx);
         screen_ = AppScreen::Library;
-        if (activeTab_ == MainTab::Local) refreshLocalLibrary(true);
+        onTabChanged();
         return;
     }
 
@@ -2022,13 +2092,13 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
         if (kDown & KEY_L) {
             int t = (static_cast<int>(activeTab_) + 5) % 6;
             activeTab_ = static_cast<MainTab>(t);
-            if (activeTab_ == MainTab::Local) refreshLocalLibrary(true);
+            onTabChanged();
             return;
         }
         if (kDown & KEY_R) {
             int t = (static_cast<int>(activeTab_) + 1) % 6;
             activeTab_ = static_cast<MainTab>(t);
-            if (activeTab_ == MainTab::Local) refreshLocalLibrary(true);
+            onTabChanged();
             return;
         }
     }
@@ -2225,16 +2295,29 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
         }
         case MainTab::Settings: {
             const bool isNew3ds = telemetry_.isNew3ds;
-            const int settingRows = isNew3ds ? 9 : 7;
-            const float startY = isNew3ds ? 23.0f : 28.0f;
-            const float rowStep = isNew3ds ? 20.5f : 25.0f;
+            const int settingRows = isNew3ds ? 10 : 8;
+            constexpr int kVisibleSettingRows = 7;
+            constexpr float startY = 28.0f;
+            constexpr float rowStep = 25.0f;
+
             if (settingsSel_ >= settingRows) settingsSel_ = settingRows - 1;
-            if (kDown & KEY_DUP) settingsSel_ = (settingsSel_ + settingRows - 1) % settingRows;
-            if (kDown & KEY_DDOWN) settingsSel_ = (settingsSel_ + 1) % settingRows;
+            if (kDown & KEY_DUP) {
+                settingsSel_ = (settingsSel_ + settingRows - 1) % settingRows;
+            }
+            if (kDown & KEY_DDOWN) {
+                settingsSel_ = (settingsSel_ + 1) % settingRows;
+            }
+            if (settingsSel_ < settingsScroll_) settingsScroll_ = settingsSel_;
+            if (settingsSel_ >= settingsScroll_ + kVisibleSettingRows) {
+                settingsScroll_ = settingsSel_ - kVisibleSettingRows + 1;
+            }
+            int maxScroll = std::max(0, settingRows - kVisibleSettingRows);
+            settingsScroll_ = std::clamp(settingsScroll_, 0, maxScroll);
 
             int act = -1;
-            if (tap && ty >= startY && ty < startY + settingRows * rowStep) {
-                int row = static_cast<int>((ty - startY) / rowStep);
+            if (tap && ty >= startY && ty < startY + kVisibleSettingRows * rowStep) {
+                int visRow = static_cast<int>((ty - startY) / rowStep);
+                int row = settingsScroll_ + visRow;
                 if (row >= 0 && row < settingRows) {
                     settingsSel_ = row;
                     act = row;
@@ -2246,7 +2329,8 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             // Map visible row index to logical action (rows 4 & 5 = New 3DS GBA/SNES Core toggles)
             const int idxShowBrowse = isNew3ds ? 6 : 4;
             const int idxBios       = isNew3ds ? 7 : 5;
-            const int idxLogout     = isNew3ds ? 8 : 6;
+            const int idxRecalc     = isNew3ds ? 8 : 6;
+            const int idxLogout     = isNew3ds ? 9 : 7;
 
             if (act == 0) {
                 // Cycle all 6 RomMulus themes live!
@@ -2289,6 +2373,25 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             } else if (act == idxBios) {
                 refreshBiosStatus();
                 modal_ = ActiveModal::BiosManager;
+            } else if (act == idxRecalc) {
+                int64_t measuredCovers = 0;
+                runWithSpinner("SD Cache", "Recalculating SD cache...", 0.5f, "Scanning cached covers...", [&]() {
+                    measuredCovers = storage_.totalCoverCacheBytes();
+                });
+                int64_t romBytes = 0;
+                for (const auto& rec : localRoms_) {
+                    if (!rec.isInstalled3ds && !rec.isInstalledNds) romBytes += rec.fileSizeBytes;
+                }
+                int64_t totalBytes = romBytes + measuredCovers;
+                char szBuf[48];
+                if (totalBytes >= 1024LL * 1024 * 1024) {
+                    std::snprintf(szBuf, sizeof(szBuf), "SD Cache: %.2f GB", totalBytes / (1024.0 * 1024.0 * 1024.0));
+                } else if (totalBytes >= 1024LL * 1024) {
+                    std::snprintf(szBuf, sizeof(szBuf), "SD Cache: %.1f MB", totalBytes / (1024.0 * 1024.0));
+                } else {
+                    std::snprintf(szBuf, sizeof(szBuf), "SD Cache: %.0f KB", totalBytes / 1024.0);
+                }
+                showToast(szBuf, 200);
             } else if (act == idxLogout) {
                 performLogout();
             }

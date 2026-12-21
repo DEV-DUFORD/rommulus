@@ -818,19 +818,34 @@ float Platform3DS::scoreMatchingInstalled3dsTitle(
     return sc >= 0.75f ? sc : 0.0f;
 }
 
+void Platform3DS::readNdsRomHeader(InstalledNdsRomInfo& info) {
+    if (!info.headerTitle.empty() || info.fullPath.empty()) return;
+    FILE* f = std::fopen(info.fullPath.c_str(), "rb");
+    if (!f) return;
+    char hdr[16] = {0};
+    if (std::fread(hdr, 1, 16, f) == 16) {
+        info.headerTitle.assign(hdr, strnlen(hdr, 12));
+        info.gameCode.assign(hdr + 12, strnlen(hdr + 12, 4));
+    }
+    std::fclose(f);
+}
+
 const std::vector<InstalledNdsRomInfo>& Platform3DS::scanInstalledNdsRoms(
     const std::string& ndsRomsDir,
-    bool forceRefresh
+    bool forceRefresh,
+    bool readHeaders
 ) {
     static std::vector<InstalledNdsRomInfo> gNdsCache;
     static std::string gLastDir;
     static bool gScanned = false;
-    if (gScanned && !forceRefresh && gLastDir == ndsRomsDir) {
+    static bool gHasHeaders = false;
+    if (gScanned && !forceRefresh && gLastDir == ndsRomsDir && (!readHeaders || gHasHeaders)) {
         return gNdsCache;
     }
     gNdsCache.clear();
     gLastDir = ndsRomsDir;
     gScanned = true;
+    gHasHeaders = readHeaders;
 
     auto scanDir = [&](const std::string& dir, auto& self, int depth) -> void {
         if (depth > 2) return;
@@ -846,17 +861,8 @@ const std::vector<InstalledNdsRomInfo>& Platform3DS::scanInstalledNdsRoms(
                 info.fullPath = full;
                 size_t dot = name.rfind('.');
                 info.fileStem = (dot != std::string::npos) ? name.substr(0, dot) : name;
-                // Read 16-byte NDS header (0x00..0x0B: 12-byte game title, 0x0C..0x0F: 4-byte game code)
-                FILE* f = std::fopen(full.c_str(), "rb");
-                if (f) {
-                    char hdr[16] = {0};
-                    if (std::fread(hdr, 1, 16, f) == 16) {
-                        std::string ht(hdr, strnlen(hdr, 12));
-                        std::string gc(hdr + 12, strnlen(hdr + 12, 4));
-                        info.headerTitle = ht;
-                        info.gameCode = gc;
-                    }
-                    std::fclose(f);
+                if (readHeaders) {
+                    readNdsRomHeader(info);
                 }
                 gNdsCache.push_back(std::move(info));
             } else {
@@ -902,6 +908,11 @@ bool Platform3DS::findMatchingInstalledNdsRom(
 
 bool Platform3DS::is3dsTitleInstalled(uint64_t titleId) {
     if (titleId == 0 || !gAmInitialized) return false;
+    // Fast path: if SMDH cache isn't already populated, use 3ms AM_GetTitleList instead of opening every SMDH!
+    if (!gInstalled3dsCacheReady) {
+        auto sdTids = listInstalled3dsTitles();
+        return std::find(sdTids.begin(), sdTids.end(), titleId) != sdTids.end();
+    }
     const auto& list = scanInstalled3dsTitles(false);
     for (const auto& t : list) {
         if (t.titleId == titleId) return true;
@@ -1852,14 +1863,19 @@ SaveSyncOutcome Platform3DS::sync3dsTitleSave(
 }
 
 bool Platform3DS::isTwilightMenuInstalled() {
+    static bool sChecked = false;
+    static bool sInstalled = false;
+    if (sChecked) return sInstalled;
     if (!gAmInitialized) return false;
+    sChecked = true;
     u32 count = 0;
     if (R_FAILED(AM_GetTitleCount(MEDIATYPE_NAND, &count)) || count == 0) return false;
     std::vector<uint64_t> titles(count);
     u32 read = 0;
     if (R_FAILED(AM_GetTitleList(&read, MEDIATYPE_NAND, count, titles.data()))) return false;
     titles.resize(read);
-    return std::find(titles.begin(), titles.end(), kTwilightMenuTitleId) != titles.end();
+    sInstalled = (std::find(titles.begin(), titles.end(), kTwilightMenuTitleId) != titles.end());
+    return sInstalled;
 }
 
 bool Platform3DS::installNdsGameFromRomm(

@@ -42,7 +42,10 @@ public:
     std::optional<CachedRomRecord> findCachedRom(int64_t romId) const;
     int64_t totalRomCacheBytes() const;
     int64_t totalCoverCacheBytes() const;
+    bool hasCachedCoverCacheBytes() const { return cachedCoverBytes_.load(std::memory_order_relaxed) >= 0; }
     int64_t cachedCoverCacheBytes() const; // Non-blocking O(1) read of last computed cover cache size
+    void loadSavedCoverCacheBytes() const;
+    void saveCoverCacheBytes() const;
     void addCoverCacheBytes(int64_t delta) const;
     int64_t totalSdCacheBytes() const;
     bool clearRomCache() const; // Preserves saves, states, and BIOS files!

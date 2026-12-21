@@ -246,6 +246,7 @@ private:
     int localSel_ = 0;
     int localScroll_ = 0;
     int settingsSel_ = 0;
+    int settingsScroll_ = 0;
 
     // Game Detail & 3D Box Interactive state
     RomDetail detail_;
