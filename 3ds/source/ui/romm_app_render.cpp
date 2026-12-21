@@ -488,11 +488,14 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
             std::string covUrl = rec.coverPath;
             std::string backUrl;
             std::string sideUrl;
+            std::string fallbackCovUrl;
             auto lookupArt = [&](const std::vector<LibraryRom>& list) {
                 for (const auto& r : list) {
                     if (r.id == rec.romId) {
+                        std::string fb = r.coverUrl.empty() ? r.coverSmallUrl : r.coverUrl;
+                        if (fallbackCovUrl.empty()) fallbackCovUrl = fb;
                         if (covUrl.empty()) covUrl = r.boxArt.bestFrontUrl();
-                        if (covUrl.empty()) covUrl = r.coverUrl.empty() ? r.coverSmallUrl : r.coverUrl;
+                        if (covUrl.empty()) covUrl = fb;
                         if (backUrl.empty()) backUrl = r.boxArt.box2dBack;
                         if (sideUrl.empty()) sideUrl = r.boxArt.box2dSide;
                         return;
@@ -504,7 +507,7 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
             lookupArt(platformRoms_);
             const CachedTexture* sideTex  = sideUrl.empty() ? nullptr : texCache_.getOrQueue(sideUrl);
             const CachedTexture* backTex  = backUrl.empty() ? nullptr : texCache_.getOrQueue(backUrl);
-            const CachedTexture* frontTex = covUrl.empty() ? nullptr : texCache_.getOrQueue(covUrl);
+            const CachedTexture* frontTex = covUrl.empty() ? nullptr : texCache_.getOrQueueWithFallback(covUrl, fallbackCovUrl);
 
             if (listBoxRomId_ != rec.romId) {
                 listBoxRomId_ = rec.romId;

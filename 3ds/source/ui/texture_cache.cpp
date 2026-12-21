@@ -1031,8 +1031,10 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         const std::string& origin = workerApi_.origin();
         bool isLocalRomm = (!origin.empty() && url.rfind(origin, 0) == 0);
         int timeoutSec = isLocalRomm ? 20 : 4;
-        // Cap cover downloads at 8 MB so an unexpectedly huge scan can never exhaust 3DS heap on memcpy
-        auto res = workerApi_.downloadBinary(url, timeoutSec, 8 * 1024 * 1024);
+        // Cap raw cover downloads at 4 MB: libcurl aborts on Content-Length in <50ms with HTTP 413
+        // so giant 10-15 MB LaunchBox scans immediately fall back to RomM's ~140 KB cover/big.png
+        // without starving side/back art or risking 3DS heap OOM!
+        auto res = workerApi_.downloadBinary(url, timeoutSec, 4 * 1024 * 1024);
         if (!res.success || res.value.empty()) {
             if (res.httpStatus >= 400 && res.httpStatus < 500) {
                 permanentFailure = true; // 403/404 won't succeed on retry — fail fast to fallback cover!

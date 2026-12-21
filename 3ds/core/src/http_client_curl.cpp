@@ -604,6 +604,7 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
             return resp;
         }
         if (execState.exceededMax || res == CURLE_FILESIZE_EXCEEDED) {
+            resp.statusCode = 413; // Payload Too Large -> permanentFailure in TextureCache3DS for instant coverUrl fallback!
             resp.body.clear();
             resp.errorMessage = "Response exceeded max size limit";
             return resp;
