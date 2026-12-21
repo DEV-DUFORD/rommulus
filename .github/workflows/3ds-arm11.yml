@@ -2,7 +2,7 @@ name: Nintendo 3DS (ARM11)
 
 on:
   push:
-    branches: [main, "feat/3ds-*"]
+    branches: [main]
     paths:
       - '3ds/**'
       - 'third_party/cores/**'

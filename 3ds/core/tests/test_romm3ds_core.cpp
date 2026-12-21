@@ -17,6 +17,7 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <unistd.h>
 #include <vector>
 
 using namespace romm3ds;
@@ -224,7 +225,7 @@ void testJsonParsersAnd3dBoxArt() {
 }
 
 void testZipAndStorageAndSaveSync() {
-    std::string tmpBase = "/tmp/romm3ds_test_storage";
+    std::string tmpBase = "/tmp/romm3ds_test_storage_" + std::to_string(getpid());
     StorageManager::removeDirectoryRecursive(tmpBase);
     StorageManager storage(tmpBase);
     CHECK(storage.ensureDirectories());
@@ -702,7 +703,7 @@ void testUnslottedAzaharAndConflictTimestamps() {
         HttpResponse downloadStream(const std::string&, const StreamChunkFn&, const TransferProgressFn&, int64_t, int64_t) override { return {}; }
     };
 
-    std::string tmpBase = "/tmp/romm3ds_unslotted_test";
+    std::string tmpBase = "/tmp/romm3ds_unslotted_test_" + std::to_string(getpid());
     StorageManager::removeDirectoryRecursive(tmpBase);
     StorageManager storage(tmpBase);
     storage.ensureDirectories();
@@ -832,7 +833,7 @@ void testRomVariantMatching() {
     CHECK(regionBonusFor3dsProductCode("Pokemon Sun (Europe).cia", "CTR-P-BNDE") < 0.0f);
 
     // CachedRomRecord::fsName round-trip persistence
-    std::string tmpBase = "/tmp/romm3ds_fsname_test";
+    std::string tmpBase = "/tmp/romm3ds_fsname_test_" + std::to_string(getpid());
     StorageManager::removeDirectoryRecursive(tmpBase);
     StorageManager storage(tmpBase);
     CachedRomRecord rec;
