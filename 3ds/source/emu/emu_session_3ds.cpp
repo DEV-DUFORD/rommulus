@@ -228,9 +228,11 @@ bool EmuSession3DS::start(const EmuLaunchConfig& config, std::string& errorOut) 
         return false;
     }
 
-    // Release temporary ROM copy if core copied it internally
-    if (!sysInfo.need_fullpath) {
-        // Keep romMemory_ alive for cores that retain pointer (e.g. mGBA/FCEUmm) until unload
+    // Release temporary ROM copy for cores that copy game->data into their own ROM buffer
+    // (e.g. snes9x2002 copies into Memory.ROM -> frees 4 MB immediately on 64 MB Old 2DS!)
+    if (!sysInfo.need_fullpath && (config_.coreId == "snes9x2002" || config_.coreId == "snes9x" || config_.coreId == "gpsp")) {
+        romMemory_.clear();
+        romMemory_.shrink_to_fit();
     }
 
     core_->retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);

@@ -496,28 +496,31 @@ static void snes_init (void)
    {
       MemoryDeinit();
       S9xDeinitAPU();
-      exit(1);
+      return;
    }
 
-   if (!S9xInitSound() || !S9xGraphicsInit()) exit(1);
+   if (!S9xInitSound() || !S9xGraphicsInit())
+      return;
    //S9xSetSamplesAvailableCallback(S9xAudioCallback);
 
    GFX.Pitch = use_overscan ? 1024 : 2048;
-   
+
    // Allocate GFX.Screen_buffer from regular heap (RomMulus copies into its own GPU texture,
    // so consuming 4 MB of scarce Old 3DS/2DS linear RAM via linearMemAlign causes NULL -> 0x80 crashes!)
    GFX.Screen_buffer = (uint8 *) calloc(1, 2048 * 512 * 2 * 2 + safety);
    GFX.Screen = GFX.Screen_buffer ? (GFX.Screen_buffer + safety) : NULL;
 
    GFX.SubScreen = GFX.Screen ? (GFX.Screen + 2048 * 512 * 2) : NULL;
-   GFX.ZBuffer_buffer = (uint8 *) calloc(1, GFX.Pitch * 512 * sizeof(uint16) + safety);
+   // GFX_ZPITCH is 320 bytes/line (uint8 depth), so 512 * 512 (256 KB) has ample headroom and saves ~3.5 MB on Old 2DS!
+   const size_t zbufSize = 512 * 512 + safety;
+   GFX.ZBuffer_buffer = (uint8 *) calloc(1, zbufSize);
    GFX.ZBuffer = GFX.ZBuffer_buffer ? (GFX.ZBuffer_buffer + safety) : NULL;
-   GFX.SubZBuffer_buffer = (uint8 *) calloc(1, GFX.Pitch * 512 * sizeof(uint16) + safety);
+   GFX.SubZBuffer_buffer = (uint8 *) calloc(1, zbufSize);
    GFX.SubZBuffer = GFX.SubZBuffer_buffer ? (GFX.SubZBuffer_buffer + safety) : NULL;
    GFX.Delta = 1048576; //(GFX.SubScreen - GFX.Screen) >> 1;
 
    if (GFX.Screen && GFX.Delta != ((GFX.SubScreen - GFX.Screen) >> 1))
-      exit(1);
+      return;
 
    /* controller port 1 */
    //S9xSetController(0, CTL_JOYPAD, 0, 0, 0, 0);
@@ -958,7 +961,7 @@ bool retro_load_game(const struct retro_game_info *game)
    bool8 loaded;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
 
-   if (!GFX.Screen || !GFX.ZBuffer || !GFX.SubZBuffer)
+   if (!Memory.ROM || !IAPU.RAM || !GFX.Screen || !GFX.ZBuffer || !GFX.SubZBuffer)
       return false;
 
    check_variables(true);
