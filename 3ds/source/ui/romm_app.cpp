@@ -362,6 +362,9 @@ void RommApp3DS::loadInitialLibrary() {
 
         auto cols = api_.fetchCollections();
         if (cols.success) collections_ = std::move(cols.value);
+
+        // Warm up cover cache byte count ONCE off-thread so Settings tab renders at 60 FPS with 0 SD I/O!
+        storage_.totalCoverCacheBytes();
     });
 
     // Automatically download any missing retro BIOS files available on the user's RomM server

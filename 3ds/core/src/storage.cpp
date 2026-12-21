@@ -339,14 +339,32 @@ int64_t StorageManager::totalCoverCacheBytes() const {
     int64_t total = 0;
     const std::string dir = coverCacheDir();
     DIR* d = opendir(dir.c_str());
-    if (!d) return 0;
+    if (!d) {
+        cachedCoverBytes_.store(0, std::memory_order_relaxed);
+        return 0;
+    }
     while (struct dirent* ent = readdir(d)) {
         if (ent->d_name[0] == '.') continue;
         int64_t sz = fileSize(joinPath(dir, ent->d_name));
         if (sz > 0) total += sz;
     }
     closedir(d);
+    cachedCoverBytes_.store(total, std::memory_order_relaxed);
     return total;
+}
+
+int64_t StorageManager::cachedCoverCacheBytes() const {
+    int64_t v = cachedCoverBytes_.load(std::memory_order_relaxed);
+    return v >= 0 ? v : 0;
+}
+
+void StorageManager::addCoverCacheBytes(int64_t delta) const {
+    int64_t cur = cachedCoverBytes_.load(std::memory_order_relaxed);
+    if (cur >= 0) {
+        int64_t next = cur + delta;
+        if (next < 0) next = 0;
+        cachedCoverBytes_.store(next, std::memory_order_relaxed);
+    }
 }
 
 int64_t StorageManager::totalSdCacheBytes() const {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "romm_types.hpp"
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -41,6 +42,8 @@ public:
     std::optional<CachedRomRecord> findCachedRom(int64_t romId) const;
     int64_t totalRomCacheBytes() const;
     int64_t totalCoverCacheBytes() const;
+    int64_t cachedCoverCacheBytes() const; // Non-blocking O(1) read of last computed cover cache size
+    void addCoverCacheBytes(int64_t delta) const;
     int64_t totalSdCacheBytes() const;
     bool clearRomCache() const; // Preserves saves, states, and BIOS files!
 
@@ -73,6 +76,7 @@ public:
 
 private:
     std::string baseDir_;
+    mutable std::atomic<int64_t> cachedCoverBytes_{-1};
 };
 
 } // namespace romm3ds

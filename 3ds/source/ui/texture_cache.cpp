@@ -1259,7 +1259,9 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         std::vector<uint8_t> out(sizeof(P3dHeaderV2) + bmp.tiledPixels.size());
         std::memcpy(out.data(), &hdr, sizeof(P3dHeaderV2));
         std::memcpy(out.data() + sizeof(P3dHeaderV2), bmp.tiledPixels.data(), bmp.tiledPixels.size());
-        StorageManager::writeFileAtomic(p3dPath, out.data(), out.size());
+        if (StorageManager::writeFileAtomic(p3dPath, out.data(), out.size())) {
+            storage_.addCoverCacheBytes(static_cast<int64_t>(out.size()));
+        }
         if (fromLegacyRaw) StorageManager::removeFile(rawDiskPath);
     }
     return bmp;
