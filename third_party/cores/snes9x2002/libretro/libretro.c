@@ -504,22 +504,19 @@ static void snes_init (void)
 
    GFX.Pitch = use_overscan ? 1024 : 2048;
    
-   // hack to make sure GFX.Delta is always  (2048 * 512 * 2) >> 1, needed for tile16_t.h
-#ifdef _3DS
-   GFX.Screen_buffer = (uint8 *) linearMemAlign(2048 * 512 * 2 * 2 + safety, 0x80);
-#else
+   // Allocate GFX.Screen_buffer from regular heap (RomMulus copies into its own GPU texture,
+   // so consuming 4 MB of scarce Old 3DS/2DS linear RAM via linearMemAlign causes NULL -> 0x80 crashes!)
    GFX.Screen_buffer = (uint8 *) calloc(1, 2048 * 512 * 2 * 2 + safety);
-#endif
-   GFX.Screen = GFX.Screen_buffer + safety;
+   GFX.Screen = GFX.Screen_buffer ? (GFX.Screen_buffer + safety) : NULL;
 
-   GFX.SubScreen = GFX.Screen + 2048 * 512 * 2;
+   GFX.SubScreen = GFX.Screen ? (GFX.Screen + 2048 * 512 * 2) : NULL;
    GFX.ZBuffer_buffer = (uint8 *) calloc(1, GFX.Pitch * 512 * sizeof(uint16) + safety);
-   GFX.ZBuffer = GFX.ZBuffer_buffer + safety;
+   GFX.ZBuffer = GFX.ZBuffer_buffer ? (GFX.ZBuffer_buffer + safety) : NULL;
    GFX.SubZBuffer_buffer = (uint8 *) calloc(1, GFX.Pitch * 512 * sizeof(uint16) + safety);
-   GFX.SubZBuffer = GFX.SubZBuffer_buffer + safety;
+   GFX.SubZBuffer = GFX.SubZBuffer_buffer ? (GFX.SubZBuffer_buffer + safety) : NULL;
    GFX.Delta = 1048576; //(GFX.SubScreen - GFX.Screen) >> 1;
 
-   if (GFX.Delta != ((GFX.SubScreen - GFX.Screen) >> 1))
+   if (GFX.Screen && GFX.Delta != ((GFX.SubScreen - GFX.Screen) >> 1))
       exit(1);
 
    /* controller port 1 */
@@ -558,11 +555,7 @@ void retro_deinit(void)
    S9xGraphicsDeinit();
    //S9xUnmapAllControls();
    if(GFX.Screen_buffer)
-#ifdef _3DS
-      linearFree(GFX.Screen_buffer);
-#else
       free(GFX.Screen_buffer);
-#endif
    GFX.Screen_buffer = NULL;
    GFX.Screen = NULL;
    GFX.SubScreen = NULL;
@@ -964,6 +957,9 @@ bool retro_load_game(const struct retro_game_info *game)
 {
    bool8 loaded;
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
+
+   if (!GFX.Screen || !GFX.ZBuffer || !GFX.SubZBuffer)
+      return false;
 
    check_variables(true);
 
