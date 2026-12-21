@@ -133,8 +133,8 @@ else
 fi
 
 # Verify & build mbedTLS 2.28.8 with DTLS-SRTP + X509 cert generation for WebRTC streaming
-MBEDTLS_CFG="${DEVKITPRO}/portlibs/3ds/include/mbedtls/config.h"
-if ! grep -q "^#define MBEDTLS_SSL_DTLS_SRTP" "${MBEDTLS_CFG}" 2>/dev/null; then
+NM_BIN="${DEVKITPRO}/devkitARM/bin/arm-none-eabi-nm"
+if ! "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" 2>/dev/null | grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles"; then
     echo "==> Building 3ds-mbedtls ${MBEDTLS_VERSION} with DTLS-SRTP and X509 cert write"
     TMP_MBED="$(mktemp -d)"
     trap 'rm -rf "${TMP_MBED}"' EXIT
@@ -143,30 +143,24 @@ if ! grep -q "^#define MBEDTLS_SSL_DTLS_SRTP" "${MBEDTLS_CFG}" 2>/dev/null; then
     curl -fsSL "https://raw.githubusercontent.com/devkitPro/pacman-packages/master/3ds/mbedtls/mbedtls-${MBEDTLS_VERSION}.patch" \
         -o "${TMP_MBED}/mbedtls.patch"
     tar -xzf "${TMP_MBED}/mbedtls.tar.gz" -C "${TMP_MBED}"
-    patch -Np1 -d "${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}" -i "${TMP_MBED}/mbedtls.patch"
-    python3 - "${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}/include/mbedtls/config.h" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p, "r", encoding="utf-8").read()
-for sym in [
-    "MBEDTLS_ENTROPY_HARDWARE_ALT",
-    "MBEDTLS_NO_PLATFORM_ENTROPY",
-    "MBEDTLS_CMAC_C",
-    "MBEDTLS_SSL_DTLS_SRTP",
-    "MBEDTLS_X509_CRT_WRITE_C",
-    "MBEDTLS_X509_CREATE_C",
-    "MBEDTLS_PK_WRITE_C",
-    "MBEDTLS_ASN1_WRITE_C",
-]:
-    s = s.replace(f"//#define {sym}", f"#define {sym}")
-    if f"\n#define {sym}" not in s and not s.startswith(f"#define {sym}"):
-        s = s.replace('#include "mbedtls/check_config.h"', f'#define {sym}\n#include "mbedtls/check_config.h"')
-for sym in ["MBEDTLS_SELF_TEST", "MBEDTLS_TIMING_C"]:
-    s = s.replace(f"\n#define {sym}", f"\n//#define {sym}")
-open(p, "w", encoding="utf-8").write(s)
-PY
+    MBED_SRC="${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}"
+    patch -Np1 -d "${MBED_SRC}" -i "${TMP_MBED}/mbedtls.patch"
+    for sym in \
+        MBEDTLS_ENTROPY_HARDWARE_ALT \
+        MBEDTLS_NO_PLATFORM_ENTROPY \
+        MBEDTLS_CMAC_C \
+        MBEDTLS_SSL_DTLS_SRTP \
+        MBEDTLS_X509_CRT_WRITE_C \
+        MBEDTLS_X509_CREATE_C \
+        MBEDTLS_PK_WRITE_C \
+        MBEDTLS_ASN1_WRITE_C; do
+        python3 "${MBED_SRC}/scripts/config.py" -f "${MBED_SRC}/include/mbedtls/config.h" set "${sym}"
+    done
+    for sym in MBEDTLS_SELF_TEST MBEDTLS_TIMING_C; do
+        python3 "${MBED_SRC}/scripts/config.py" -f "${MBED_SRC}/include/mbedtls/config.h" unset "${sym}"
+    done
     DEVKITPRO="${DEVKITPRO}" cmake -G Ninja \
-        -S "${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}" \
+        -S "${MBED_SRC}" \
         -B "${TMP_MBED}/build" \
         -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
         -DCMAKE_INSTALL_PREFIX="${DEVKITPRO}/portlibs/3ds" \
@@ -177,6 +171,8 @@ PY
         -DENABLE_TESTING=OFF
     cmake --build "${TMP_MBED}/build" -j"$(nproc)"
     cmake --install "${TMP_MBED}/build"
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" | grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles"
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a" | grep -q "mbedtls_hardware_poll"
     rm -rf "${TMP_MBED}"
     trap - EXIT
 else
