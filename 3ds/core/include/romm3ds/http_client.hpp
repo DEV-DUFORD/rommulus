@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -18,6 +19,7 @@ struct HttpRequest {
     int timeoutSeconds = 30;
     int64_t rangeStart = -1;
     int64_t rangeEnd = -1;
+    size_t maxResponseBytes = 0; // 0 = unlimited; >0 aborts cleanly before OOM on oversized responses
 };
 
 struct MultipartPart {
@@ -95,6 +97,8 @@ public:
     std::string sessionCookie() const override;
     std::string lastTransferTag() const override;
     void closePersistentHandle();
+    void requestAbort();
+    void clearAbort();
 
     HttpResponse execute(const HttpRequest& request) override;
     HttpResponse uploadMultipart(
@@ -127,6 +131,7 @@ private:
     std::mutex handleMutex_;
     mutable std::mutex tagMutex_;
     std::string lastTransferTag_;
+    std::atomic<bool> abortRequested_{false};
 };
 #endif
 

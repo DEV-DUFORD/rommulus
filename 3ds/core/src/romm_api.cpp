@@ -627,12 +627,17 @@ bool RommApiClient::reportPlaySession(
     return http_.execute(req).ok();
 }
 
-ApiResult<std::vector<uint8_t>> RommApiClient::downloadBinary(const std::string& url, int timeoutSeconds) {
+ApiResult<std::vector<uint8_t>> RommApiClient::downloadBinary(
+    const std::string& url,
+    int timeoutSeconds,
+    size_t maxResponseBytes
+) {
     if (url.empty()) return ApiResult<std::vector<uint8_t>>::fail("Empty URL");
     HttpRequest req;
     req.method = "GET";
     req.url = url;
     req.timeoutSeconds = timeoutSeconds;
+    req.maxResponseBytes = maxResponseBytes;
     auto resp = http_.execute(req);
     if (!resp.ok()) {
         return ApiResult<std::vector<uint8_t>>::fail("HTTP " + std::to_string(resp.statusCode), resp.statusCode, resp.statusCode == 401);

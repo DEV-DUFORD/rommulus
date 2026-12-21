@@ -290,6 +290,7 @@ void TextureCache3DS::startWorker() {
     if (workerThread_) return;
     shutdown_ = false;
     paused_ = false;
+    workerHttp_.clearAbort();
     // Spawn low-priority background loader thread (64KB stack) on app core
     s32 prio = 0;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -298,17 +299,25 @@ void TextureCache3DS::startWorker() {
 
 void TextureCache3DS::requestStop() {
     shutdown_ = true;
+    workerHttp_.requestAbort();
     LightEvent_Signal(&queueEvent_);
 }
 
 void TextureCache3DS::stopWorker() {
     shutdown_ = true;
     paused_ = false;
+    workerHttp_.requestAbort();
     LightEvent_Signal(&queueEvent_);
     if (workerThread_) {
-        threadJoin(workerThread_, 6000000000ULL); // max 6s wait so HOME exit never deadlocks
-        threadFree(workerThread_);
-        workerThread_ = nullptr;
+        // workerHttp_.requestAbort() cancels any in-flight curl transfer within <100ms via xferinfo/write cb.
+        // Never free a thread's stack or tear down workerHttp_ if join somehow timed out!
+        Result jr = threadJoin(workerThread_, 10000000000ULL);
+        if (R_SUCCEEDED(jr)) {
+            threadFree(workerThread_);
+            workerThread_ = nullptr;
+            workerHttp_.closePersistentHandle();
+        }
+        return;
     }
     // Close persistent Keep-Alive TLS handle while soc:U is still alive!
     workerHttp_.closePersistentHandle();
@@ -1022,7 +1031,8 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         const std::string& origin = workerApi_.origin();
         bool isLocalRomm = (!origin.empty() && url.rfind(origin, 0) == 0);
         int timeoutSec = isLocalRomm ? 20 : 4;
-        auto res = workerApi_.downloadBinary(url, timeoutSec);
+        // Cap cover downloads at 8 MB so an unexpectedly huge scan can never exhaust 3DS heap on memcpy
+        auto res = workerApi_.downloadBinary(url, timeoutSec, 8 * 1024 * 1024);
         if (!res.success || res.value.empty()) {
             if (res.httpStatus >= 400 && res.httpStatus < 500) {
                 permanentFailure = true; // 403/404 won't succeed on retry — fail fast to fallback cover!

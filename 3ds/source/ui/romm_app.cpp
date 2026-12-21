@@ -120,6 +120,7 @@ void RommApp3DS::onAptHook(APT_HookType hook) {
             break;
         case APTHOOK_ONEXIT:
             running_ = false;
+            http_.requestAbort();
             texCache_.requestStop();
             break;
         default:
@@ -148,6 +149,10 @@ void RommApp3DS::setTopScreenWideMode(bool wide) {
 void RommApp3DS::shutdown() {
     if (shutDown_) return;
     shutDown_ = true;
+
+    // Immediately abort any in-flight HTTP / cover downloads so worker threads exit cleanly before teardown!
+    http_.requestAbort();
+    texCache_.requestStop();
 
     if (aptHookRegistered_) {
         aptUnhook(&aptHookCookie_);

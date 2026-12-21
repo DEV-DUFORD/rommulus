@@ -389,13 +389,15 @@ void StreamSession3DS::stop() {
     rtc_.close();
 
     if (heartbeatThread_) {
-        threadJoin(heartbeatThread_, 5000000000ULL);
-        threadFree(heartbeatThread_);
+        if (R_SUCCEEDED(threadJoin(heartbeatThread_, 5000000000ULL))) {
+            threadFree(heartbeatThread_);
+        }
         heartbeatThread_ = nullptr;
     }
     if (mediaThread_) {
-        threadJoin(mediaThread_, 5000000000ULL);
-        threadFree(mediaThread_);
+        if (R_SUCCEEDED(threadJoin(mediaThread_, 5000000000ULL))) {
+            threadFree(mediaThread_);
+        }
         mediaThread_ = nullptr;
     }
 

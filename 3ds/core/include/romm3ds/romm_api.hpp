@@ -156,7 +156,11 @@ public:
     );
 
     // Image / Cover Download
-    ApiResult<std::vector<uint8_t>> downloadBinary(const std::string& url, int timeoutSeconds = 15);
+    ApiResult<std::vector<uint8_t>> downloadBinary(
+        const std::string& url,
+        int timeoutSeconds = 15,
+        size_t maxResponseBytes = 0
+    );
 
     // Remote Container Streaming (RomM 5.1+ / 5.4+ Selkies)
     ApiResult<StreamingConfig> fetchStreamingConfig();

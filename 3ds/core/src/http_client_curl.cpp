@@ -22,6 +22,38 @@ size_t writeToStringCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     return total;
 }
 
+struct ExecBodyState {
+    std::string* out = nullptr;
+    const std::atomic<bool>* abortFlag = nullptr;
+    size_t maxBytes = 0;
+    bool aborted = false;
+    bool exceededMax = false;
+};
+
+size_t writeToExecBodyCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    size_t total = size * nmemb;
+    auto* st = static_cast<ExecBodyState*>(userdata);
+    if (st->abortFlag && st->abortFlag->load(std::memory_order_relaxed)) {
+        st->aborted = true;
+        return 0;
+    }
+    if (st->maxBytes > 0 && st->out->size() + total > st->maxBytes) {
+        st->exceededMax = true;
+        return 0;
+    }
+    st->out->append(ptr, total);
+    return total;
+}
+
+int execXferInfoCb(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    auto* st = static_cast<ExecBodyState*>(clientp);
+    if (st->abortFlag && st->abortFlag->load(std::memory_order_relaxed)) {
+        st->aborted = true;
+        return 1; // Abort curl_easy_perform immediately on shutdown!
+    }
+    return 0;
+}
+
 struct HeaderCollector {
     std::map<std::string, std::string>* headers;
     std::string* cookieJar;
@@ -455,6 +487,14 @@ void CurlHttpClient::closePersistentHandle() {
     }
 }
 
+void CurlHttpClient::requestAbort() {
+    abortRequested_.store(true, std::memory_order_relaxed);
+}
+
+void CurlHttpClient::clearAbort() {
+    abortRequested_.store(false, std::memory_order_relaxed);
+}
+
 void CurlHttpClient::setBearerToken(const std::string& token) { bearerToken_ = token; }
 void CurlHttpClient::setSessionCookie(const std::string& cookie) { sessionCookie_ = cookie; }
 void CurlHttpClient::setAllowInsecureTls(bool allow) { allowInsecureTls_ = allow; }
@@ -467,6 +507,11 @@ std::string CurlHttpClient::lastTransferTag() const {
 
 HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
     HttpResponse resp;
+    if (abortRequested_.load(std::memory_order_relaxed)) {
+        resp.cancelled = true;
+        resp.errorMessage = "Aborted";
+        return resp;
+    }
     std::lock_guard<std::mutex> lk(handleMutex_);
 
     auto isStaleKeepAliveErr = [](CURLcode c) {
@@ -475,6 +520,11 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
     };
 
     for (int attempt = 0; attempt < 2; ++attempt) {
+        if (abortRequested_.load(std::memory_order_relaxed)) {
+            resp.cancelled = true;
+            resp.errorMessage = "Aborted";
+            return resp;
+        }
         bool reusedHandle = (easyHandle_ != nullptr);
         if (!easyHandle_) {
             easyHandle_ = curl_easy_init();
@@ -518,10 +568,17 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
 
         std::string capturedCookie;
         HeaderCollector hc{&resp.headers, &capturedCookie};
+        ExecBodyState execState{&resp.body, &abortRequested_, request.maxResponseBytes, false, false};
         curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCb);
         curl_easy_setopt(curl, CURLOPT_HEADERDATA, &hc);
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToStringCb);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp.body);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeToExecBodyCb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &execState);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, execXferInfoCb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &execState);
+        if (request.maxResponseBytes > 0) {
+            curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(request.maxResponseBytes));
+        }
 
         CURLcode res = curl_easy_perform(curl);
         if (hdrs) curl_slist_free_all(hdrs);
@@ -540,6 +597,17 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
         // Destroy broken/stale handle before returning or retrying once on a fresh socket
         curl_easy_cleanup(curl);
         easyHandle_ = nullptr;
+
+        if (execState.aborted || abortRequested_.load(std::memory_order_relaxed)) {
+            resp.cancelled = true;
+            resp.errorMessage = "Aborted";
+            return resp;
+        }
+        if (execState.exceededMax || res == CURLE_FILESIZE_EXCEEDED) {
+            resp.body.clear();
+            resp.errorMessage = "Response exceeded max size limit";
+            return resp;
+        }
 
         if (attempt == 0 && reusedHandle && isStaleKeepAliveErr(res)) {
             continue;
