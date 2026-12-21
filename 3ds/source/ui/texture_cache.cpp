@@ -6,6 +6,9 @@
 #include <cstring>
 #include <png.h>
 #include <jpeglib.h>
+#ifdef ROMM3DS_HAS_WEBP
+#include <webp/decode.h>
+#endif
 
 namespace romm3ds {
 
@@ -436,6 +439,73 @@ bool decodeJpegFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, 
     std::fclose(fp);
     return true;
 }
+
+#ifdef ROMM3DS_HAS_WEBP
+bool decodeWebpRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgba, int& w, int& h, int maxDim = 256) {
+    if (!data || len < 12) return false;
+    if (std::memcmp(data, "RIFF", 4) != 0 || std::memcmp(data + 8, "WEBP", 4) != 0) return false;
+
+    WebPDecoderConfig config;
+    if (!WebPInitDecoderConfig(&config)) return false;
+    if (WebPGetFeatures(data, len, &config.input) != VP8_STATUS_OK) return false;
+    int srcW = config.input.width;
+    int srcH = config.input.height;
+    if (srcW <= 0 || srcH <= 0 || srcW > 16384 || srcH > 16384) return false;
+
+    int dstW = srcW;
+    int dstH = srcH;
+    if (srcW > maxDim || srcH > maxDim) {
+        float scale = std::min(static_cast<float>(maxDim) / static_cast<float>(srcW),
+                               static_cast<float>(maxDim) / static_cast<float>(srcH));
+        dstW = std::max(1, static_cast<int>(srcW * scale));
+        dstH = std::max(1, static_cast<int>(srcH * scale));
+        config.options.use_scaling = 1;
+        config.options.scaled_width = dstW;
+        config.options.scaled_height = dstH;
+    }
+
+    outRgba.assign(static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4u, 0);
+    config.output.colorspace = MODE_RGBA;
+    config.output.is_external_memory = 1;
+    config.output.u.RGBA.rgba = outRgba.data();
+    config.output.u.RGBA.stride = dstW * 4;
+    config.output.u.RGBA.size = outRgba.size();
+
+    VP8StatusCode st = WebPDecode(data, len, &config);
+    WebPFreeDecBuffer(&config.output);
+    if (st != VP8_STATUS_OK) {
+        outRgba.clear();
+        return false;
+    }
+    w = dstW;
+    h = dstH;
+    return true;
+}
+
+bool decodeWebpFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, int& w, int& h, int maxDim = 256) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    uint8_t hdr[12];
+    if (std::fread(hdr, 1, 12, fp) != 12 ||
+        std::memcmp(hdr, "RIFF", 4) != 0 ||
+        std::memcmp(hdr + 8, "WEBP", 4) != 0) {
+        std::fclose(fp);
+        return false;
+    }
+    std::fseek(fp, 0, SEEK_END);
+    long sz = std::ftell(fp);
+    std::fseek(fp, 0, SEEK_SET);
+    if (sz <= 12 || sz > 8L * 1024L * 1024L) {
+        std::fclose(fp);
+        return false;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+    size_t got = std::fread(bytes.data(), 1, bytes.size(), fp);
+    std::fclose(fp);
+    if (got != bytes.size()) return false;
+    return decodeWebpRgba(bytes.data(), bytes.size(), outRgba, w, h, maxDim);
+}
+#endif
 
 } // namespace
 
@@ -1113,11 +1183,12 @@ ColorRGBA computePrimaryBoxColorPica(const uint8_t* tiled, int origW, int origH,
 bool TextureCache3DS::decodeImageBytes(const uint8_t* data, size_t len, DecodedBitmap& out) {
     std::vector<uint8_t> rawRgba;
     int w = 0, h = 0;
-    if (!decodePngRgba(data, len, rawRgba, w, h)) {
-        if (!decodeJpegRgba(data, len, rawRgba, w, h)) {
-            return false;
-        }
-    }
+    bool ok = decodePngRgba(data, len, rawRgba, w, h) ||
+              decodeJpegRgba(data, len, rawRgba, w, h);
+#ifdef ROMM3DS_HAS_WEBP
+    if (!ok) ok = decodeWebpRgba(data, len, rawRgba, w, h);
+#endif
+    if (!ok) return false;
 
     // Cap decoded cover art to 256x256 on 3DS (crisp on 400x240 top screen, only 256KB GPU tex!)
     std::vector<uint8_t> fitted;
@@ -1141,11 +1212,12 @@ bool TextureCache3DS::decodeImageBytes(const uint8_t* data, size_t len, DecodedB
 bool TextureCache3DS::decodeImageFile(const std::string& filePath, DecodedBitmap& out) {
     std::vector<uint8_t> rawRgba;
     int w = 0, h = 0;
-    if (!decodePngFileRgba(filePath, rawRgba, w, h)) {
-        if (!decodeJpegFileRgba(filePath, rawRgba, w, h)) {
-            return false;
-        }
-    }
+    bool ok = decodePngFileRgba(filePath, rawRgba, w, h) ||
+              decodeJpegFileRgba(filePath, rawRgba, w, h);
+#ifdef ROMM3DS_HAS_WEBP
+    if (!ok) ok = decodeWebpFileRgba(filePath, rawRgba, w, h);
+#endif
+    if (!ok) return false;
 
     std::vector<uint8_t> fitted;
     int fw = 0, fh = 0;
@@ -1250,6 +1322,7 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         HttpRequest req;
         req.method = "GET";
         req.url = url;
+        req.headers["Accept"] = "image/webp, image/png, image/jpeg, */*;q=0.8";
         req.timeoutSeconds = isLocalRomm ? 45 : 6;
         req.maxResponseBytes = 32 * 1024 * 1024; // 32 MB safety ceiling (streams straight to SD, zero RAM!)
         req.responseFilePath = tmpPath;

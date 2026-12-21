@@ -10,6 +10,7 @@ set -euo pipefail
 DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 TOOLS_DIR="${TOOLS_DIR:-/usr/local/bin}"
 MBEDTLS_VERSION="2.28.8"
+LIBWEBP_VERSION="1.4.0"
 
 mkdir -p "${DEVKITPRO}" "${TOOLS_DIR}"
 
@@ -134,7 +135,7 @@ fi
 
 # Verify & build mbedTLS 2.28.8 with DTLS-SRTP + X509 cert generation for WebRTC streaming
 NM_BIN="${DEVKITPRO}/devkitARM/bin/arm-none-eabi-nm"
-if ! "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" 2>/dev/null | grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles"; then
+if ! grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" < <("${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" 2>/dev/null || true); then
     echo "==> Building 3ds-mbedtls ${MBEDTLS_VERSION} with DTLS-SRTP and X509 cert write"
     TMP_MBED="$(mktemp -d)"
     trap 'rm -rf "${TMP_MBED}"' EXIT
@@ -164,6 +165,7 @@ if ! "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" 2>/dev/null | grep
         -B "${TMP_MBED}/build" \
         -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
         -DCMAKE_INSTALL_PREFIX="${DEVKITPRO}/portlibs/3ds" \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         -DCMAKE_C_FLAGS="-O3 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -D__3DS__ -Wno-error" \
         -DZLIB_ROOT="${DEVKITPRO}/portlibs/3ds" \
         -DENABLE_ZLIB_SUPPORT=ON \
@@ -171,12 +173,53 @@ if ! "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" 2>/dev/null | grep
         -DENABLE_TESTING=OFF
     cmake --build "${TMP_MBED}/build" -j"$(nproc)"
     cmake --install "${TMP_MBED}/build"
-    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" | grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles"
-    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a" | grep -q "mbedtls_hardware_poll"
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" | grep -c "mbedtls_ssl_conf_dtls_srtp_protection_profiles" >/dev/null
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a" | grep -c "mbedtls_hardware_poll" >/dev/null
     rm -rf "${TMP_MBED}"
     trap - EXIT
 else
     echo "==> Reusing DTLS-SRTP enabled 3ds-mbedtls in ${DEVKITPRO}/portlibs/3ds"
+fi
+
+# Build decoder-only libwebpdecoder (v1.4.0) for compact WebP cover art decoding on 3DS
+if [ ! -f "${DEVKITPRO}/portlibs/3ds/lib/libwebpdecoder.a" ] || [ ! -f "${DEVKITPRO}/portlibs/3ds/include/webp/decode.h" ]; then
+    echo "==> Building 3ds-libwebpdecoder ${LIBWEBP_VERSION}"
+    TMP_WEBP="$(mktemp -d)"
+    trap 'rm -rf "${TMP_WEBP}"' EXIT
+    curl -fsSL "https://github.com/webmproject/libwebp/archive/refs/tags/v${LIBWEBP_VERSION}.tar.gz" \
+        -o "${TMP_WEBP}/libwebp.tar.gz"
+    tar -xzf "${TMP_WEBP}/libwebp.tar.gz" -C "${TMP_WEBP}"
+    WEBP_SRC="${TMP_WEBP}/libwebp-${LIBWEBP_VERSION}"
+    DEVKITPRO="${DEVKITPRO}" cmake -G Ninja \
+        -S "${WEBP_SRC}" \
+        -B "${TMP_WEBP}/build" \
+        -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
+        -DCMAKE_INSTALL_PREFIX="${DEVKITPRO}/portlibs/3ds" \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="-O2 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -D__3DS__ -DWEBP_DISABLE_STATS" \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DWEBP_USE_THREAD=OFF \
+        -DWEBP_ENABLE_SIMD=OFF \
+        -DWEBP_BUILD_ANIM_UTILS=OFF \
+        -DWEBP_BUILD_CWEBP=OFF \
+        -DWEBP_BUILD_DWEBP=OFF \
+        -DWEBP_BUILD_GIF2WEBP=OFF \
+        -DWEBP_BUILD_IMG2WEBP=OFF \
+        -DWEBP_BUILD_VWEBP=OFF \
+        -DWEBP_BUILD_WEBPINFO=OFF \
+        -DWEBP_BUILD_LIBWEBPMUX=OFF \
+        -DWEBP_BUILD_WEBPMUX=OFF \
+        -DWEBP_BUILD_EXTRAS=OFF
+    cmake --build "${TMP_WEBP}/build" --target webpdecoder -j"$(nproc)"
+    install -d "${DEVKITPRO}/portlibs/3ds/lib" "${DEVKITPRO}/portlibs/3ds/include/webp"
+    install -m 0644 "${TMP_WEBP}/build/libwebpdecoder.a" "${DEVKITPRO}/portlibs/3ds/lib/libwebpdecoder.a"
+    install -m 0644 "${WEBP_SRC}/src/webp/decode.h" "${WEBP_SRC}/src/webp/types.h" "${DEVKITPRO}/portlibs/3ds/include/webp/"
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libwebpdecoder.a" | grep -c "WebPDecode" >/dev/null
+    rm -rf "${TMP_WEBP}"
+    trap - EXIT
+else
+    echo "==> Reusing 3ds-libwebpdecoder in ${DEVKITPRO}/portlibs/3ds"
 fi
 
 if [ ! -x "${TOOLS_DIR}/makerom" ]; then

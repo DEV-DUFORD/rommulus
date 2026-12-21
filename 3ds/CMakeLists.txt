@@ -124,11 +124,13 @@ target_link_libraries(RomMulus PRIVATE
     bz2
     png
     jpeg
+    webpdecoder
     opus
     z
     ctru
     m
 )
+target_compile_definitions(RomMulus PRIVATE ROMM3DS_HAS_WEBP=1)
 
 # Generate SMDH metadata & RomMulus.3dsx with bundled RomFS (cacert.pem)
 set(ROMM_SMDH "${CMAKE_CURRENT_BINARY_DIR}/RomMulus.smdh")
