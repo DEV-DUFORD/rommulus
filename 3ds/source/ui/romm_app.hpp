@@ -122,6 +122,8 @@ private:
     void handleGameDetailInput(u32 kDown, u32 kHeld, float tx, float ty, bool tap, bool touchHeld, const circlePosition& cpad, const circlePosition& cstick);
     void handleEmulatingInput(u32 kDown, u32 kHeld, float tx, float ty, bool tap, const circlePosition& cpad);
     void handleModalInput(u32 kDown, float tx, float ty, bool tap);
+    bool isPlatformPlayable(const std::string& slug) const;
+    void filterVisibleRoms(std::vector<LibraryRom>& roms) const;
 
     // Rendering (defined in romm_app_render.cpp)
     void setTopScreenWideMode(bool wide);

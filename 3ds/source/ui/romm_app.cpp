@@ -299,6 +299,21 @@ void RommApp3DS::attemptAutoLogin() {
     }
 }
 
+bool RommApp3DS::isPlatformPlayable(const std::string& slug) const {
+    return (CoreManifest::classifySystem(slug) != SystemKind::Unsupported) ||
+           (telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(slug));
+}
+
+void RommApp3DS::filterVisibleRoms(std::vector<LibraryRom>& roms) const {
+    if (settings_.showUnsupportedSystems) return;
+    roms.erase(
+        std::remove_if(roms.begin(), roms.end(), [&](const LibraryRom& r) {
+            return !isPlatformPlayable(r.platformSlug);
+        }),
+        roms.end()
+    );
+}
+
 void RommApp3DS::loadInitialLibrary() {
     runWithSpinner("RomMulus 3DS", "Loading library...", 0.65f, settings_.serverOrigin, [&]() {
         auto scfg = api_.fetchStreamingConfig();
@@ -311,9 +326,7 @@ void RommApp3DS::loadInitialLibrary() {
             platforms_.clear();
             for (const auto& p : plats.value) {
                 if (p.romCount <= 0) continue;
-                bool playable = (CoreManifest::classifySystem(p.slug) != SystemKind::Unsupported) ||
-                                (telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(p.slug));
-                if (!settings_.showUnsupportedSystems && !playable) {
+                if (!settings_.showUnsupportedSystems && !isPlatformPlayable(p.slug)) {
                     continue;
                 }
                 platforms_.push_back(p);
@@ -334,11 +347,18 @@ void RommApp3DS::loadInitialLibrary() {
             });
         }
 
-        auto recent = api_.fetchRecentlyAdded(20);
-        if (recent.success) recentlyAdded_ = std::move(recent.value.roms);
+        const int shelfLimit = settings_.showUnsupportedSystems ? 20 : 40;
+        auto recent = api_.fetchRecentlyAdded(shelfLimit);
+        if (recent.success) {
+            recentlyAdded_ = std::move(recent.value.roms);
+            filterVisibleRoms(recentlyAdded_);
+        }
 
-        auto cont = api_.fetchContinuePlaying(20);
-        if (cont.success) continuePlaying_ = std::move(cont.value.roms);
+        auto cont = api_.fetchContinuePlaying(shelfLimit);
+        if (cont.success) {
+            continuePlaying_ = std::move(cont.value.roms);
+            filterVisibleRoms(continuePlaying_);
+        }
 
         auto cols = api_.fetchCollections();
         if (cols.success) collections_ = std::move(cols.value);
@@ -383,6 +403,7 @@ void RommApp3DS::loadCollectionRoms(int64_t collectionId, const std::string& nam
         currentCollectionId_ = collectionId;
         currentCollectionName_ = name;
         collectionRoms_ = std::move(res.value.roms);
+        filterVisibleRoms(collectionRoms_);
         colRomSel_ = 0;
         colRomScroll_ = 0;
         screen_ = AppScreen::CollectionRoms;
@@ -400,11 +421,12 @@ void RommApp3DS::runSearchQuery(const std::string& term) {
     }
     ApiResult<RomPage> res;
     runWithSpinner("Search", "Searching RomM...", 0.5f, term, [&]() {
-        res = api_.fetchRoms(0, 0, term, "name", "asc", 40, 0);
+        res = api_.fetchRoms(0, 0, term, "name", "asc", settings_.showUnsupportedSystems ? 40 : 60, 0);
     });
     if (res.success) {
         searchResults_ = std::move(res.value.roms);
-        searchTotal_ = res.value.total;
+        filterVisibleRoms(searchResults_);
+        searchTotal_ = settings_.showUnsupportedSystems ? res.value.total : static_cast<int>(searchResults_.size());
         searchSel_ = 0;
         searchScroll_ = 0;
     } else {
@@ -1617,8 +1639,11 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
                     durationMs
                 );
             }
-            auto cont = api_.fetchContinuePlaying(20);
-            if (cont.success) continuePlaying_ = std::move(cont.value.roms);
+            auto cont = api_.fetchContinuePlaying(settings_.showUnsupportedSystems ? 20 : 40);
+            if (cont.success) {
+                continuePlaying_ = std::move(cont.value.roms);
+                filterVisibleRoms(continuePlaying_);
+            }
         });
         showToast(res.message, 180);
     }
@@ -2254,6 +2279,9 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             } else if (act == idxShowBrowse) {
                 settings_.showUnsupportedSystems = !settings_.showUnsupportedSystems;
                 storage_.saveSettings(settings_);
+                filterVisibleRoms(searchResults_);
+                searchTotal_ = static_cast<int>(searchResults_.size());
+                if (searchSel_ >= searchTotal_) searchSel_ = std::max(0, searchTotal_ - 1);
                 loadInitialLibrary();
             } else if (act == idxBios) {
                 refreshBiosStatus();
