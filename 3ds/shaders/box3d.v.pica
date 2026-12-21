@@ -1,0 +1,71 @@
+; PICA200 Vertex Shader for RomMulus 3DS Stereoscopic 3D Game Box Cases
+; Inputs:
+;   v0 = position (x, y, z, 1)
+;   v1 = texcoord (u, v)
+;   v2 = normal (nx, ny, nz)
+; Uniforms:
+;   c0..c3   = projection matrix (asymmetric stereo perspective)
+;   c4..c7   = modelView matrix
+;   c8       = lightDir (normalized, view space)
+;   c9       = ambientColor (r, g, b, a)
+;   c10      = diffuseColor (r, g, b, a)
+
+.fvec projection[4], modelView[4]
+.fvec lightDir, ambientColor, diffuseColor, uvTransform
+
+.constf myconst(0.0, 1.0, -1.0, 0.5)
+.alias  zeros myconst.xxxx
+.alias  ones  myconst.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias intex v1
+.alias innrm v2
+
+.proc main
+    ; Force w = 1.0 for input position
+    mov r0.xyz, inpos
+    mov r0.w,   ones
+
+    ; r1 = modelView * r0
+    dp4 r1.x, modelView[0], r0
+    dp4 r1.y, modelView[1], r0
+    dp4 r1.z, modelView[2], r0
+    dp4 r1.w, modelView[3], r0
+
+    ; outpos = projection * r1
+    dp4 outpos.x, projection[0], r1
+    dp4 outpos.y, projection[1], r1
+    dp4 outpos.z, projection[2], r1
+    dp4 outpos.w, projection[3], r1
+
+    ; Transform UV by uvTransform = (uScale, vScale, uOffset, vOffset)
+    ; (PICA200 requires uniform registers in src1, never src2; zero .zw lanes cleanly)
+    mul r0.xy, uvTransform.xy, intex.xy
+    add outtc0.xy, uvTransform.zw, r0.xy
+    mov outtc0.zw, zeros
+
+    ; Transform normal by modelView (exact citro3d textured_cube pattern)
+    mov r0.xyz, innrm
+    mov r0.w,   zeros
+    dp4 r2.x,   modelView[0], r0
+    dp4 r2.y,   modelView[1], r0
+    dp4 r2.z,   modelView[2], r0
+    mov r2.w,   zeros
+    dp3 r3,     r2, r2
+    rsq r3,     r3
+    mul r2,     r3, r2
+
+    ; Lambertian diffuse term = max(0, dot(normal, lightDir))
+    dp3 r4.x, lightDir, r2
+    max r4.x, zeros, r4.x
+
+    ; color = min(1, ambientColor + diffuseColor * diffuseTerm)
+    mul r5, diffuseColor, r4.xxxx
+    add r5, ambientColor, r5
+    min outclr, ones, r5
+    end
+.end

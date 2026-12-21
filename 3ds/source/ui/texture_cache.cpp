@@ -1,0 +1,1096 @@
+#include "texture_cache.hpp"
+#include "romm3ds/core_manifest.hpp"
+#include "romm3ds/romm_theme.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <png.h>
+#include <jpeglib.h>
+
+namespace romm3ds {
+
+namespace {
+
+// Standard PICA200 8x8 Morton Z-order swizzle LUT
+static const uint8_t kMortonLut[64] = {
+     0,  1,  8,  9,  2,  3, 10, 11,
+    16, 17, 24, 25, 18, 19, 26, 27,
+     4,  5, 12, 13,  6,  7, 14, 15,
+    20, 21, 28, 29, 22, 23, 30, 31,
+    32, 33, 40, 41, 34, 35, 42, 43,
+    48, 49, 56, 57, 50, 51, 58, 59,
+    36, 37, 44, 45, 38, 39, 46, 47,
+    52, 53, 60, 61, 54, 55, 62, 63
+};
+
+int nextPow2(int v, int maxCap) {
+    int p = 16;
+    while (p < v && p < maxCap) p <<= 1;
+    return std::min(p, maxCap);
+}
+
+// Convert linear RGBA8888 (top-down) into PICA200 Morton-tiled ABGR8888 (bottom-up for GPU_RGBA8)
+void swizzleRgbaToPica(
+    const uint8_t* srcRgba,
+    int srcW,
+    int srcH,
+    int texW,
+    int texH,
+    std::vector<uint8_t>& outTiled
+) {
+    outTiled.assign(static_cast<size_t>(texW) * texH * 4, 0);
+    for (int ty = 0; ty < texH; ty += 8) {
+        for (int tx = 0; tx < texW; tx += 8) {
+            for (int i = 0; i < 64; ++i) {
+                int px = tx + (kMortonLut[i] & 7);
+                int py = ty + (kMortonLut[i] >> 3);
+                // PICA200 maps py=0 to UV v=1.0 (top) and py=texH-1 to UV v=0.0 (bottom)
+                int srcY = py;
+                size_t dstIdx = (static_cast<size_t>((ty >> 3) * (texW >> 3) + (tx >> 3)) * 64 + i) * 4;
+                if (px < srcW && srcY >= 0 && srcY < srcH) {
+                    size_t srcIdx = (static_cast<size_t>(srcY) * srcW + px) * 4;
+                    // GPU_RGBA8 memory byte order on 3DS is [A, B, G, R]
+                    outTiled[dstIdx + 0] = srcRgba[srcIdx + 3];
+                    outTiled[dstIdx + 1] = srcRgba[srcIdx + 2];
+                    outTiled[dstIdx + 2] = srcRgba[srcIdx + 1];
+                    outTiled[dstIdx + 3] = srcRgba[srcIdx + 0];
+                } else {
+                    outTiled[dstIdx + 0] = 0;
+                    outTiled[dstIdx + 1] = 0;
+                    outTiled[dstIdx + 2] = 0;
+                    outTiled[dstIdx + 3] = 0;
+                }
+            }
+        }
+    }
+}
+
+// Bilinear downscale RGBA8888 to fit within maxDim x maxDim (saves RAM & VRAM on 3DS!)
+void resizeRgbaFit(
+    const std::vector<uint8_t>& src,
+    int srcW,
+    int srcH,
+    int maxDim,
+    std::vector<uint8_t>& dst,
+    int& dstW,
+    int& dstH
+) {
+    if (srcW <= maxDim && srcH <= maxDim) {
+        dst = src;
+        dstW = srcW;
+        dstH = srcH;
+        return;
+    }
+    float scale = std::min(static_cast<float>(maxDim) / static_cast<float>(srcW),
+                           static_cast<float>(maxDim) / static_cast<float>(srcH));
+    dstW = std::max(1, static_cast<int>(srcW * scale));
+    dstH = std::max(1, static_cast<int>(srcH * scale));
+    dst.resize(static_cast<size_t>(dstW) * dstH * 4);
+
+    for (int y = 0; y < dstH; ++y) {
+        int sy = std::min(srcH - 1, (y * srcH) / dstH);
+        for (int x = 0; x < dstW; ++x) {
+            int sx = std::min(srcW - 1, (x * srcW) / dstW);
+            const uint8_t* sp = &src[(static_cast<size_t>(sy) * srcW + sx) * 4];
+            uint8_t* dp = &dst[(static_cast<size_t>(y) * dstW + x) * 4];
+            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
+        }
+    }
+}
+
+struct PngMemReader {
+    const uint8_t* data;
+    size_t size;
+    size_t offset;
+};
+
+void pngReadFromMem(png_structp pngPtr, png_bytep outBytes, png_size_t byteCount) {
+    auto* r = static_cast<PngMemReader*>(png_get_io_ptr(pngPtr));
+    if (r->offset + byteCount > r->size) {
+        png_error(pngPtr, "PNG EOF");
+        return;
+    }
+    std::memcpy(outBytes, r->data + r->offset, byteCount);
+    r->offset += byteCount;
+}
+
+bool decodePngRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgba, int& w, int& h, int maxDim = 256) {
+    if (len < 8 || png_sig_cmp(data, 0, 8) != 0) return false;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) return false;
+    png_infop info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_read_struct(&png, nullptr, nullptr);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return false;
+    }
+    PngMemReader reader{data, len, 0};
+    png_set_read_fn(png, &reader, pngReadFromMem);
+    png_read_info(png, info);
+
+    png_uint_32 pw = 0, ph = 0;
+    int bitDepth = 0, colorType = 0, interlaceType = 0;
+    png_get_IHDR(png, info, &pw, &ph, &bitDepth, &colorType, &interlaceType, nullptr, nullptr);
+    if (pw == 0 || ph == 0 || pw > 16384 || ph > 16384) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return false;
+    }
+
+    if (bitDepth == 16) png_set_strip_16(png);
+    if (colorType == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (colorType == PNG_COLOR_TYPE_GRAY && bitDepth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    bool hasTrns = (png_get_valid(png, info, PNG_INFO_tRNS) != 0);
+    if (hasTrns) png_set_tRNS_to_alpha(png);
+    if (!hasTrns && (colorType == PNG_COLOR_TYPE_RGB || colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_PALETTE)) {
+        png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    }
+    if (colorType == PNG_COLOR_TYPE_GRAY || colorType == PNG_COLOR_TYPE_GRAY_ALPHA) {
+        png_set_gray_to_rgb(png);
+    }
+    int passes = png_set_interlace_handling(png);
+    png_read_update_info(png, info);
+
+    int srcW = static_cast<int>(pw);
+    int srcH = static_cast<int>(ph);
+
+    // For non-interlaced large LaunchBox PNG scans (e.g. 3025x4294 = 52 MB raw RGBA!), stream row-by-row
+    // directly into a <=256x256 buffer (<300 KB RAM total!) so 3DS never OOMs on huge box scans!
+    if (passes == 1 && (srcW > maxDim || srcH > maxDim)) {
+        float scale = std::min(static_cast<float>(maxDim) / static_cast<float>(srcW),
+                               static_cast<float>(maxDim) / static_cast<float>(srcH));
+        w = std::max(1, static_cast<int>(srcW * scale));
+        h = std::max(1, static_cast<int>(srcH * scale));
+        outRgba.assign(static_cast<size_t>(w) * h * 4, 0);
+
+        std::vector<uint8_t> rowBuf(static_cast<size_t>(srcW) * 4);
+        int nextDstY = 0;
+        for (int sy = 0; sy < srcH; ++sy) {
+            png_read_row(png, rowBuf.data(), nullptr);
+            while (nextDstY < h) {
+                int wantSy = std::min(srcH - 1, (nextDstY * srcH) / h);
+                if (wantSy != sy) break;
+                uint8_t* dp = outRgba.data() + static_cast<size_t>(nextDstY) * w * 4;
+                for (int dx = 0; dx < w; ++dx) {
+                    int sx = std::min(srcW - 1, (dx * srcW) / w);
+                    const uint8_t* sp = rowBuf.data() + static_cast<size_t>(sx) * 4;
+                    dp[dx * 4 + 0] = sp[0];
+                    dp[dx * 4 + 1] = sp[1];
+                    dp[dx * 4 + 2] = sp[2];
+                    dp[dx * 4 + 3] = sp[3];
+                }
+                ++nextDstY;
+            }
+        }
+        png_destroy_read_struct(&png, &info, nullptr);
+        return true;
+    }
+
+    // Small or interlaced PNG (cap interlaced at 2048px to stay safely inside 3DS heap)
+    if (srcW > 2048 || srcH > 2048) {
+        png_destroy_read_struct(&png, &info, nullptr);
+        return false;
+    }
+    w = srcW;
+    h = srcH;
+    outRgba.resize(static_cast<size_t>(w) * h * 4);
+    std::vector<png_bytep> rows(static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y) rows[y] = outRgba.data() + static_cast<size_t>(y) * w * 4;
+    png_read_image(png, rows.data());
+    png_destroy_read_struct(&png, &info, nullptr);
+    return true;
+}
+
+struct JpegErrMgr {
+    jpeg_error_mgr pub;
+    jmp_buf setjmpBuf;
+};
+
+void jpegErrExit(j_common_ptr cinfo) {
+    auto* err = reinterpret_cast<JpegErrMgr*>(cinfo->err);
+    longjmp(err->setjmpBuf, 1);
+}
+
+bool decodeJpegRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgba, int& w, int& h) {
+    if (len < 3 || data[0] != 0xFF || data[1] != 0xD8) return false;
+    jpeg_decompress_struct cinfo{};
+    JpegErrMgr jerr{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpegErrExit;
+    if (setjmp(jerr.setjmpBuf)) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, data, static_cast<unsigned long>(len));
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+    cinfo.out_color_space = JCS_RGB;
+    // Use hardware-friendly IDCT downscaling on very large covers/spines (>512px) to save 3DS RAM!
+    if (cinfo.image_width > 2048 || cinfo.image_height > 2048) {
+        cinfo.scale_num = 1;
+        cinfo.scale_denom = 8;
+    } else if (cinfo.image_width > 1024 || cinfo.image_height > 1024) {
+        cinfo.scale_num = 1;
+        cinfo.scale_denom = 4;
+    } else if (cinfo.image_width > 512 || cinfo.image_height > 512) {
+        cinfo.scale_num = 1;
+        cinfo.scale_denom = 2;
+    }
+
+    jpeg_start_decompress(&cinfo);
+    w = static_cast<int>(cinfo.output_width);
+    h = static_cast<int>(cinfo.output_height);
+    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    outRgba.resize(static_cast<size_t>(w) * h * 4);
+    std::vector<uint8_t> rowBuf(static_cast<size_t>(w) * 3);
+    while (cinfo.output_scanline < cinfo.output_height) {
+        int y = static_cast<int>(cinfo.output_scanline);
+        JSAMPROW rowPtr = rowBuf.data();
+        jpeg_read_scanlines(&cinfo, &rowPtr, 1);
+        uint8_t* dst = outRgba.data() + static_cast<size_t>(y) * w * 4;
+        for (int x = 0; x < w; ++x) {
+            dst[x * 4 + 0] = rowBuf[x * 3 + 0];
+            dst[x * 4 + 1] = rowBuf[x * 3 + 1];
+            dst[x * 4 + 2] = rowBuf[x * 3 + 2];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    return true;
+}
+
+} // namespace
+
+TextureCache3DS::TextureCache3DS(RommApiClient& api, StorageManager& storage, size_t maxTextures)
+    : api_(api), workerHttp_(), workerApi_(workerHttp_), storage_(storage), maxTextures_(maxTextures) {
+    LightLock_Init(&queueLock_);
+    LightEvent_Init(&queueEvent_, RESET_ONESHOT);
+}
+
+void TextureCache3DS::configureAuth(const std::string& origin, const std::string& bearerToken, const std::string& sessionCookie) {
+    LightLock_Lock(&queueLock_);
+    workerApi_.setOrigin(origin);
+    workerHttp_.setBearerToken(bearerToken);
+    workerHttp_.setSessionCookie(sessionCookie);
+    LightLock_Unlock(&queueLock_);
+}
+
+void TextureCache3DS::startWorker() {
+    if (workerThread_) return;
+    shutdown_ = false;
+    paused_ = false;
+    // Spawn low-priority background loader thread (64KB stack) on app core
+    s32 prio = 0;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    workerThread_ = threadCreate(workerThreadMain, this, 64 * 1024, prio + 2, -2, false);
+}
+
+void TextureCache3DS::requestStop() {
+    shutdown_ = true;
+    LightEvent_Signal(&queueEvent_);
+}
+
+void TextureCache3DS::stopWorker() {
+    shutdown_ = true;
+    paused_ = false;
+    LightEvent_Signal(&queueEvent_);
+    if (workerThread_) {
+        threadJoin(workerThread_, 6000000000ULL); // max 6s wait so HOME exit never deadlocks
+        threadFree(workerThread_);
+        workerThread_ = nullptr;
+    }
+    // Close persistent Keep-Alive TLS handle while soc:U is still alive!
+    workerHttp_.closePersistentHandle();
+}
+
+void TextureCache3DS::setPaused(bool paused) {
+    paused_ = paused;
+    if (!paused) {
+        LightEvent_Signal(&queueEvent_);
+    }
+}
+
+void TextureCache3DS::clearPending() {
+    LightLock_Lock(&queueLock_);
+    for (const auto& u : pendingUrls_) {
+        inFlightOrFailed_.erase(u);
+    }
+    pendingUrls_.clear();
+    LightLock_Unlock(&queueLock_);
+}
+
+TextureCache3DS::~TextureCache3DS() {
+    stopWorker();
+    clearGpuCache();
+    for (auto& kv : platformTexCache_) {
+        if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
+    }
+    platformTexCache_.clear();
+    if (fallbackTex_.valid) C3D_TexDelete(&fallbackTex_.tex);
+    if (whiteTex_.valid) C3D_TexDelete(&whiteTex_.tex);
+}
+
+void TextureCache3DS::clearGpuCache() {
+    for (auto& kv : cache_) {
+        if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
+    }
+    cache_.clear();
+    lruOrder_.clear();
+    lruMap_.clear();
+    LightLock_Lock(&queueLock_);
+    pendingUrls_.clear();
+    readyBitmaps_.clear();
+    inFlightOrFailed_.clear();
+    failedCount_.clear();
+    LightLock_Unlock(&queueLock_);
+}
+
+const CachedTexture& TextureCache3DS::whiteTexture() {
+    if (!whiteTex_.valid) {
+        DecodedBitmap bmp;
+        bmp.origW = 16;
+        bmp.origH = 16;
+        bmp.texW = 16;
+        bmp.texH = 16;
+        std::vector<uint8_t> solid(16 * 16 * 4, 255);
+        swizzleRgbaToPica(solid.data(), 16, 16, 16, 16, bmp.tiledPixels);
+        bmp.ok = true;
+        uploadBitmap(bmp, whiteTex_);
+    }
+    return whiteTex_;
+}
+
+const CachedTexture& TextureCache3DS::fallbackTexture() {
+    if (!fallbackTex_.valid) {
+        const int sz = 64;
+        std::vector<uint8_t> rgba(sz * sz * 4);
+        for (int y = 0; y < sz; ++y) {
+            for (int x = 0; x < sz; ++x) {
+                bool border = (x < 3 || x >= sz - 3 || y < 3 || y >= sz - 3);
+                bool diag = ((x + y) % 16) < 2;
+                uint8_t r = border ? 63 : (diag ? 32 : 20);
+                uint8_t g = border ? 144 : (diag ? 62 : 42);
+                uint8_t b = border ? 153 : (diag ? 68 : 48);
+                size_t idx = (static_cast<size_t>(y) * sz + x) * 4;
+                rgba[idx + 0] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 255;
+            }
+        }
+        DecodedBitmap bmp;
+        bmp.origW = sz;
+        bmp.origH = sz;
+        bmp.texW = sz;
+        bmp.texH = sz;
+        swizzleRgbaToPica(rgba.data(), sz, sz, sz, sz, bmp.tiledPixels);
+        bmp.ok = true;
+        uploadBitmap(bmp, fallbackTex_);
+    }
+    return fallbackTex_;
+}
+
+namespace {
+
+struct PlatformCaseStyle {
+    ColorRGBA shell;      // Main plastic/cardboard case color
+    ColorRGBA header;     // Top console branding band
+    ColorRGBA accent;     // Secondary stripe / badge accent
+    ColorRGBA accent2;    // Optional third accent (e.g. N64 / Genesis grid)
+    bool hasRedGrid = false;
+    bool hasFourBar = false;
+    bool isJewelCase = false;
+};
+
+PlatformCaseStyle styleForPlatform(const std::string& slug) {
+    std::string c = CoreManifest::canonicalSystemSlug(slug);
+    if (c == "3ds")      return {ColorRGBA::fromHex(0xF1F3F5), ColorRGBA::fromHex(0xD8262E), ColorRGBA::fromHex(0x9BA4AE), ColorRGBA::fromHex(0xE60012), false, false, false};
+    if (c == "nds")      return {ColorRGBA::fromHex(0x3B4048), ColorRGBA::fromHex(0xEEF2F6), ColorRGBA::fromHex(0x74808E), ColorRGBA::fromHex(0xCFD6DE), false, false, false};
+    if (c == "gba")      return {ColorRGBA::fromHex(0x363A74), ColorRGBA::fromHex(0xC2CAD6), ColorRGBA::fromHex(0x636AC2), ColorRGBA::fromHex(0xE0E5EE), false, false, false};
+    if (c == "gb" || c == "gbc")
+                         return {ColorRGBA::fromHex(0xD8DCE0), ColorRGBA::fromHex(0x2D3C8A), ColorRGBA::fromHex(0xB82E6B), ColorRGBA::fromHex(0x26897E), false, false, false};
+    if (c == "snes")     return {ColorRGBA::fromHex(0x25242B), ColorRGBA::fromHex(0x6A57B8), ColorRGBA::fromHex(0xD62839), ColorRGBA::fromHex(0x9B8CE0), false, false, false};
+    if (c == "nes")      return {ColorRGBA::fromHex(0x23252A), ColorRGBA::fromHex(0xC81D25), ColorRGBA::fromHex(0xB9C0C8), ColorRGBA::fromHex(0xE63946), false, false, false};
+    if (c == "n64")      return {ColorRGBA::fromHex(0x22262E), ColorRGBA::fromHex(0x1E7B3A), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0xF4B400), false, true,  false};
+    if (c == "ngc")      return {ColorRGBA::fromHex(0x3B306E), ColorRGBA::fromHex(0x181A20), ColorRGBA::fromHex(0x887CE0), ColorRGBA::fromHex(0xD0D5DF), false, false, false};
+    if (c == "wii")      return {ColorRGBA::fromHex(0xF2F5F8), ColorRGBA::fromHex(0x4AB3E8), ColorRGBA::fromHex(0xB8C7D4), ColorRGBA::fromHex(0x2299D6), false, false, false};
+    if (c == "wiiu")     return {ColorRGBA::fromHex(0x0F9BD7), ColorRGBA::fromHex(0xF5F8FA), ColorRGBA::fromHex(0x63C8F2), ColorRGBA::fromHex(0xFFFFFF), false, false, false};
+    if (c == "psx")      return {ColorRGBA::fromHex(0x1A1C20), ColorRGBA::fromHex(0xE6E9EE), ColorRGBA::fromHex(0x7B838E), ColorRGBA::fromHex(0x2F52B2), false, false, true};
+    if (c == "ps2")      return {ColorRGBA::fromHex(0x152244), ColorRGBA::fromHex(0x1D5FD6), ColorRGBA::fromHex(0x4A90FF), ColorRGBA::fromHex(0xD6E4FF), false, false, false};
+    if (c == "psp")      return {ColorRGBA::fromHex(0xE9EEF4), ColorRGBA::fromHex(0x171A21), ColorRGBA::fromHex(0x9AA5B4), ColorRGBA::fromHex(0xFFFFFF), false, false, false};
+    if (c == "genesis")  return {ColorRGBA::fromHex(0x1C1E22), ColorRGBA::fromHex(0xC92127), ColorRGBA::fromHex(0x8E1920), ColorRGBA::fromHex(0xD8DDE4), true,  false, false};
+    if (c == "dc")       return {ColorRGBA::fromHex(0xF0F2F5), ColorRGBA::fromHex(0xE85D24), ColorRGBA::fromHex(0xBAC2CC), ColorRGBA::fromHex(0xF47C3C), false, false, true};
+    ColorRGBA base = spineColorForPlatform(slug);
+    return {base, ColorRGBA::fromHex(0xE6ECEE), ColorRGBA::fromHex(0x3F9099), ColorRGBA::fromHex(0x102427), false, false, false};
+}
+
+inline uint8_t clampByte(int v) {
+    return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+inline void setPx(std::vector<uint8_t>& buf, int w, int x, int y, ColorRGBA c, int shadeDelta = 0) {
+    size_t idx = (static_cast<size_t>(y) * w + x) * 4;
+    buf[idx + 0] = clampByte(static_cast<int>(c.r) + shadeDelta);
+    buf[idx + 1] = clampByte(static_cast<int>(c.g) + shadeDelta);
+    buf[idx + 2] = clampByte(static_cast<int>(c.b) + shadeDelta);
+    buf[idx + 3] = 255;
+}
+
+} // namespace
+
+const CachedTexture& TextureCache3DS::platformSpineTexture(const std::string& platformSlug) {
+    std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
+    std::string key = "spine:" + canon;
+    auto it = platformTexCache_.find(key);
+    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+
+    PlatformCaseStyle st = styleForPlatform(platformSlug);
+    const int w = 64, h = 256;
+    std::vector<uint8_t> rgba(w * h * 4, 255);
+
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            ColorRGBA col = st.shell;
+            // Molded left/right vertical plastic bevel shading
+            int bevel = 0;
+            if (x < 5) bevel = -24 + x * 4;
+            else if (x >= w - 5) bevel = -24 + (w - 1 - x) * 4;
+            else if (x == 6 || x == 7) bevel = +14; // Specular ridge
+
+            // Classic Genesis red-grid background pattern
+            if (st.hasRedGrid && y >= 48 && y < h - 34) {
+                if ((x % 12) == 0 || (y % 12) == 0) col = st.accent;
+            }
+            // Classic PS1/Dreamcast CD jewel-case vertical side serrations
+            if (st.isJewelCase && (x < 7 || x >= w - 7) && (y % 4) < 2) {
+                bevel -= 16;
+            }
+
+            // Top console header banner (y = 8..44)
+            if (y >= 8 && y < 44 && x >= 6 && x < w - 6) {
+                col = st.header;
+                if (st.hasFourBar && y >= 14 && y < 38) {
+                    int band = ((x - 6) * 4) / (w - 12);
+                    if (band == 0) col = ColorRGBA::fromHex(0xD62828);
+                    else if (band == 1) col = ColorRGBA::fromHex(0x1E8E3E);
+                    else if (band == 2) col = ColorRGBA::fromHex(0x1A65C9);
+                    else col = ColorRGBA::fromHex(0xF4B400);
+                } else if (y >= 40) {
+                    col = st.accent;
+                }
+            } else if (y >= 46 && y < 50 && x >= 8 && x < w - 8) {
+                col = st.accent;
+            }
+
+            // Center subtle emblem / title bar stripes (y = 84..186)
+            if (y >= 92 && y < 176 && x >= 24 && x < 40) {
+                if (x == 24 || x == 39) col = st.accent;
+                else if (x >= 28 && x < 36 && ((y - 92) % 16) < 10) col = st.accent2;
+            }
+
+            // Bottom publisher / console seal pill (y = h-28..h-10)
+            if (y >= h - 28 && y < h - 10 && x >= 12 && x < w - 12) {
+                bool border = (y == h - 28 || y == h - 11 || x == 12 || x == w - 13);
+                col = border ? st.accent : st.header;
+            }
+
+            setPx(rgba, w, x, y, col, bevel);
+        }
+    }
+
+    DecodedBitmap bmp;
+    bmp.origW = w; bmp.origH = h; bmp.texW = w; bmp.texH = h;
+    swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
+    bmp.ok = true;
+    CachedTexture& slot = platformTexCache_[key];
+    uploadBitmap(bmp, slot);
+    slot.image.tex = &slot.tex;
+    slot.image.subtex = &slot.subtex;
+    return slot;
+}
+
+const CachedTexture& TextureCache3DS::platformBackTexture(const std::string& platformSlug) {
+    std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
+    std::string key = "back:" + canon;
+    auto it = platformTexCache_.find(key);
+    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+
+    PlatformCaseStyle st = styleForPlatform(platformSlug);
+    const int w = 128, h = 128;
+    std::vector<uint8_t> rgba(w * h * 4, 255);
+
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            ColorRGBA col = st.shell;
+            // Subtle tactile plastic grain
+            int grain = (((x * 37 + y * 91) ^ (x * y)) & 7) - 3;
+            int shade = grain;
+
+            // Outer molded bevel border
+            if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) {
+                shade -= 18;
+            } else if (x == 5 || y == 5) {
+                shade += 12;
+            }
+
+            // Genesis classic red-grid back
+            if (st.hasRedGrid && x >= 8 && x < w - 8 && y >= 22 && y < h - 8) {
+                if ((x % 12) == 0 || (y % 12) == 0) col = st.accent;
+            }
+
+            // Top console header strip
+            if (y >= 6 && y < 18 && x >= 6 && x < w - 6) {
+                col = st.header;
+                if (st.hasFourBar && y >= 8 && y < 16 && x >= 10 && x < 42) {
+                    int band = ((x - 10) * 4) / 32;
+                    if (band == 0) col = ColorRGBA::fromHex(0xD62828);
+                    else if (band == 1) col = ColorRGBA::fromHex(0x1E8E3E);
+                    else if (band == 2) col = ColorRGBA::fromHex(0x1A65C9);
+                    else col = ColorRGBA::fromHex(0xF4B400);
+                }
+            } else if (y >= 18 && y < 20 && x >= 6 && x < w - 6) {
+                col = st.accent;
+            }
+
+            // Recessed inner sleeve frame (y = 26..88)
+            if (x >= 12 && x < w - 12 && y >= 26 && y < 86) {
+                bool frameEdge = (x == 12 || x == w - 13 || y == 26 || y == 85);
+                if (frameEdge) shade -= 22;
+                else shade -= 6;
+                // Subtle placeholder blurb lines inside back sleeve
+                if (x >= 18 && x < w - 22 && y >= 34 && y < 78 && ((y - 34) % 8) < 2) {
+                    shade += (st.shell.r > 160 ? -24 : +26);
+                }
+            }
+
+            // Molded hinge notches on right edge (adjacent to spine)
+            if (x >= w - 9 && x < w - 4 && ((y >= 22 && y < 34) || (y >= h - 34 && y < h - 22))) {
+                shade -= 28;
+            }
+
+            // Mini white UPC barcode rectangle in bottom-right corner
+            if (x >= w - 46 && x < w - 12 && y >= h - 28 && y < h - 10) {
+                col = ColorRGBA::fromHex(0xF4F6F8);
+                shade = 0;
+                if (x >= w - 43 && x < w - 15 && y >= h - 25 && y < h - 13) {
+                    // Crisp vertical barcode bars
+                    uint32_t bit = ((x * 2654435761u) >> 24) & 3u;
+                    if (bit != 0) col = ColorRGBA::fromHex(0x1A1D22);
+                }
+            }
+
+            // Mini rating/console badge box in bottom-left
+            if (x >= 12 && x < 30 && y >= h - 28 && y < h - 10) {
+                bool bdr = (x == 12 || x == 29 || y == h - 28 || y == h - 11);
+                col = bdr ? st.accent : ColorRGBA::fromHex(0xEFF2F5);
+                shade = 0;
+                if (!bdr && y < h - 23) col = ColorRGBA::fromHex(0x1A1D22);
+            }
+
+            setPx(rgba, w, x, y, col, shade);
+        }
+    }
+
+    DecodedBitmap bmp;
+    bmp.origW = w; bmp.origH = h; bmp.texW = w; bmp.texH = h;
+    swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
+    bmp.ok = true;
+    CachedTexture& slot = platformTexCache_[key];
+    uploadBitmap(bmp, slot);
+    slot.image.tex = &slot.tex;
+    slot.image.subtex = &slot.subtex;
+    return slot;
+}
+
+const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& platformSlug) {
+    std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
+    std::string key = "edge:" + canon;
+    auto it = platformTexCache_.find(key);
+    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+
+    PlatformCaseStyle st = styleForPlatform(platformSlug);
+    const int w = 32, h = 128;
+    std::vector<uint8_t> rgba(w * h * 4, 255);
+
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int shade = 0;
+            // Clam-shell parting line down the middle
+            if (x == 15 || x == 16) shade = -42;
+            else if (x == 14 || x == 17) shade = +14;
+            // Outer molded edge bevels
+            else if (x < 3 || x >= w - 3) shade = -20;
+            // Center thumb-opening notch recess
+            if (y >= 50 && y < 78 && x >= 11 && x < 21) {
+                shade -= 18;
+            }
+            setPx(rgba, w, x, y, st.shell, shade);
+        }
+    }
+
+    DecodedBitmap bmp;
+    bmp.origW = w; bmp.origH = h; bmp.texW = w; bmp.texH = h;
+    swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
+    bmp.ok = true;
+    CachedTexture& slot = platformTexCache_[key];
+    uploadBitmap(bmp, slot);
+    slot.image.tex = &slot.tex;
+    slot.image.subtex = &slot.subtex;
+    return slot;
+}
+
+bool TextureCache3DS::hasFailed(const std::string& url) {
+    if (url.empty()) return true;
+    LightLock_Lock(&queueLock_);
+    auto it = failedCount_.find(url);
+    bool failed = (it != failedCount_.end() && it->second >= 2);
+    LightLock_Unlock(&queueLock_);
+    return failed;
+}
+
+const CachedTexture* TextureCache3DS::getOrQueueWithFallback(const std::string& primaryUrl, const std::string& fallbackUrl) {
+    if (!primaryUrl.empty() && !hasFailed(primaryUrl)) {
+        return getOrQueue(primaryUrl);
+    }
+    if (!fallbackUrl.empty()) {
+        return getOrQueue(fallbackUrl);
+    }
+    return nullptr;
+}
+
+const CachedTexture* TextureCache3DS::getOrQueue(const std::string& url) {
+    if (url.empty()) return nullptr;
+    auto it = cache_.find(url);
+    if (it != cache_.end()) {
+        // Touch LRU
+        auto lruIt = lruMap_.find(url);
+        if (lruIt != lruMap_.end()) {
+            lruOrder_.erase(lruIt->second);
+            lruOrder_.push_front(url);
+            lruIt->second = lruOrder_.begin();
+        }
+        return &it->second;
+    }
+
+    LightLock_Lock(&queueLock_);
+    auto failIt = failedCount_.find(url);
+    if (failIt != failedCount_.end() && failIt->second >= 2) {
+        LightLock_Unlock(&queueLock_);
+        return nullptr;
+    }
+    auto inflightIt = inFlightOrFailed_.find(url);
+    if (inflightIt == inFlightOrFailed_.end()) {
+        inFlightOrFailed_[url] = true;
+        // Keep queue bounded so fast scrolling prioritizes the most recently visible covers!
+        if (pendingUrls_.size() >= 12) {
+            std::string dropped = pendingUrls_.back();
+            pendingUrls_.pop_back();
+            inFlightOrFailed_.erase(dropped);
+        }
+        pendingUrls_.push_front(url);
+        LightEvent_Signal(&queueEvent_);
+    } else {
+        // If this URL is already waiting in pendingUrls_, promote it straight to the front!
+        for (auto qit = pendingUrls_.begin(); qit != pendingUrls_.end(); ++qit) {
+            if (*qit == url) {
+                if (qit != pendingUrls_.begin()) {
+                    pendingUrls_.erase(qit);
+                    pendingUrls_.push_front(url);
+                }
+                break;
+            }
+        }
+    }
+    LightLock_Unlock(&queueLock_);
+    return nullptr;
+}
+
+void TextureCache3DS::pumpUploads() {
+    // Upload up to 3 ready bitmaps per frame so SD-cached covers pop in instantly!
+    for (int uploaded = 0; uploaded < 3; ++uploaded) {
+        DecodedBitmap bmp;
+        bool hasOne = false;
+
+        LightLock_Lock(&queueLock_);
+        if (!readyBitmaps_.empty()) {
+            bmp = std::move(readyBitmaps_.front());
+            readyBitmaps_.pop_front();
+            hasOne = true;
+        }
+        LightLock_Unlock(&queueLock_);
+
+        if (!hasOne) break;
+        if (!bmp.ok) continue;
+
+        evictIfNeeded();
+        CachedTexture& slot = cache_[bmp.url];
+        if (uploadBitmap(bmp, slot)) {
+            slot.image.tex = &slot.tex;
+            slot.image.subtex = &slot.subtex;
+            lruOrder_.push_front(bmp.url);
+            lruMap_[bmp.url] = lruOrder_.begin();
+        } else {
+            cache_.erase(bmp.url);
+            LightLock_Lock(&queueLock_);
+            inFlightOrFailed_.erase(bmp.url);
+            LightLock_Unlock(&queueLock_);
+        }
+    }
+}
+
+bool TextureCache3DS::loadFromMemory(const std::string& key, const uint8_t* data, size_t len) {
+    DecodedBitmap bmp;
+    bmp.url = key;
+    if (!decodeImageBytes(data, len, bmp)) return false;
+    evictIfNeeded();
+    CachedTexture& slot = cache_[key];
+    if (!uploadBitmap(bmp, slot)) {
+        cache_.erase(key);
+        return false;
+    }
+    slot.image.tex = &slot.tex;
+    slot.image.subtex = &slot.subtex;
+    lruOrder_.push_front(key);
+    lruMap_[key] = lruOrder_.begin();
+    return true;
+}
+
+void TextureCache3DS::evictIfNeeded() {
+    while (cache_.size() >= maxTextures_ && !lruOrder_.empty()) {
+        std::string victim = lruOrder_.back();
+        lruOrder_.pop_back();
+        lruMap_.erase(victim);
+        auto it = cache_.find(victim);
+        if (it != cache_.end()) {
+            if (it->second.valid) C3D_TexDelete(&it->second.tex);
+            cache_.erase(it);
+        }
+        LightLock_Lock(&queueLock_);
+        inFlightOrFailed_.erase(victim);
+        LightLock_Unlock(&queueLock_);
+    }
+}
+
+bool TextureCache3DS::uploadBitmap(const DecodedBitmap& bmp, CachedTexture& outTex) {
+    if (!C3D_TexInit(&outTex.tex, bmp.texW, bmp.texH, GPU_RGBA8)) {
+        return false;
+    }
+    C3D_TexSetFilter(&outTex.tex, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&outTex.tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    std::memcpy(outTex.tex.data, bmp.tiledPixels.data(), bmp.tiledPixels.size());
+    GSPGPU_FlushDataCache(outTex.tex.data, bmp.tiledPixels.size());
+
+    outTex.width = bmp.origW;
+    outTex.height = bmp.origH;
+    outTex.texWidth = bmp.texW;
+    outTex.texHeight = bmp.texH;
+    outTex.subtex.width = static_cast<u16>(bmp.origW);
+    outTex.subtex.height = static_cast<u16>(bmp.origH);
+    outTex.subtex.left = 0.0f;
+    outTex.subtex.top = 1.0f;
+    outTex.subtex.right = static_cast<float>(bmp.origW) / static_cast<float>(bmp.texW);
+    outTex.subtex.bottom = 1.0f - (static_cast<float>(bmp.origH) / static_cast<float>(bmp.texH));
+    outTex.image.tex = &outTex.tex;
+    outTex.image.subtex = &outTex.subtex;
+    outTex.primaryColor = bmp.primaryColor;
+    outTex.hasPrimaryColor = bmp.hasPrimaryColor;
+    outTex.valid = true;
+    return true;
+}
+
+namespace {
+
+// Extracts the dominant/primary cardboard color of a cover image using a fast 4-bit-per-channel
+// histogram weighted toward the outer box border and colorful pixels (so white/black logos don't dominate).
+ColorRGBA computePrimaryBoxColorRgba(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return ColorRGBA(80, 88, 100, 255);
+    static uint32_t bucketWeight[4096];
+    static uint32_t bucketR[4096];
+    static uint32_t bucketG[4096];
+    static uint32_t bucketB[4096];
+    std::memset(bucketWeight, 0, sizeof(bucketWeight));
+    std::memset(bucketR, 0, sizeof(bucketR));
+    std::memset(bucketG, 0, sizeof(bucketG));
+    std::memset(bucketB, 0, sizeof(bucketB));
+
+    int borderX = std::max(2, w / 8);
+    int borderY = std::max(2, h / 8);
+    int step = std::max(1, std::min(w, h) / 64);
+
+    uint64_t fallR = 0, fallG = 0, fallB = 0, fallW = 0;
+    for (int y = 0; y < h; y += step) {
+        bool nearY = (y < borderY || y >= h - borderY);
+        for (int x = 0; x < w; x += step) {
+            const uint8_t* p = rgba + (static_cast<size_t>(y) * w + x) * 4;
+            if (p[3] < 200) continue;
+            uint32_t r = p[0], g = p[1], b = p[2];
+            uint32_t mx = std::max(r, std::max(g, b));
+            uint32_t mn = std::min(r, std::min(g, b));
+            uint32_t sat = mx - mn;
+
+            bool nearEdge = nearY || (x < borderX || x >= w - borderX);
+            uint32_t wt = nearEdge ? 4u : 1u;
+            fallR += r * wt;
+            fallG += g * wt;
+            fallB += b * wt;
+            fallW += wt;
+
+            // Give vibrant box colors higher weight than pure white/black text/logos
+            uint32_t colorWt = wt;
+            if (sat >= 36) colorWt *= 5u;
+            else if (mx < 28 || mn > 228) continue; // skip near-black/near-white unless box is monochrome
+
+            uint32_t bin = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+            bucketWeight[bin] += colorWt;
+            bucketR[bin] += r * colorWt;
+            bucketG[bin] += g * colorWt;
+            bucketB[bin] += b * colorWt;
+        }
+    }
+
+    uint32_t bestW = 0;
+    uint32_t bestBin = 0;
+    for (uint32_t i = 0; i < 4096; ++i) {
+        if (bucketWeight[i] > bestW) {
+            bestW = bucketWeight[i];
+            bestBin = i;
+        }
+    }
+    if (bestW > 0) {
+        return ColorRGBA(
+            static_cast<uint8_t>(bucketR[bestBin] / bestW),
+            static_cast<uint8_t>(bucketG[bestBin] / bestW),
+            static_cast<uint8_t>(bucketB[bestBin] / bestW),
+            255
+        );
+    }
+    if (fallW > 0) {
+        return ColorRGBA(
+            static_cast<uint8_t>(fallR / fallW),
+            static_cast<uint8_t>(fallG / fallW),
+            static_cast<uint8_t>(fallB / fallW),
+            255
+        );
+    }
+    return ColorRGBA(80, 88, 100, 255);
+}
+
+// Fast fallback extractor from legacy P3D1 Morton-tiled ABGR8888 pixels (preserves instant SD cache!)
+ColorRGBA computePrimaryBoxColorPica(const uint8_t* tiled, int origW, int origH, int texW, int texH) {
+    if (!tiled || origW <= 0 || origH <= 0 || texW < 8 || texH < 8) return ColorRGBA(80, 88, 100, 255);
+    std::vector<uint8_t> linear(static_cast<size_t>(origW) * origH * 4, 0);
+    for (int ty = 0; ty < texH; ty += 8) {
+        if (ty >= origH) break;
+        for (int tx = 0; tx < texW; tx += 8) {
+            if (tx >= origW) break;
+            size_t tileBase = static_cast<size_t>((ty >> 3) * (texW >> 3) + (tx >> 3)) * 64 * 4;
+            for (int i = 0; i < 64; ++i) {
+                int px = tx + (kMortonLut[i] & 7);
+                int py = ty + (kMortonLut[i] >> 3);
+                if (px < origW && py < origH) {
+                    const uint8_t* s = tiled + tileBase + static_cast<size_t>(i) * 4;
+                    uint8_t* d = linear.data() + (static_cast<size_t>(py) * origW + px) * 4;
+                    d[0] = s[3]; d[1] = s[2]; d[2] = s[1]; d[3] = s[0];
+                }
+            }
+        }
+    }
+    return computePrimaryBoxColorRgba(linear.data(), origW, origH);
+}
+
+} // namespace
+
+bool TextureCache3DS::decodeImageBytes(const uint8_t* data, size_t len, DecodedBitmap& out) {
+    std::vector<uint8_t> rawRgba;
+    int w = 0, h = 0;
+    if (!decodePngRgba(data, len, rawRgba, w, h)) {
+        if (!decodeJpegRgba(data, len, rawRgba, w, h)) {
+            return false;
+        }
+    }
+
+    // Cap decoded cover art to 256x256 on 3DS (crisp on 400x240 top screen, only 256KB GPU tex!)
+    std::vector<uint8_t> fitted;
+    int fw = 0, fh = 0;
+    resizeRgbaFit(rawRgba, w, h, 256, fitted, fw, fh);
+
+    out.primaryColor = computePrimaryBoxColorRgba(fitted.data(), fw, fh);
+    out.hasPrimaryColor = true;
+
+    int tw = nextPow2(fw, 256);
+    int th = nextPow2(fh, 256);
+    swizzleRgbaToPica(fitted.data(), fw, fh, tw, th, out.tiledPixels);
+    out.origW = fw;
+    out.origH = fh;
+    out.texW = tw;
+    out.texH = th;
+    out.ok = true;
+    return true;
+}
+
+TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string& url) {
+    DecodedBitmap bmp;
+    bmp.url = url;
+    if (shutdown_ || paused_) return bmp;
+
+    // Fast path: load pre-decoded, pre-swizzled PICA200 texture (.p3d) directly from SD (~8ms, zero PNG/JPEG decode!)
+    struct P3dHeaderV1 {
+        char magic[4];
+        uint32_t origW;
+        uint32_t origH;
+        uint32_t texW;
+        uint32_t texH;
+    };
+    struct P3dHeaderV2 {
+        char magic[4];
+        uint32_t origW;
+        uint32_t origH;
+        uint32_t texW;
+        uint32_t texH;
+        uint8_t primaryR;
+        uint8_t primaryG;
+        uint8_t primaryB;
+        uint8_t pad;
+    };
+    std::string rawDiskPath = storage_.coverCachePath(url);
+    std::string p3dPath = rawDiskPath + ".p3d";
+
+    std::vector<uint8_t> p3dBytes;
+    if (StorageManager::readFileBytes(p3dPath, p3dBytes) && p3dBytes.size() > sizeof(P3dHeaderV1)) {
+        if (p3dBytes.size() > sizeof(P3dHeaderV2) && std::memcmp(p3dBytes.data(), "P3D2", 4) == 0) {
+            P3dHeaderV2 hdr{};
+            std::memcpy(&hdr, p3dBytes.data(), sizeof(hdr));
+            size_t expectedBytes = static_cast<size_t>(hdr.texW) * static_cast<size_t>(hdr.texH) * 4u;
+            if (hdr.texW >= 16 && hdr.texW <= 256 && hdr.texH >= 16 && hdr.texH <= 256 &&
+                p3dBytes.size() == sizeof(P3dHeaderV2) + expectedBytes) {
+                bmp.origW = static_cast<int>(hdr.origW);
+                bmp.origH = static_cast<int>(hdr.origH);
+                bmp.texW = static_cast<int>(hdr.texW);
+                bmp.texH = static_cast<int>(hdr.texH);
+                bmp.primaryColor = ColorRGBA(hdr.primaryR, hdr.primaryG, hdr.primaryB, 255);
+                bmp.hasPrimaryColor = true;
+                bmp.tiledPixels.assign(p3dBytes.begin() + sizeof(P3dHeaderV2), p3dBytes.end());
+                bmp.ok = true;
+                return bmp;
+            }
+        } else if (std::memcmp(p3dBytes.data(), "P3D1", 4) == 0) {
+            P3dHeaderV1 hdr{};
+            std::memcpy(&hdr, p3dBytes.data(), sizeof(hdr));
+            size_t expectedBytes = static_cast<size_t>(hdr.texW) * static_cast<size_t>(hdr.texH) * 4u;
+            if (hdr.texW >= 16 && hdr.texW <= 256 && hdr.texH >= 16 && hdr.texH <= 256 &&
+                p3dBytes.size() == sizeof(P3dHeaderV1) + expectedBytes) {
+                bmp.origW = static_cast<int>(hdr.origW);
+                bmp.origH = static_cast<int>(hdr.origH);
+                bmp.texW = static_cast<int>(hdr.texW);
+                bmp.texH = static_cast<int>(hdr.texH);
+                bmp.tiledPixels.assign(p3dBytes.begin() + sizeof(P3dHeaderV1), p3dBytes.end());
+                bmp.primaryColor = computePrimaryBoxColorPica(bmp.tiledPixels.data(), bmp.origW, bmp.origH, bmp.texW, bmp.texH);
+                bmp.hasPrimaryColor = true;
+                bmp.ok = true;
+                return bmp;
+            }
+        }
+        // Corrupt or outdated .p3d file on SD — remove it so we cleanly re-download
+        StorageManager::removeFile(p3dPath);
+    }
+
+    bool permanentFailure = false;
+    // Slow path: decode legacy cached .img or fetch fresh from RomM
+    std::vector<uint8_t> rawBytes;
+    bool fromLegacyRaw = StorageManager::readFileBytes(rawDiskPath, rawBytes) && !rawBytes.empty();
+    if (fromLegacyRaw) {
+        if (!decodeImageBytes(rawBytes.data(), rawBytes.size(), bmp) || !bmp.ok) {
+            StorageManager::removeFile(rawDiskPath);
+            fromLegacyRaw = false;
+            rawBytes.clear();
+        }
+    }
+    if (!fromLegacyRaw) {
+        // Local RomM server assets can be large (2-5 MB LaunchBox scans) so allow 20s;
+        // external 3rd-party URLs (ScreenScraper/LaunchBox CDN) get a snappy 4s timeout so they never stall the queue!
+        const std::string& origin = workerApi_.origin();
+        bool isLocalRomm = (!origin.empty() && url.rfind(origin, 0) == 0);
+        int timeoutSec = isLocalRomm ? 20 : 4;
+        auto res = workerApi_.downloadBinary(url, timeoutSec);
+        if (!res.success || res.value.empty()) {
+            if (res.httpStatus >= 400 && res.httpStatus < 500) {
+                permanentFailure = true; // 403/404 won't succeed on retry — fail fast to fallback cover!
+            }
+            bmp.permanentFailure = permanentFailure;
+            return bmp;
+        }
+        rawBytes = std::move(res.value);
+        if (shutdown_) return bmp;
+        if (!decodeImageBytes(rawBytes.data(), rawBytes.size(), bmp)) {
+            bmp.permanentFailure = true; // Undecodable format (e.g. WebP/HTML) — fall back immediately!
+        }
+    }
+
+    if (shutdown_) return bmp;
+    if (bmp.ok) {
+        // Persist pre-swizzled .p3d (v2 with primary box color) on SD so future loads are instant!
+        P3dHeaderV2 hdr{{'P', '3', 'D', '2'},
+                        static_cast<uint32_t>(bmp.origW), static_cast<uint32_t>(bmp.origH),
+                        static_cast<uint32_t>(bmp.texW),  static_cast<uint32_t>(bmp.texH),
+                        bmp.primaryColor.r, bmp.primaryColor.g, bmp.primaryColor.b, 0};
+        std::vector<uint8_t> out(sizeof(P3dHeaderV2) + bmp.tiledPixels.size());
+        std::memcpy(out.data(), &hdr, sizeof(P3dHeaderV2));
+        std::memcpy(out.data() + sizeof(P3dHeaderV2), bmp.tiledPixels.data(), bmp.tiledPixels.size());
+        StorageManager::writeFileAtomic(p3dPath, out.data(), out.size());
+        if (fromLegacyRaw) StorageManager::removeFile(rawDiskPath);
+    }
+    return bmp;
+}
+
+void TextureCache3DS::workerThreadMain(void* arg) {
+    auto* self = static_cast<TextureCache3DS*>(arg);
+    while (!self->shutdown_) {
+        if (self->paused_) {
+            LightEvent_WaitTimeout(&self->queueEvent_, 100000000LL); // 100ms
+            continue;
+        }
+        std::string nextUrl;
+        LightLock_Lock(&self->queueLock_);
+        if (!self->pendingUrls_.empty()) {
+            nextUrl = std::move(self->pendingUrls_.front());
+            self->pendingUrls_.pop_front();
+        }
+        LightLock_Unlock(&self->queueLock_);
+
+        if (nextUrl.empty()) {
+            LightEvent_WaitTimeout(&self->queueEvent_, 100000000LL); // 100ms
+            continue;
+        }
+
+        auto bmp = self->fetchAndDecode(nextUrl);
+        LightLock_Lock(&self->queueLock_);
+        if (bmp.ok) {
+            self->failedCount_.erase(nextUrl);
+            if (self->readyBitmaps_.size() < 8) {
+                self->readyBitmaps_.push_back(std::move(bmp));
+            } else {
+                // Queue temporarily full — allow future frame to re-queue cleanly
+                self->inFlightOrFailed_.erase(nextUrl);
+            }
+        } else {
+            self->inFlightOrFailed_.erase(nextUrl);
+            if (!self->shutdown_ && !self->paused_) {
+                self->failedCount_[nextUrl] = bmp.permanentFailure ? 2 : (self->failedCount_[nextUrl] + 1);
+            }
+        }
+        LightLock_Unlock(&self->queueLock_);
+    }
+}
+
+} // namespace romm3ds
