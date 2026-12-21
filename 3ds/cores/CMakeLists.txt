@@ -331,7 +331,7 @@ foreach(entry IN LISTS ROMM3DS_ENABLED_CORES)
             "${CMAKE_CURRENT_LIST_DIR}/retro_symbols.txt"
             "${out_obj}"
             $<TARGET_OBJECTS:${core_target}>
-        DEPENDS ${core_target} "${CMAKE_CURRENT_LIST_DIR}/retro_symbols.txt"
+        DEPENDS ${core_target} $<TARGET_OBJECTS:${core_target}> "${CMAKE_CURRENT_LIST_DIR}/retro_symbols.txt"
         COMMENT "Localizing & prefixing 3DS libretro core: ${core_prefix}"
         COMMAND_EXPAND_LISTS
         VERBATIM

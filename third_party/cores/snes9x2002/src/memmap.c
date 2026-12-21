@@ -220,7 +220,7 @@ bool8_32 MemoryInit ()
     RegRAM = Memory.FillRAM;
 
     SuperFX.pvRegisters = &Memory.FillRAM [0x3000];
-    SuperFX.nRamBanks = 1;
+    SuperFX.nRamBanks = 2; // 2x64KB = 128KB (Memory.SRAM is already 0x20000; Star Fox 2 / Doom need 2 banks)
     SuperFX.pvRam = SRAM;
     SuperFX.nRomBanks = (2 * 1024 * 1024) / (32 * 1024);
     SuperFX.pvRom = (uint8 *) Memory.ROM;
@@ -2007,7 +2007,8 @@ void ApplyROMFixes ()
 	strcmp (Memory.ROMName, "FORTUNE QUEST") == 0 ||
 	strcmp (Memory.ROMName, "FISHING TO BASSING") == 0 ||
 	strncmp (Memory.ROMName, "TOKYODOME '95BATTLE 7", 21) == 0 ||
-	strcmp (Memory.ROMName, "OHMONO BLACKBASS") == 0)
+	strcmp (Memory.ROMName, "OHMONO BLACKBASS") == 0 ||
+	strncmp (Memory.ROMName, "STARFOX2", 8) == 0)
     {
 	IAPU.OneCycle = 15;
 		// notaz: strangely enough, these games work properly with my hack enabled

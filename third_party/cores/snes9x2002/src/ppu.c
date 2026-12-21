@@ -1393,7 +1393,7 @@ void S9xUpdateJoypads()
 void S9xSuperFXExec()
 {
    if ((Memory.FillRAM[0x3000 + GSU_SFR] & FLG_G)
-         && (Memory.FillRAM[0x3000 + GSU_SCMR] & 0x18) == 0x18)
+         && (Memory.FillRAM[0x3000 + GSU_SCMR] & 0x18) != 0)
    {
       if (!Settings.WinterGold || Settings.StarfoxHack)
          FxEmulate(~0);
