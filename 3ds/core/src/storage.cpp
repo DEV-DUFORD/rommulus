@@ -116,7 +116,7 @@ AppSettings StorageManager::loadSettings() const {
     s.allowInsecureTls = getBool("allowInsecureTls", false);
     s.autoSyncSaves = getBool("autoSyncSaves", true);
     s.azaharCompat3dsSaves = getBool("azaharCompat3dsSaves", false);
-    s.preferGpspOnNew3ds = getBool("preferGpspOnNew3ds", false);
+    s.preferGpspOnNew3ds = getBool("preferGpspOnNew3ds", true);
     s.showUnsupportedSystems = getBool("showUnsupportedSystems", true);
     s.ndsRomsDir = getStr("ndsRomsDir", "sdmc:/roms/nds");
     s.ndsSavesDir = getStr("ndsSavesDir", "sdmc:/roms/nds/saves");
