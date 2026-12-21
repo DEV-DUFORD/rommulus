@@ -339,6 +339,7 @@ struct AppSettings {
     bool allowInsecureTls = false;
     bool autoSyncSaves = true;
     bool azaharCompat3dsSaves = false;
+    bool preferGpspOnNew3ds = false;
     bool showUnsupportedSystems = true;
     std::string ndsRomsDir = "sdmc:/roms/nds";
     std::string ndsSavesDir = "sdmc:/roms/nds/saves";

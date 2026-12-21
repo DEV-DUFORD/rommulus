@@ -1147,22 +1147,32 @@ void RommApp3DS::renderBottomSettings() {
     auto pal = paletteForTheme(settings_.theme);
     drawText(10, 5, 0.5f, 0.45f, pal.romm200, "Settings");
 
-    std::string rows[7] = {
+    const bool isNew3ds = telemetry_.isNew3ds;
+    std::vector<std::string> rows = {
         std::string("Theme: ") + themeDisplayName(settings_.theme),
         std::string("Stereoscopic 3D UI: ") + (settings_.video.enableStereo3dUi ? "ON" : "OFF"),
         std::string("Auto Cloud Save Sync: ") + (settings_.autoSyncSaves ? "ON" : "OFF"),
         std::string("3DS Save Format: ") + (settings_.azaharCompat3dsSaves ? "Azahar Compat" : "Native (3ds-native)"),
-        std::string("Show Browse-Only Systems: ") + (settings_.showUnsupportedSystems ? "ON" : "OFF"),
-        "BIOS / Firmware Manager  >",
-        "Log Out (" + settings_.username + ")"
     };
+    if (isNew3ds) {
+        rows.push_back(std::string("GBA Core (New 3DS): ") + (settings_.preferGpspOnNew3ds ? "gpSP (Fast)" : "mGBA (Accurate)"));
+    }
+    rows.push_back(std::string("Show Browse-Only Systems: ") + (settings_.showUnsupportedSystems ? "ON" : "OFF"));
+    rows.push_back("BIOS / Firmware Manager  >");
+    rows.push_back("Log Out (" + settings_.username + ")");
 
-    for (int i = 0; i < 7; ++i) {
+    const float startY  = isNew3ds ? 26.0f : 28.0f;
+    const float rowStep = isNew3ds ? 22.5f : 25.0f;
+    const float rowH    = isNew3ds ? 20.0f : 22.0f;
+    const float textOff = isNew3ds ? 3.0f  : 4.0f;
+    const int   n       = static_cast<int>(rows.size());
+
+    for (int i = 0; i < n; ++i) {
         bool sel = (i == settingsSel_);
-        float y = 28.0f + i * 25.0f;
-        ColorRGBA bg = (i == 6 && sel) ? pal.badgeDanger() : (sel ? pal.romm600 : pal.cardSurface());
-        C2D_DrawRectSolid(8, y, 0.3f, 304, 22, bg.toC2D());
-        drawText(14, y + 4, 0.5f, 0.40f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, rows[i]);
+        float y = startY + i * rowStep;
+        ColorRGBA bg = (i == n - 1 && sel) ? pal.badgeDanger() : (sel ? pal.romm600 : pal.cardSurface());
+        C2D_DrawRectSolid(8, y, 0.3f, 304, rowH, bg.toC2D());
+        drawText(14, y + textOff, 0.5f, isNew3ds ? 0.38f : 0.40f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, rows[i]);
     }
 }
 

@@ -783,6 +783,7 @@ void testUnslottedAzaharAndConflictTimestamps() {
         s.serverOrigin = "https://romm.example.com";
         s.username = "tester";
         s.bearerToken = "tok_persist_123";
+        s.preferGpspOnNew3ds = true;
         s.streamMappings["ngc"] = StreamButtonMapping::presetGameCube();
         CHECK(storage.saveSettings(s));
         CHECK(storage.saveSettings(s));
@@ -790,6 +791,7 @@ void testUnslottedAzaharAndConflictTimestamps() {
         auto recovered = storage.loadSettings();
         CHECK(recovered.serverOrigin == "https://romm.example.com");
         CHECK(recovered.bearerToken == "tok_persist_123");
+        CHECK(recovered.preferGpspOnNew3ds == true);
         CHECK(recovered.streamMappings.count("ngc") == 1);
         CHECK(recovered.streamMappings["ngc"].mapA == 0);
         CHECK(recovered.streamMappings["ngc"].mapB == 2);
