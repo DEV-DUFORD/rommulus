@@ -474,9 +474,13 @@ void RommApp3DS::refreshLocalLibrary(bool forceRescanTitles) {
 
 void RommApp3DS::syncPreinstalledTitlesToLocal() {
     int64_t plat3dsId = 0;
+    int64_t plat3dsRomCount = 0;
     int64_t platNdsId = 0;
     for (const auto& p : platforms_) {
-        if (plat3dsId == 0 && CoreManifest::isNintendo3DS(p.slug)) plat3dsId = p.id;
+        if (plat3dsId == 0 && CoreManifest::isNintendo3DS(p.slug)) {
+            plat3dsId = p.id;
+            plat3dsRomCount = p.romCount;
+        }
         if (platNdsId == 0 && CoreManifest::isNintendoDS(p.slug)) platNdsId = p.id;
     }
     if (plat3dsId == 0 && platNdsId == 0) {
@@ -545,75 +549,145 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
         return s;
     };
 
-    // 1. Match ONLY unmatched SD-installed 3DS titles by targeted RomM search (works A-Z on any library size!)
-    std::vector<const Installed3dsTitleInfo*> unmatched3ds;
+    // 1. Match ALL unmatched SD-installed 3DS titles by exact 64-bit Title ID (with product-code / SMDH fallback)!
+    //    RomM includes title_id on 3DS list entries, so paging platform_ids=3ds (100/page) matches every
+    //    pre-installed 3DS game A-Z even when SMDH text cannot be read, and caches the scanned TID signature
+    //    so repeat boots need ZERO API calls until new 3DS titles are installed or added to RomM!
+    std::unordered_map<uint64_t, const Installed3dsTitleInfo*> unmatched3dsByTid;
+    std::vector<uint64_t> unmatched3dsTids;
     for (const auto& t : installed3ds) {
         if (t.mediaType != MEDIATYPE_SD) continue;
         if (std::find(knownTids.begin(), knownTids.end(), t.titleId) != knownTids.end()) continue;
-        if (t.shortTitle.empty() && t.longTitle.empty()) continue;
-        unmatched3ds.push_back(&t);
+        unmatched3dsByTid[t.titleId] = &t;
+        unmatched3dsTids.push_back(t.titleId);
+    }
+    std::sort(unmatched3dsTids.begin(), unmatched3dsTids.end());
+
+    auto build3dsSig = [&](const std::vector<uint64_t>& tids) -> std::string {
+        std::string sig = std::to_string(plat3dsId) + ":" + std::to_string(plat3dsRomCount) + ":";
+        char buf[20];
+        for (uint64_t tid : tids) {
+            std::snprintf(buf, sizeof(buf), "%016llx,", static_cast<unsigned long long>(tid));
+            sig += buf;
+        }
+        return sig;
+    };
+
+    const std::string sigPath = storage_.baseDir() + "/scanned_3ds_sig.txt";
+    std::string prevSig;
+    StorageManager::readFileText(sigPath, prevSig);
+    std::string curSig = build3dsSig(unmatched3dsTids);
+
+    if (plat3dsId != 0 && !unmatched3dsByTid.empty() && curSig != prevSig) {
+        struct Best3dsMatch {
+            LibraryRom rom;
+            float score = 0.0f;
+        };
+        std::unordered_map<uint64_t, Best3dsMatch> bestPerTid;
+        constexpr int kSweepPage = 100;
+        constexpr int kMaxSweepPages = 25; // up to 2,500 3DS ROMs
+        int total3ds = static_cast<int>(std::max<int64_t>(plat3dsRomCount, kSweepPage));
+        bool sweepComplete = true;
+
+        for (int pageIdx = 0; pageIdx < kMaxSweepPages; ++pageIdx) {
+            int offset = pageIdx * kSweepPage;
+            if (pageIdx > 0 && offset >= total3ds) break;
+            int totalPages = std::max(1, (total3ds + kSweepPage - 1) / kSweepPage);
+            float frac = 0.72f + 0.16f * static_cast<float>(pageIdx + 1) / static_cast<float>(std::min(totalPages, kMaxSweepPages));
+            ApiResult<RomPage> res;
+            runWithSpinner("RomMulus 3DS", "Matching installed 3DS games...", frac,
+                           "Scanning 3DS catalog (" + std::to_string(pageIdx + 1) + "/" + std::to_string(totalPages) + ")...", [&]() {
+                res = api_.fetchRoms(plat3dsId, 0, "", "name", "asc", kSweepPage, offset);
+            });
+            if (!res.success) {
+                sweepComplete = false;
+                break;
+            }
+            if (res.value.total > 0) total3ds = res.value.total;
+            if (res.value.roms.empty()) break;
+
+            for (const auto& r : res.value.roms) {
+                if (storage_.findCachedRom(r.id).has_value()) continue;
+                uint64_t romTid = 0;
+                if (!r.titleId.empty()) {
+                    char* end = nullptr;
+                    romTid = std::strtoull(r.titleId.c_str(), &end, 16);
+                    if (!end || *end != '\0') romTid = 0;
+                }
+                if (romTid != 0) {
+                    auto it = unmatched3dsByTid.find(romTid);
+                    if (it != unmatched3dsByTid.end()) {
+                        float sc = 3.00f;
+                        RomFileTags tags = extractRomFileTags(r.fsName);
+                        if (tags.variants.empty()) sc += 0.50f; // Prefer retail over Demo/Beta if same TID
+                        sc += regionBonusFor3dsProductCode(r.fsName, it->second->productCode);
+                        if (tags.revision.empty()) sc += 0.02f;
+                        auto& slot = bestPerTid[romTid];
+                        if (sc > slot.score) {
+                            slot.rom = r;
+                            slot.score = sc;
+                        }
+                        continue;
+                    }
+                }
+                // Fallback for 3DS ROMs without title_id in RomM: product code or SMDH match
+                for (const auto& kv : unmatched3dsByTid) {
+                    if (kv.second->shortTitle.empty() && kv.second->longTitle.empty() && kv.second->productCode.empty()) {
+                        continue;
+                    }
+                    float sc = Platform3DS::scoreMatchingInstalled3dsTitle(r, *kv.second);
+                    if (sc >= 0.75f) {
+                        auto& slot = bestPerTid[kv.first];
+                        if (sc > slot.score) {
+                            slot.rom = r;
+                            slot.score = sc;
+                        }
+                    }
+                }
+            }
+
+            if (offset + static_cast<int>(res.value.roms.size()) >= total3ds) break;
+        }
+
+        for (const auto& kv : bestPerTid) {
+            const uint64_t tid = kv.first;
+            const LibraryRom& r = kv.second.rom;
+            if (r.id <= 0 || storage_.findCachedRom(r.id).has_value()) continue;
+            CachedRomRecord rec;
+            rec.romId = r.id;
+            rec.title = r.title;
+            rec.fsName = r.fsName;
+            rec.platformSlug = r.platformSlug;
+            rec.platformDisplayName = r.platformDisplayName;
+            rec.coverPath = r.boxArt.bestFrontUrl();
+            if (rec.coverPath.empty()) rec.coverPath = r.coverUrl.empty() ? r.coverSmallUrl : r.coverUrl;
+            rec.fileSizeBytes = r.fileSizeBytes;
+            rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+            rec.isInstalled3ds = true;
+            char tidBuf[24];
+            std::snprintf(tidBuf, sizeof(tidBuf), "%016llx", static_cast<unsigned long long>(tid));
+            rec.titleId = tidBuf;
+            storage_.upsertCachedRom(rec);
+            knownTids.push_back(tid);
+        }
+
+        if (sweepComplete) {
+            // Recompute signature of remaining unmatched (homebrew/non-RomM) TIDs so repeat boots take 0ms!
+            std::vector<uint64_t> remainingTids;
+            for (uint64_t tid : unmatched3dsTids) {
+                if (bestPerTid.find(tid) == bestPerTid.end()) remainingTids.push_back(tid);
+            }
+            StorageManager::writeFileAtomic(sigPath, build3dsSig(remainingTids));
+        }
     }
 
-    int totalWork = static_cast<int>(unmatched3ds.size());
     std::vector<const InstalledNdsRomInfo*> unmatchedNds;
     for (const auto& n : installedNds) {
         if (std::find(knownNdsPaths.begin(), knownNdsPaths.end(), n.fullPath) != knownNdsPaths.end()) continue;
         unmatchedNds.push_back(&n);
     }
-    totalWork += static_cast<int>(unmatchedNds.size());
-
+    int totalWork = static_cast<int>(unmatchedNds.size());
     int doneWork = 0;
-    for (const auto* t : unmatched3ds) {
-        ++doneWork;
-        std::string q = cleanSearchTerm(t->shortTitle.empty() ? t->longTitle : t->shortTitle);
-        if (q.size() < 2) continue;
-        float frac = 0.72f + 0.25f * static_cast<float>(doneWork) / static_cast<float>(std::max(1, totalWork));
-        auto tryQuery = [&](const std::string& term) -> bool {
-            ApiResult<RomPage> res;
-            runWithSpinner("RomMulus 3DS", "Matching installed 3DS games...", frac,
-                           std::to_string(doneWork) + "/" + std::to_string(totalWork) + "  " + q, [&]() {
-                res = api_.fetchRoms(plat3dsId, 0, term, "name", "asc", 50, 0);
-            });
-            if (!res.success) return false;
-            float bestScore = 0.0f;
-            const LibraryRom* bestRom = nullptr;
-            for (const auto& r : res.value.roms) {
-                if (storage_.findCachedRom(r.id).has_value()) continue;
-                float sc = Platform3DS::scoreMatchingInstalled3dsTitle(r, *t);
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    bestRom = &r;
-                }
-            }
-            if (bestRom && bestScore >= 0.75f) {
-                CachedRomRecord rec;
-                rec.romId = bestRom->id;
-                rec.title = bestRom->title;
-                rec.fsName = bestRom->fsName;
-                rec.platformSlug = bestRom->platformSlug;
-                rec.platformDisplayName = bestRom->platformDisplayName;
-                rec.coverPath = bestRom->boxArt.bestFrontUrl();
-                if (rec.coverPath.empty()) rec.coverPath = bestRom->coverUrl.empty() ? bestRom->coverSmallUrl : bestRom->coverUrl;
-                rec.fileSizeBytes = bestRom->fileSizeBytes;
-                rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
-                rec.isInstalled3ds = true;
-                char tidBuf[24];
-                std::snprintf(tidBuf, sizeof(tidBuf), "%016llx", static_cast<unsigned long long>(t->titleId));
-                rec.titleId = tidBuf;
-                storage_.upsertCachedRom(rec);
-                knownTids.push_back(t->titleId);
-                return true;
-            }
-            return false;
-        };
-
-        if (!tryQuery(q)) {
-            size_t colon = q.find(':');
-            if (colon != std::string::npos && colon >= 4) {
-                tryQuery(q.substr(0, colon));
-            }
-        }
-    }
 
     // 2. Match ONLY unmatched pre-existing TWiLight Menu++ DS ROMs by targeted RomM search (works A-Z!)
     //    Scores EVERY candidate using tag-aware matching (Demo/Kiosk, Region, Rev N) so e.g. "(USA) (Rev 1)"
@@ -622,7 +696,7 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
         ++doneWork;
         std::string q = cleanSearchTerm(n->fileStem);
         if (q.size() < 2) continue;
-        float frac = 0.72f + 0.25f * static_cast<float>(doneWork) / static_cast<float>(std::max(1, totalWork));
+        float frac = 0.88f + 0.10f * static_cast<float>(doneWork) / static_cast<float>(std::max(1, totalWork));
         ApiResult<RomPage> res;
         runWithSpinner("RomMulus 3DS", "Matching installed DS games...", frac,
                        std::to_string(doneWork) + "/" + std::to_string(totalWork) + "  " + q, [&]() {
