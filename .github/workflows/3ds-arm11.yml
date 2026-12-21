@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
           flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ python3 curl unzip ca-certificates
+            cmake ninja-build g++ python3 curl unzip patch ca-certificates
 
       - name: Set up devkitPro 3DS toolchain, mbedTLS DTLS-SRTP, makerom & bannertool
         run: |

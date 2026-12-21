@@ -140,13 +140,18 @@ if ! grep -q "^#define MBEDTLS_SSL_DTLS_SRTP" "${MBEDTLS_CFG}" 2>/dev/null; then
     trap 'rm -rf "${TMP_MBED}"' EXIT
     curl -fsSL "https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v${MBEDTLS_VERSION}.tar.gz" \
         -o "${TMP_MBED}/mbedtls.tar.gz"
+    curl -fsSL "https://raw.githubusercontent.com/devkitPro/pacman-packages/master/3ds/mbedtls/mbedtls-${MBEDTLS_VERSION}.patch" \
+        -o "${TMP_MBED}/mbedtls.patch"
     tar -xzf "${TMP_MBED}/mbedtls.tar.gz" -C "${TMP_MBED}"
-    cp "${MBEDTLS_CFG}" "${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}/include/mbedtls/config.h"
+    patch -Np1 -d "${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}" -i "${TMP_MBED}/mbedtls.patch"
     python3 - "${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}/include/mbedtls/config.h" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, "r", encoding="utf-8").read()
 for sym in [
+    "MBEDTLS_ENTROPY_HARDWARE_ALT",
+    "MBEDTLS_NO_PLATFORM_ENTROPY",
+    "MBEDTLS_CMAC_C",
     "MBEDTLS_SSL_DTLS_SRTP",
     "MBEDTLS_X509_CRT_WRITE_C",
     "MBEDTLS_X509_CREATE_C",
@@ -156,6 +161,8 @@ for sym in [
     s = s.replace(f"//#define {sym}", f"#define {sym}")
     if f"\n#define {sym}" not in s and not s.startswith(f"#define {sym}"):
         s = s.replace('#include "mbedtls/check_config.h"', f'#define {sym}\n#include "mbedtls/check_config.h"')
+for sym in ["MBEDTLS_SELF_TEST", "MBEDTLS_TIMING_C"]:
+    s = s.replace(f"\n#define {sym}", f"\n//#define {sym}")
 open(p, "w", encoding="utf-8").write(s)
 PY
     DEVKITPRO="${DEVKITPRO}" cmake -G Ninja \
@@ -163,7 +170,9 @@ PY
         -B "${TMP_MBED}/build" \
         -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
         -DCMAKE_INSTALL_PREFIX="${DEVKITPRO}/portlibs/3ds" \
-        -DCMAKE_C_FLAGS="-O3 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft" \
+        -DCMAKE_C_FLAGS="-O3 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -D__3DS__ -Wno-error" \
+        -DZLIB_ROOT="${DEVKITPRO}/portlibs/3ds" \
+        -DENABLE_ZLIB_SUPPORT=ON \
         -DENABLE_PROGRAMS=OFF \
         -DENABLE_TESTING=OFF
     cmake --build "${TMP_MBED}/build" -j"$(nproc)"
