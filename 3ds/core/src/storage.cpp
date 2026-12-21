@@ -391,6 +391,67 @@ int64_t StorageManager::totalSdCacheBytes() const {
     return totalRomCacheBytes() + totalCoverCacheBytes();
 }
 
+bool StorageManager::clearCoverCache() const {
+    const std::string dir = coverCacheDir();
+    removeDirectoryRecursive(dir);
+    mkdirRecursive(dir);
+    cachedCoverBytes_.store(0, std::memory_order_relaxed);
+    saveCoverCacheBytes();
+    return true;
+}
+
+int64_t StorageManager::pruneCoverCacheIfNeeded(int64_t maxBytes) const {
+    if (maxBytes <= 0) return 0;
+    int64_t cur = cachedCoverBytes_.load(std::memory_order_relaxed);
+    // Fast O(1) path: do zero SD I/O while under the cap (or if size hasn't been measured yet)
+    if (cur < 0 || cur <= maxBytes) return 0;
+
+    const std::string dir = coverCacheDir();
+    DIR* d = opendir(dir.c_str());
+    if (!d) return 0;
+
+    struct CoverEntry {
+        std::string path;
+        int64_t size = 0;
+        time_t mtime = 0;
+    };
+    std::vector<CoverEntry> entries;
+    int64_t total = 0;
+    while (struct dirent* ent = readdir(d)) {
+        if (ent->d_name[0] == '.') continue;
+        std::string name(ent->d_name);
+        if (name == "_fetch_tmp.bin") continue;
+        std::string full = joinPath(dir, name);
+        struct stat st{};
+        if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+            int64_t sz = static_cast<int64_t>(st.st_size);
+            total += sz;
+            entries.push_back({std::move(full), sz, st.st_mtime});
+        }
+    }
+    closedir(d);
+
+    int64_t freed = 0;
+    if (total > maxBytes) {
+        // Evict oldest covers until down to 80% of cap to avoid repeated pruning
+        int64_t target = (maxBytes * 4) / 5;
+        std::sort(entries.begin(), entries.end(), [](const CoverEntry& a, const CoverEntry& b) {
+            return a.mtime < b.mtime;
+        });
+        for (const auto& e : entries) {
+            if (total <= target) break;
+            if (std::remove(e.path.c_str()) == 0) {
+                total -= e.size;
+                freed += e.size;
+            }
+        }
+    }
+    if (total < 0) total = 0;
+    cachedCoverBytes_.store(total, std::memory_order_relaxed);
+    saveCoverCacheBytes();
+    return freed;
+}
+
 bool StorageManager::clearRomCache() const {
     // Only remove cached retro ROMs under cache/roms; preserve saves/, states/, bios/, and installed 3DS/DS records
     auto list = loadCachedRoms();

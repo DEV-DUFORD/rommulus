@@ -505,16 +505,17 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
             lookupArt(continuePlaying_);
             lookupArt(recentlyAdded_);
             lookupArt(platformRoms_);
-            const CachedTexture* sideTex  = sideUrl.empty() ? nullptr : texCache_.getOrQueue(sideUrl);
-            const CachedTexture* backTex  = backUrl.empty() ? nullptr : texCache_.getOrQueue(backUrl);
-            const CachedTexture* frontTex = covUrl.empty() ? nullptr : texCache_.getOrQueueWithFallback(covUrl, fallbackCovUrl);
-
             if (listBoxRomId_ != rec.romId) {
                 listBoxRomId_ = rec.romId;
+                listBoxFocusTime_ = animTime_;
                 listBoxManualSpin_ = false;
                 listBoxRotY_ = 0.35f;
                 listBoxRotX_ = 0.08f;
             }
+            bool allowQueue = (animTime_ - listBoxFocusTime_) >= 0.15f;
+            const CachedTexture* sideTex  = sideUrl.empty() ? nullptr : (allowQueue ? texCache_.getOrQueue(sideUrl) : texCache_.getIfCached(sideUrl));
+            const CachedTexture* backTex  = backUrl.empty() ? nullptr : (allowQueue ? texCache_.getOrQueue(backUrl) : texCache_.getIfCached(backUrl));
+            const CachedTexture* frontTex = covUrl.empty() ? nullptr : (allowQueue ? texCache_.getOrQueueWithFallback(covUrl, fallbackCovUrl) : texCache_.getIfCachedWithFallback(covUrl, fallbackCovUrl));
 
             box3d_.beginPass(target, iod);
             Box3DRenderParams bp;
@@ -641,9 +642,23 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
     sel = std::clamp(sel, 0, static_cast<int>(romList->size()) - 1);
     const auto& focused = (*romList)[sel];
 
+    // Reset C-Stick manual spin & 150ms cover-queue debounce whenever focus moves to another game
+    if (listBoxRomId_ != focused.id) {
+        listBoxRomId_ = focused.id;
+        listBoxFocusTime_ = animTime_;
+        listBoxManualSpin_ = false;
+        listBoxRotY_ = 0.28f;
+        listBoxRotX_ = 0.06f;
+    }
+    bool allowQueue = (animTime_ - listBoxFocusTime_) >= 0.15f;
+
     auto fetchFrontCover = [&](const LibraryRom& r) -> const CachedTexture* {
         std::string primary = r.boxArt.bestFrontUrl();
         std::string fallback = r.coverUrl.empty() ? r.coverSmallUrl : r.coverUrl;
+        if (!allowQueue) {
+            if (primary.empty()) return texCache_.getIfCached(fallback);
+            return texCache_.getIfCachedWithFallback(primary, fallback);
+        }
         if (primary.empty()) return texCache_.getOrQueue(fallback);
         return texCache_.getOrQueueWithFallback(primary, fallback);
     };
@@ -651,8 +666,12 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
     // Queue neighbors & back/side FIRST, then hero front LAST so LIFO downloads the hero front cover immediately!
     const CachedTexture* leftTex  = (sel > 0) ? fetchFrontCover((*romList)[sel - 1]) : nullptr;
     const CachedTexture* rightTex = (sel + 1 < static_cast<int>(romList->size())) ? fetchFrontCover((*romList)[sel + 1]) : nullptr;
-    const CachedTexture* heroBack = focused.boxArt.hasBackArt() ? texCache_.getOrQueue(focused.boxArt.box2dBack) : nullptr;
-    const CachedTexture* heroSide = focused.boxArt.hasSideArt() ? texCache_.getOrQueue(focused.boxArt.box2dSide) : nullptr;
+    const CachedTexture* heroBack = focused.boxArt.hasBackArt()
+        ? (allowQueue ? texCache_.getOrQueue(focused.boxArt.box2dBack) : texCache_.getIfCached(focused.boxArt.box2dBack))
+        : nullptr;
+    const CachedTexture* heroSide = focused.boxArt.hasSideArt()
+        ? (allowQueue ? texCache_.getOrQueue(focused.boxArt.box2dSide) : texCache_.getIfCached(focused.boxArt.box2dSide))
+        : nullptr;
     const CachedTexture* focusTex = fetchFrontCover(focused);
 
     box3d_.beginPass(target, iod);
@@ -682,14 +701,6 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
         rp.fallbackBackColor = pal.ink;
         box3d_.drawBox(rp, texCache_);
     }
-    // Reset C-Stick manual spin whenever user moves to a different game in the list
-    if (listBoxRomId_ != focused.id) {
-        listBoxRomId_ = focused.id;
-        listBoxManualSpin_ = false;
-        listBoxRotY_ = 0.28f;
-        listBoxRotX_ = 0.06f;
-    }
-
     // Center-left Hero 3D Game Case popping out toward the player!
     Box3DRenderParams hero;
     hero.posX = -0.82f;
@@ -1172,6 +1183,7 @@ void RommApp3DS::renderBottomSettings() {
     rows.push_back(std::string("Show Browse-Only Systems: ") + (settings_.showUnsupportedSystems ? "ON" : "OFF"));
     rows.push_back("BIOS / Firmware Manager  >");
     rows.push_back("Recalculate SD Cache Size");
+    rows.push_back("Clear Cover Cache");
     rows.push_back("Log Out (" + settings_.username + ")");
 
     constexpr int kVisible = 7;
@@ -1273,7 +1285,9 @@ void RommApp3DS::renderBottomEmulating() {
                       emu_.currentFps(),
                       emu_.audioAvailable() ? "ON" : "No DSP");
         drawText(18, 40, 0.5f, 0.36f, pal.romm300, stats);
-        drawText(18, 56, 0.5f, 0.34f, pal.textSecondary, "Pause: Tap below, ZL/ZR, or L+R+START");
+        drawText(18, 56, 0.5f, 0.34f, emu_.audioAvailable() ? pal.textSecondary : pal.badgeWarning(),
+                 emu_.audioAvailable() ? "Pause: Tap below, ZL/ZR, or L+R+START"
+                                       : "No DSP: L+Down+Select -> Misc -> Dump DSP");
 
         drawButton({16,  86, 288, 42}, "Pause Menu", true, pal.romm500, ColorRGBA(255, 255, 255));
         drawButton({16, 138, 138, 36}, "Quick Save (S" + std::to_string(emuStateSlot_) + ")", false, pal.romm600, ColorRGBA(255, 255, 255));

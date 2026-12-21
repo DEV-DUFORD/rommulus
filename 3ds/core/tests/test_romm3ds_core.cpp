@@ -870,6 +870,17 @@ void testRomVariantMatching() {
         CHECK(storage2.cachedCoverCacheBytes() == 1024);
     }
 
+    // Automatic cover-cache cap pruning & Clear Cover Cache
+    CHECK(StorageManager::writeFileAtomic(storage.coverCacheDir() + "/sample2.p3d", std::string(2048, 'B')));
+    storage.addCoverCacheBytes(2048);
+    CHECK(storage.cachedCoverCacheBytes() == 3072);
+    int64_t freed = storage.pruneCoverCacheIfNeeded(2500);
+    CHECK(freed > 0);
+    CHECK(storage.cachedCoverCacheBytes() <= 2000);
+    CHECK(storage.clearCoverCache());
+    CHECK(storage.cachedCoverCacheBytes() == 0);
+    CHECK(storage.totalCoverCacheBytes() == 0);
+
     CHECK(storage.clearRomCache());
     auto loaded = storage.findCachedRom(25014);
     CHECK(loaded.has_value());

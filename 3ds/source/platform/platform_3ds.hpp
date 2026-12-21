@@ -47,6 +47,7 @@ public:
     static void setBottomBacklight(bool enabled);
     static bool isBottomDimmed();
     static bool isOld2ds();
+    static bool hasDspFirmware();
 
     // Native 3DS Software Keyboard (returns true if user confirmed input)
     static bool showKeyboard(

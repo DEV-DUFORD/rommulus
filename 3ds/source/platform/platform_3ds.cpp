@@ -514,6 +514,10 @@ bool Platform3DS::isOld2ds() {
     return gIsOld2ds;
 }
 
+bool Platform3DS::hasDspFirmware() {
+    return StorageManager::fileExists("sdmc:/3ds/dspfirm.cdc");
+}
+
 void Platform3DS::setBottomBacklight(bool enabled) {
     // Never hold gsp::Lcd open across frames or HOME/sleep transitions: Horizon OS allows
     // only one exclusive gsp::Lcd session at a time, so keeping it open deadlocks HOME Menu!

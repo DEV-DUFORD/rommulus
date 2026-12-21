@@ -1315,6 +1315,10 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
         Platform3DS::setBottomBacklight(false);
     }
     screen_ = AppScreen::Emulating;
+    if (!emu_.audioAvailable() && !dspHintShown_) {
+        dspHintShown_ = true;
+        showToast("No DSP audio: Rosalina (L+Down+Sel) -> Misc -> Dump DSP", 360);
+    }
 }
 
 void RommApp3DS::install3dsGame() {
@@ -1801,7 +1805,12 @@ void RommApp3DS::launchRemoteStream() {
     streamStateSlot_ = 1;
     setTopScreenWideMode(true); // 800x240 native physical pixels = 2x sharper text while streaming!
     screen_ = AppScreen::Streaming;
-    showToast(stream_.usingHardwareH264() ? "Streaming 800x240 Wide (H.264 HW)" : "Streaming (JPEG Fallback)");
+    if (!Platform3DS::hasDspFirmware() && !dspHintShown_) {
+        dspHintShown_ = true;
+        showToast("No DSP audio: Rosalina (L+Down+Sel) -> Misc -> Dump DSP", 360);
+    } else {
+        showToast(stream_.usingHardwareH264() ? "Streaming 800x240 Wide (H.264 HW)" : "Streaming (JPEG Fallback)");
+    }
 }
 
 void RommApp3DS::finishStreamingAndExit(bool saveAndExit) {
@@ -2295,7 +2304,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
         }
         case MainTab::Settings: {
             const bool isNew3ds = telemetry_.isNew3ds;
-            const int settingRows = isNew3ds ? 10 : 8;
+            const int settingRows = isNew3ds ? 11 : 9;
             constexpr int kVisibleSettingRows = 7;
             constexpr float startY = 28.0f;
             constexpr float rowStep = 25.0f;
@@ -2330,7 +2339,8 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             const int idxShowBrowse = isNew3ds ? 6 : 4;
             const int idxBios       = isNew3ds ? 7 : 5;
             const int idxRecalc     = isNew3ds ? 8 : 6;
-            const int idxLogout     = isNew3ds ? 9 : 7;
+            const int idxClearCov   = isNew3ds ? 9 : 7;
+            const int idxLogout     = isNew3ds ? 10 : 8;
 
             if (act == 0) {
                 // Cycle all 6 RomMulus themes live!
@@ -2392,6 +2402,15 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                     std::snprintf(szBuf, sizeof(szBuf), "SD Cache: %.0f KB", totalBytes / 1024.0);
                 }
                 showToast(szBuf, 200);
+            } else if (act == idxClearCov) {
+                texCache_.setPaused(true);
+                texCache_.clearPending();
+                texCache_.clearGpuCache();
+                runWithSpinner("SD Cache", "Clearing cover art cache...", 0.5f, "Removing .p3d textures...", [&]() {
+                    storage_.clearCoverCache();
+                });
+                texCache_.setPaused(false);
+                showToast("Cover art cache cleared!", 180);
             } else if (act == idxLogout) {
                 performLogout();
             }

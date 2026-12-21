@@ -269,6 +269,8 @@ private:
     float listBoxRotX_ = 0.06f;
     bool listBoxManualSpin_ = false;
     int64_t listBoxRomId_ = 0;
+    float listBoxFocusTime_ = 0.0f;
+    bool dspHintShown_ = false;
     bool showScreenshotMode_ = false;
     int screenshotIdx_ = 0;
     bool touchDraggingBox_ = false;

@@ -49,6 +49,8 @@ public:
     void addCoverCacheBytes(int64_t delta) const;
     int64_t totalSdCacheBytes() const;
     bool clearRomCache() const; // Preserves saves, states, and BIOS files!
+    bool clearCoverCache() const; // Removes cached .p3d covers and resets saved cover cache size
+    int64_t pruneCoverCacheIfNeeded(int64_t maxBytes = 128LL * 1024 * 1024) const; // Prunes oldest .p3d covers past cap
 
     // Save replicas index
     std::vector<SaveReplicaRecord> loadSaveReplicas() const;

@@ -835,6 +835,29 @@ bool TextureCache3DS::hasFailed(const std::string& url) {
     return failed;
 }
 
+const CachedTexture* TextureCache3DS::getIfCached(const std::string& url) {
+    if (url.empty()) return nullptr;
+    auto it = cache_.find(url);
+    if (it == cache_.end()) return nullptr;
+    auto lruIt = lruMap_.find(url);
+    if (lruIt != lruMap_.end()) {
+        lruOrder_.erase(lruIt->second);
+        lruOrder_.push_front(url);
+        lruIt->second = lruOrder_.begin();
+    }
+    return &it->second;
+}
+
+const CachedTexture* TextureCache3DS::getIfCachedWithFallback(const std::string& primaryUrl, const std::string& fallbackUrl) {
+    if (!primaryUrl.empty() && !hasFailed(primaryUrl)) {
+        if (const auto* t = getIfCached(primaryUrl)) return t;
+    }
+    if (!fallbackUrl.empty()) {
+        return getIfCached(fallbackUrl);
+    }
+    return nullptr;
+}
+
 const CachedTexture* TextureCache3DS::getOrQueueWithFallback(const std::string& primaryUrl, const std::string& fallbackUrl) {
     if (!primaryUrl.empty() && !hasFailed(primaryUrl)) {
         return getOrQueue(primaryUrl);
@@ -1261,6 +1284,7 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         std::memcpy(out.data() + sizeof(P3dHeaderV2), bmp.tiledPixels.data(), bmp.tiledPixels.size());
         if (StorageManager::writeFileAtomic(p3dPath, out.data(), out.size())) {
             storage_.addCoverCacheBytes(static_cast<int64_t>(out.size()));
+            storage_.pruneCoverCacheIfNeeded(); // Automatic 128 MB LRU cap on background thread
         }
         if (fromLegacyRaw) StorageManager::removeFile(rawDiskPath);
     }

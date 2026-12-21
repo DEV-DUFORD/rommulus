@@ -47,6 +47,9 @@ public:
     // Non-blocking lookup: returns pointer if already uploaded to GPU, or queues background download.
     const CachedTexture* getOrQueue(const std::string& url);
     const CachedTexture* getOrQueueWithFallback(const std::string& primaryUrl, const std::string& fallbackUrl);
+    // Non-queuing VRAM lookup (0ms, never triggers SD/network work — used during fast list scrolling!)
+    const CachedTexture* getIfCached(const std::string& url);
+    const CachedTexture* getIfCachedWithFallback(const std::string& primaryUrl, const std::string& fallbackUrl);
     bool hasFailed(const std::string& url);
 
     // Call once per frame on main thread to upload at most 1 newly decoded texture to GPU.
