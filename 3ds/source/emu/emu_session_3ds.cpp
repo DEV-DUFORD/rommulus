@@ -555,6 +555,14 @@ bool EmuSession3DS::onEnvironment(unsigned cmd, void* data) {
                 var->value = "33";
                 return true;
             }
+            if (std::strcmp(var->key, "pce_fast_frameskip") == 0) {
+                var->value = "auto";
+                return true;
+            }
+            if (std::strcmp(var->key, "pce_fast_frameskip_threshold") == 0) {
+                var->value = "33";
+                return true;
+            }
             if (std::strcmp(var->key, "mgba_interframe_blending") == 0) {
                 var->value = "OFF";
                 return true;

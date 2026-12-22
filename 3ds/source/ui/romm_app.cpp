@@ -1920,12 +1920,13 @@ void RommApp3DS::run() {
             }
 
             constexpr double kFrameMs = 16.6666667;
+            constexpr int kMaxCatchUpSteps = 3;
             int steps = 0;
-            while (emuAccumMs >= kFrameMs && steps < 3) {
+            while (emuAccumMs >= kFrameMs && steps < kMaxCatchUpSteps) {
                 emuAccumMs -= kFrameMs;
-                // Skip PPU rendering on catch-up steps (keeping final step rendered!) so GBA/SNES
-                // hold full 100% 60Hz game speed & smooth audio without stalling on VBlank!
-                bool isCatchUp = (emuAccumMs >= kFrameMs);
+                // Skip PPU rendering ONLY on intermediate catch-up steps — NEVER on the final step
+                // (steps + 1 == kMaxCatchUpSteps), otherwise slow cores clamped at 66.67ms skip 100% of video!
+                bool isCatchUp = (emuAccumMs >= kFrameMs) && (steps + 1 < kMaxCatchUpSteps);
                 emu_.runFrame(kHeld, cpad, emuFastForward_, isCatchUp);
                 ++steps;
             }

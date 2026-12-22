@@ -114,7 +114,7 @@ private:
     volatile bool shutdown_ = false;
     volatile bool paused_ = false;
     std::list<std::string> pendingUrls_;
-    std::unordered_map<std::string, bool> inFlightOrFailed_;
+    std::string activeWorkerUrl_;
     std::unordered_map<std::string, int> failedCount_;
     std::list<DecodedBitmap> readyBitmaps_;
 };

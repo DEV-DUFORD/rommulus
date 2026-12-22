@@ -607,6 +607,11 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
         if (request.maxResponseBytes > 0) {
             curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(request.maxResponseBytes));
         }
+        if (!request.responseFilePath.empty()) {
+            // Abort stalled cover/file transfers after 8s below 8 KB/s instead of hanging for 30-45s
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 8192L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 8L);
+        }
 
         CURLcode res = curl_easy_perform(curl);
         if (hdrs) curl_slist_free_all(hdrs);

@@ -569,9 +569,6 @@ void TextureCache3DS::setPaused(bool paused) {
 
 void TextureCache3DS::clearPending() {
     LightLock_Lock(&queueLock_);
-    for (const auto& u : pendingUrls_) {
-        inFlightOrFailed_.erase(u);
-    }
     pendingUrls_.clear();
     LightLock_Unlock(&queueLock_);
 }
@@ -597,7 +594,6 @@ void TextureCache3DS::clearGpuCache() {
     LightLock_Lock(&queueLock_);
     pendingUrls_.clear();
     readyBitmaps_.clear();
-    inFlightOrFailed_.clear();
     failedCount_.clear();
     LightLock_Unlock(&queueLock_);
 }
@@ -958,29 +954,33 @@ const CachedTexture* TextureCache3DS::getOrQueue(const std::string& url) {
         LightLock_Unlock(&queueLock_);
         return nullptr;
     }
-    auto inflightIt = inFlightOrFailed_.find(url);
-    if (inflightIt == inFlightOrFailed_.end()) {
-        inFlightOrFailed_[url] = true;
-        // Keep queue bounded so fast scrolling prioritizes the most recently visible covers!
-        if (pendingUrls_.size() >= 12) {
-            std::string dropped = pendingUrls_.back();
-            pendingUrls_.pop_back();
-            inFlightOrFailed_.erase(dropped);
-        }
-        pendingUrls_.push_front(url);
-        LightEvent_Signal(&queueEvent_);
-    } else {
-        // If this URL is already waiting in pendingUrls_, promote it straight to the front!
-        for (auto qit = pendingUrls_.begin(); qit != pendingUrls_.end(); ++qit) {
-            if (*qit == url) {
-                if (qit != pendingUrls_.begin()) {
-                    pendingUrls_.erase(qit);
-                    pendingUrls_.push_front(url);
-                }
-                break;
-            }
+    // Check live worker/queue/ready state directly so no URL can ever become stranded "in-flight"!
+    if (activeWorkerUrl_ == url) {
+        LightLock_Unlock(&queueLock_);
+        return nullptr;
+    }
+    for (const auto& rb : readyBitmaps_) {
+        if (rb.url == url) {
+            LightLock_Unlock(&queueLock_);
+            return nullptr;
         }
     }
+    for (auto qit = pendingUrls_.begin(); qit != pendingUrls_.end(); ++qit) {
+        if (*qit == url) {
+            if (qit != pendingUrls_.begin()) {
+                pendingUrls_.erase(qit);
+                pendingUrls_.push_front(url);
+            }
+            LightLock_Unlock(&queueLock_);
+            return nullptr;
+        }
+    }
+    // Keep queue bounded so fast scrolling prioritizes the most recently visible covers!
+    if (pendingUrls_.size() >= 12) {
+        pendingUrls_.pop_back();
+    }
+    pendingUrls_.push_front(url);
+    LightEvent_Signal(&queueEvent_);
     LightLock_Unlock(&queueLock_);
     return nullptr;
 }
@@ -1002,6 +1002,18 @@ void TextureCache3DS::pumpUploads() {
         if (!hasOne) break;
         if (!bmp.ok) continue;
 
+        // Deduplicate if already present in GPU cache (prevents orphaned LRU entries & texture leaks!)
+        auto existingIt = cache_.find(bmp.url);
+        if (existingIt != cache_.end()) {
+            if (existingIt->second.valid) C3D_TexDelete(&existingIt->second.tex);
+            cache_.erase(existingIt);
+            auto lm = lruMap_.find(bmp.url);
+            if (lm != lruMap_.end()) {
+                lruOrder_.erase(lm->second);
+                lruMap_.erase(lm);
+            }
+        }
+
         evictIfNeeded();
         CachedTexture& slot = cache_[bmp.url];
         if (uploadBitmap(bmp, slot)) {
@@ -1011,9 +1023,6 @@ void TextureCache3DS::pumpUploads() {
             lruMap_[bmp.url] = lruOrder_.begin();
         } else {
             cache_.erase(bmp.url);
-            LightLock_Lock(&queueLock_);
-            inFlightOrFailed_.erase(bmp.url);
-            LightLock_Unlock(&queueLock_);
         }
     }
 }
@@ -1045,9 +1054,6 @@ void TextureCache3DS::evictIfNeeded() {
             if (it->second.valid) C3D_TexDelete(&it->second.tex);
             cache_.erase(it);
         }
-        LightLock_Lock(&queueLock_);
-        inFlightOrFailed_.erase(victim);
-        LightLock_Unlock(&queueLock_);
     }
 }
 
@@ -1323,7 +1329,7 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         req.method = "GET";
         req.url = url;
         req.headers["Accept"] = "image/webp, image/png, image/jpeg, */*;q=0.8";
-        req.timeoutSeconds = isLocalRomm ? 45 : 6;
+        req.timeoutSeconds = isLocalRomm ? 30 : 6;
         req.maxResponseBytes = 32 * 1024 * 1024; // 32 MB safety ceiling (streams straight to SD, zero RAM!)
         req.responseFilePath = tmpPath;
         auto resp = workerHttp_.execute(req);
@@ -1376,6 +1382,7 @@ void TextureCache3DS::workerThreadMain(void* arg) {
         if (!self->pendingUrls_.empty()) {
             nextUrl = std::move(self->pendingUrls_.front());
             self->pendingUrls_.pop_front();
+            self->activeWorkerUrl_ = nextUrl;
         }
         LightLock_Unlock(&self->queueLock_);
 
@@ -1386,16 +1393,13 @@ void TextureCache3DS::workerThreadMain(void* arg) {
 
         auto bmp = self->fetchAndDecode(nextUrl);
         LightLock_Lock(&self->queueLock_);
+        self->activeWorkerUrl_.clear();
         if (bmp.ok) {
             self->failedCount_.erase(nextUrl);
             if (self->readyBitmaps_.size() < 8) {
                 self->readyBitmaps_.push_back(std::move(bmp));
-            } else {
-                // Queue temporarily full — allow future frame to re-queue cleanly
-                self->inFlightOrFailed_.erase(nextUrl);
             }
         } else {
-            self->inFlightOrFailed_.erase(nextUrl);
             if (!self->shutdown_ && !self->paused_) {
                 self->failedCount_[nextUrl] = bmp.permanentFailure ? 2 : (self->failedCount_[nextUrl] + 1);
             }
