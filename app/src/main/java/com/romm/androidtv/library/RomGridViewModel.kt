@@ -36,6 +36,35 @@ class RomGridViewModel(
 
     val uiState: StateFlow<RomGridUiState> = presenter.uiState
 
+    /** Whether this grid offers search, sort and filters (platform grids only). */
+    val supportsFilters: Boolean get() = presenter.supportsFilters
+
+    val filterState: StateFlow<RomGridFilterUiState> = presenter.filterState
+
+    fun onSearchTextChanged(text: String) {
+        presenter.onSearchTextChanged(text)
+    }
+
+    fun submitSearch() {
+        presenter.submitSearch()
+    }
+
+    fun applyFilters(filters: RomFilters) {
+        presenter.applyFilters(filters)
+    }
+
+    fun setSort(sort: RomSortOrder) {
+        presenter.setSort(sort)
+    }
+
+    fun resetSearchAndFilters() {
+        presenter.resetSearchAndFilters()
+    }
+
+    fun loadFilterOptions(force: Boolean = false) {
+        presenter.loadFilterOptions(force)
+    }
+
     fun refresh() {
         presenter.refresh()
     }
