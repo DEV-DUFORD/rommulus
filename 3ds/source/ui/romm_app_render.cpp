@@ -108,6 +108,30 @@ const char* systemBadgeLabel(const std::string& slug) {
     return "BROWSE";
 }
 
+std::string shortCoreHudName(const std::string& fullName) {
+    std::string out = fullName;
+    auto parenPos = out.find(" (");
+    if (parenPos != std::string::npos && parenPos > 0) {
+        out.resize(parenPos);
+    }
+    return truncateText(out, 20);
+}
+
+void drawTextSingleLineFit(C2D_TextBuf buf, float x, float y, float z, float scale, float maxWidth,
+                           ColorRGBA color, const std::string& text) {
+    if (text.empty() || !buf) return;
+    C2D_Text t{};
+    C2D_TextParse(&t, buf, text.c_str());
+    C2D_TextOptimize(&t);
+    float w = 0.0f, h = 0.0f;
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    float s = scale;
+    if (maxWidth > 0.0f && w > maxWidth) {
+        s = scale * (maxWidth / w);
+    }
+    C2D_DrawText(&t, C2D_WithColor, x, y, z, s, s, color.toC2D());
+}
+
 } // namespace
 
 void RommApp3DS::drawText(float x, float y, float z, float scale, ColorRGBA color, const std::string& text, float maxWidth) {
@@ -1275,19 +1299,22 @@ void RommApp3DS::renderBottomEmulating() {
         }
         // Active Gameplay Companion Deck on Bottom Screen!
         C2D_DrawRectSolid(10, 10, 0.3f, 300, 66, pal.cardSurface().toC2D());
-        drawText(18, 16, 0.5f, 0.46f, pal.textPrimary, truncateText(emu_.config().romTitle, 30));
+        drawTextSingleLineFit(textBuf_, 18, 16, 0.5f, 0.46f, 284.0f, pal.textPrimary,
+                              truncateText(emu_.config().romTitle, 36));
         char stats[96];
-        const std::string& shownCore = emu_.config().coreDisplayName.empty()
-            ? emu_.config().coreId
-            : emu_.config().coreDisplayName;
-        std::snprintf(stats, sizeof(stats), "Core: %s  |  %.1f FPS  |  Audio: %s",
+        const std::string shownCore = shortCoreHudName(
+            emu_.config().coreDisplayName.empty()
+                ? emu_.config().coreId
+                : emu_.config().coreDisplayName);
+        std::snprintf(stats, sizeof(stats), "Core: %s | %.1f FPS | Audio: %s",
                       shownCore.c_str(),
                       emu_.currentFps(),
                       emu_.audioAvailable() ? "ON" : "No DSP");
-        drawText(18, 40, 0.5f, 0.36f, pal.romm300, stats);
-        drawText(18, 56, 0.5f, 0.34f, emu_.audioAvailable() ? pal.textSecondary : pal.badgeWarning(),
-                 emu_.audioAvailable() ? "Pause: Tap below, ZL/ZR, or L+R+START"
-                                       : "No DSP: L+Down+Select -> Misc -> Dump DSP");
+        drawTextSingleLineFit(textBuf_, 18, 40, 0.5f, 0.36f, 284.0f, pal.romm300, stats);
+        drawTextSingleLineFit(textBuf_, 18, 56, 0.5f, 0.34f, 284.0f,
+                              emu_.audioAvailable() ? pal.textSecondary : pal.badgeWarning(),
+                              emu_.audioAvailable() ? "Pause: Tap below, ZL/ZR, or L+R+START"
+                                                    : "No DSP: L+Down+Select -> Misc -> Dump DSP");
 
         drawButton({16,  86, 288, 42}, "Pause Menu", true, pal.romm500, ColorRGBA(255, 255, 255));
         drawButton({16, 138, 138, 36}, "Quick Save (S" + std::to_string(emuStateSlot_) + ")", false, pal.romm600, ColorRGBA(255, 255, 255));
@@ -1332,18 +1359,19 @@ void RommApp3DS::renderBottomStreaming() {
             return;
         }
         C2D_DrawRectSolid(10, 10, 0.3f, 300, 72, pal.cardSurface().toC2D());
-        drawText(18, 16, 0.5f, 0.46f, pal.textPrimary, truncateText(stream_.params().romTitle, 30));
+        drawTextSingleLineFit(textBuf_, 18, 16, 0.5f, 0.46f, 284.0f, pal.textPrimary,
+                              truncateText(stream_.params().romTitle, 36));
         char stats[112];
-        std::snprintf(stats, sizeof(stats), "%s  |  %s  |  %.1f FPS  |  %s",
-                      stream_.params().emulatorLabel.c_str(),
+        std::snprintf(stats, sizeof(stats), "%s | %s | %.1f FPS | %s",
+                      shortCoreHudName(stream_.params().emulatorLabel).c_str(),
                       stream_.usingHardwareH264() ? "H.264 HW" : "JPEG",
                       stream_.currentFps(),
                       stream_.audioReady() ? "Opus" : "No DSP");
-        drawText(18, 38, 0.5f, 0.36f, pal.romm300, stats);
+        drawTextSingleLineFit(textBuf_, 18, 38, 0.5f, 0.36f, 284.0f, pal.romm300, stats);
         char resInfo[96];
-        std::snprintf(resInfo, sizeof(resInfo), "%s  |  Pause: L+R+START",
+        std::snprintf(resInfo, sizeof(resInfo), "%s | Pause: L+R+START",
                       stream_.statusLine().c_str());
-        drawText(18, 56, 0.5f, 0.34f, pal.textSecondary, resInfo);
+        drawTextSingleLineFit(textBuf_, 18, 56, 0.5f, 0.34f, 284.0f, pal.textSecondary, resInfo);
 
         drawButton({16,  92, 288, 44}, "Stream Pause Menu", true, pal.romm500, ColorRGBA(255, 255, 255));
         drawButton({16, 144, 288, 38}, "Dim Bottom LCD", false, pal.cardSurface(), pal.textSecondary);
