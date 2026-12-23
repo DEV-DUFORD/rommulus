@@ -592,6 +592,13 @@ void TextureCache3DS::clearGpuCache() {
     cache_.clear();
     lruOrder_.clear();
     lruMap_.clear();
+    // Also release procedural platform textures so Old 2DS gets full linear heap (~832 KB extra)
+    // during native emulation and archive installs; they regenerate procedurally in <5ms on return.
+    for (auto& kv : platformTexCache_) {
+        if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
+    }
+    platformTexCache_.clear();
+    platformTexOrder_.clear();
     LightLock_Lock(&queueLock_);
     pendingUrls_.clear();
     readyBitmaps_.clear();

@@ -1194,13 +1194,16 @@ void RommApp3DS::renderBottomLocal() {
 void RommApp3DS::renderBottomSettings() {
     auto pal = paletteForTheme(settings_.theme);
 
+    const bool has3d    = Platform3DS::has3dScreen();
     const bool isNew3ds = telemetry_.isNew3ds;
-    std::vector<std::string> rows = {
-        std::string("Theme: ") + themeDisplayName(settings_.theme),
-        std::string("Stereoscopic 3D UI: ") + (settings_.video.enableStereo3dUi ? "ON" : "OFF"),
-        std::string("Auto Cloud Save Sync: ") + (settings_.autoSyncSaves ? "ON" : "OFF"),
-        std::string("3DS Save Format: ") + (settings_.azaharCompat3dsSaves ? "Azahar Compat" : "Native (3ds-native)"),
-    };
+    std::vector<std::string> rows;
+    rows.reserve(11);
+    rows.push_back(std::string("Theme: ") + themeDisplayName(settings_.theme));
+    if (has3d) {
+        rows.push_back(std::string("Stereoscopic 3D UI: ") + (settings_.video.enableStereo3dUi ? "ON" : "OFF"));
+    }
+    rows.push_back(std::string("Auto Cloud Save Sync: ") + (settings_.autoSyncSaves ? "ON" : "OFF"));
+    rows.push_back(std::string("3DS Save Format: ") + (settings_.azaharCompat3dsSaves ? "Azahar Compat" : "Native (3ds-native)"));
     if (isNew3ds) {
         rows.push_back(std::string("GBA Core (New 3DS): ") + (settings_.preferGpspOnNew3ds ? "gpSP (Fast)" : "mGBA (Accurate)"));
         rows.push_back(std::string("SNES Core (New 3DS): ") + (settings_.preferSnes9x2002OnNew3ds ? "Snes9x 2002 (Fast)" : "Snes9x (Accurate)"));

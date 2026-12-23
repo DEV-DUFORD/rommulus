@@ -46,13 +46,14 @@ bool RommApp3DS::init() {
 
     // Initialize graphics first so real 3DS screens come up immediately
     gfxInitDefault();
-    gfxSet3D(true); // Enable hardware stereoscopic 3D on Top Screen!
 
     storage_.ensureDirectories();
     std::remove("sdmc:/3ds/rommulus/boot.log");
     logBoot("1:gfx_ok");
 
     Platform3DS::initServices();
+    const bool has3d = Platform3DS::has3dScreen();
+    gfxSet3D(has3d); // Only allocate right-eye 3D framebuffer on 3D-capable models (saves ~576 KB on 2DS!)
     logBoot("2:services_ok");
 
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
@@ -60,7 +61,7 @@ bool RommApp3DS::init() {
     C2D_Prepare();
 
     topLeft_  = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
-    topRight_ = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
+    topRight_ = has3d ? C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT) : nullptr;
     bottom_   = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     textBuf_  = C2D_TextBufNew(4096);
     logBoot("3:c3d_c2d_ok");
@@ -140,10 +141,11 @@ void RommApp3DS::setTopScreenWideMode(bool wide) {
         gfxSetWide(true);
         topLeft_ = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     } else {
+        const bool has3d = Platform3DS::has3dScreen();
         gfxSetWide(false);
-        gfxSet3D(true);
+        gfxSet3D(has3d && settings_.video.enableStereo3dUi);
         topLeft_  = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
-        topRight_ = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
+        topRight_ = has3d ? C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT) : nullptr;
     }
     topWideMode_ = wide;
 }
@@ -633,8 +635,8 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
             float score = 0.0f;
         };
         std::unordered_map<uint64_t, Best3dsMatch> bestPerTid;
-        constexpr int kSweepPage = 100;
-        constexpr int kMaxSweepPages = 25; // up to 2,500 3DS ROMs
+        const int kSweepPage = telemetry_.isNew3ds ? 100 : 50;
+        const int kMaxSweepPages = telemetry_.isNew3ds ? 25 : 50; // up to 2,500 3DS ROMs with smaller JSON peaks on Old 2DS
         int total3ds = static_cast<int>(std::max<int64_t>(plat3dsRomCount, kSweepPage));
         bool sweepComplete = true;
 
@@ -1331,6 +1333,10 @@ void RommApp3DS::install3dsGame() {
     std::string err;
     u64 lastDrawMs = 0;
     std::string lastStage;
+    texCache_.setPaused(true);
+    texCache_.clearPending();
+    texCache_.clearGpuCache();
+    http_.closePersistentHandle();
     bool ok = Platform3DS::install3dsGameFromRomm(
         api_,
         storage_,
@@ -1348,6 +1354,7 @@ void RommApp3DS::install3dsGame() {
         err,
         &installedTid
     );
+    texCache_.setPaused(false);
 
     if (!ok) {
         showToast("3DS Install failed: " + err, 720);
@@ -1501,6 +1508,10 @@ void RommApp3DS::uninstall3dsGame() {
 void RommApp3DS::installNdsGame() {
     std::string installedPath;
     std::string err;
+    texCache_.setPaused(true);
+    texCache_.clearPending();
+    texCache_.clearGpuCache();
+    http_.closePersistentHandle();
     bool ok = Platform3DS::installNdsGameFromRomm(
         api_,
         storage_,
@@ -1514,6 +1525,7 @@ void RommApp3DS::installNdsGame() {
         installedPath,
         err
     );
+    texCache_.setPaused(false);
     if (!ok) {
         showToast("DS Install failed: " + err, 260);
         return;
@@ -2324,8 +2336,22 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             break;
         }
         case MainTab::Settings: {
+            const bool has3d    = Platform3DS::has3dScreen();
             const bool isNew3ds = telemetry_.isNew3ds;
-            const int settingRows = isNew3ds ? 11 : 9;
+            int nextIdx = 0;
+            const int idxTheme      = nextIdx++;
+            const int idxStereo3d   = has3d ? nextIdx++ : -1;
+            const int idxAutoSync   = nextIdx++;
+            const int idx3dsFormat  = nextIdx++;
+            const int idxGbaCore    = isNew3ds ? nextIdx++ : -1;
+            const int idxSnesCore   = isNew3ds ? nextIdx++ : -1;
+            const int idxShowBrowse = nextIdx++;
+            const int idxBios       = nextIdx++;
+            const int idxRecalc     = nextIdx++;
+            const int idxClearCov   = nextIdx++;
+            const int idxLogout     = nextIdx++;
+            const int settingRows   = nextIdx;
+
             constexpr int kVisibleSettingRows = 7;
             constexpr float startY = 28.0f;
             constexpr float rowStep = 25.0f;
@@ -2356,39 +2382,32 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                 act = settingsSel_;
             }
 
-            // Map visible row index to logical action (rows 4 & 5 = New 3DS GBA/SNES Core toggles)
-            const int idxShowBrowse = isNew3ds ? 6 : 4;
-            const int idxBios       = isNew3ds ? 7 : 5;
-            const int idxRecalc     = isNew3ds ? 8 : 6;
-            const int idxClearCov   = isNew3ds ? 9 : 7;
-            const int idxLogout     = isNew3ds ? 10 : 8;
-
-            if (act == 0) {
+            if (act == idxTheme) {
                 // Cycle all 6 RomMulus themes live!
                 int next = (static_cast<int>(settings_.theme) + 1) % 6;
                 settings_.theme = static_cast<RommTheme>(next);
                 storage_.saveSettings(settings_);
                 showToast(std::string("Theme: ") + themeDisplayName(settings_.theme));
-            } else if (act == 1) {
+            } else if (has3d && act == idxStereo3d) {
                 settings_.video.enableStereo3dUi = !settings_.video.enableStereo3dUi;
                 gfxSet3D(settings_.video.enableStereo3dUi);
                 storage_.saveSettings(settings_);
-            } else if (act == 2) {
+            } else if (act == idxAutoSync) {
                 settings_.autoSyncSaves = !settings_.autoSyncSaves;
                 storage_.saveSettings(settings_);
-            } else if (act == 3) {
+            } else if (act == idx3dsFormat) {
                 settings_.azaharCompat3dsSaves = !settings_.azaharCompat3dsSaves;
                 storage_.saveSettings(settings_);
                 showToast(settings_.azaharCompat3dsSaves
                     ? "3DS Saves: Azahar Stream Compat (.saves.zip)"
                     : "3DS Saves: Native 3DS Format (3ds-native)");
-            } else if (isNew3ds && act == 4) {
+            } else if (isNew3ds && act == idxGbaCore) {
                 settings_.preferGpspOnNew3ds = !settings_.preferGpspOnNew3ds;
                 storage_.saveSettings(settings_);
                 showToast(settings_.preferGpspOnNew3ds
                     ? "GBA Emulator: gpSP (Fast ARM JIT)"
                     : "GBA Emulator: mGBA (Higher Accuracy)");
-            } else if (isNew3ds && act == 5) {
+            } else if (isNew3ds && act == idxSnesCore) {
                 settings_.preferSnes9x2002OnNew3ds = !settings_.preferSnes9x2002OnNew3ds;
                 storage_.saveSettings(settings_);
                 showToast(settings_.preferSnes9x2002OnNew3ds

@@ -24,6 +24,7 @@ bool gAcInitialized = false;
 bool gSslcInitialized = false;
 bool gBottomDimmed = false;
 bool gIsOld2ds = false;
+bool gHas3dScreen = true;
 bool gSocInitialized = false;
 u32* gSocBuffer = nullptr;
 bool gIsNew3ds = false;
@@ -458,7 +459,9 @@ bool Platform3DS::initServices() {
         if (R_SUCCEEDED(CFGU_GetSystemModel(&model))) {
             // Model 3 = Old Nintendo 2DS (single unified physical LCD panel; turning off bottom
             // backlight via gsp::Lcd kills BOTH screens, so we simulate dimming in software!)
+            // Models 3 (Old 2DS) & 5 (New 2DS XL) have no stereoscopic 3D parallax barrier.
             gIsOld2ds = (model == CFG_MODEL_2DS);
+            gHas3dScreen = (model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL);
         }
         cfguExit();
     }
@@ -512,6 +515,10 @@ bool Platform3DS::isBottomDimmed() {
 
 bool Platform3DS::isOld2ds() {
     return gIsOld2ds;
+}
+
+bool Platform3DS::has3dScreen() {
+    return gHas3dScreen;
 }
 
 bool Platform3DS::hasDspFirmware() {
