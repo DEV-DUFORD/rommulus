@@ -168,7 +168,25 @@ std::string CoreManifest::canonicalSystemSlug(const std::string& rawSlug) {
         {"nintendo-ds", "nds"},
         {"nintendo-dsi", "nds"},
         {"dsi", "nds"},
-        {"ds", "nds"}
+        {"ds", "nds"},
+        {"ps1", "psx"},
+        {"playstation", "psx"},
+        {"ps-vita", "psvita"},
+        {"vita", "psvita"},
+        {"gamecube", "ngc"},
+        {"gc", "ngc"},
+        {"dreamcast", "dc"},
+        {"sega-saturn", "saturn"},
+        {"sega32x", "sega32"},
+        {"32x", "sega32"},
+        {"sega-32x", "sega32"},
+        {"wii-u", "wiiu"},
+        {"xbox-360", "xbox360"},
+        {"xbox-one", "xboxone"},
+        {"xbox-series-x", "xboxseries"},
+        {"nintendo-switch", "switch"},
+        {"ms-dos", "dos"},
+        {"pc-dos", "dos"}
     };
     std::string lower = normalizeLower(rawSlug);
     auto it = kAliases.find(lower);

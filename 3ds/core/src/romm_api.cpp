@@ -505,7 +505,10 @@ ApiResult<SyncNegotiationResult> RommApiClient::negotiateSaveSync(
     req.body = json_api::buildSyncNegotiatePayload(deviceId, saves);
     auto resp = http_.execute(req);
     if (!resp.ok()) {
-        return ApiResult<SyncNegotiationResult>::fail("Sync negotiate failed", resp.statusCode, resp.statusCode == 401);
+        std::string reason = resp.errorMessage.empty()
+            ? ("Sync negotiate failed (HTTP " + std::to_string(resp.statusCode) + ")")
+            : ("Sync negotiate failed: " + resp.errorMessage);
+        return ApiResult<SyncNegotiationResult>::fail(reason, resp.statusCode, resp.statusCode == 401);
     }
     auto parsed = json_api::parseSyncNegotiation(resp.body);
     if (!parsed) return ApiResult<SyncNegotiationResult>::fail("Invalid sync negotiation JSON");

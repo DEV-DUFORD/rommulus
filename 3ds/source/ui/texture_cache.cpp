@@ -646,35 +646,66 @@ const CachedTexture& TextureCache3DS::fallbackTexture() {
 namespace {
 
 struct PlatformCaseStyle {
-    ColorRGBA shell;      // Main plastic/cardboard case color
+    ColorRGBA shell;      // Main North American plastic/cardboard case color
     ColorRGBA header;     // Top console branding band
     ColorRGBA accent;     // Secondary stripe / badge accent
     ColorRGBA accent2;    // Optional third accent (e.g. N64 / Genesis grid)
     bool hasRedGrid = false;
     bool hasFourBar = false;
     bool isJewelCase = false;
+    bool isCardboard = false;
 };
 
 PlatformCaseStyle styleForPlatform(const std::string& slug) {
     std::string c = CoreManifest::canonicalSystemSlug(slug);
-    if (c == "3ds")      return {ColorRGBA::fromHex(0xF1F3F5), ColorRGBA::fromHex(0xD8262E), ColorRGBA::fromHex(0x9BA4AE), ColorRGBA::fromHex(0xE60012), false, false, false};
-    if (c == "nds")      return {ColorRGBA::fromHex(0x3B4048), ColorRGBA::fromHex(0xEEF2F6), ColorRGBA::fromHex(0x74808E), ColorRGBA::fromHex(0xCFD6DE), false, false, false};
-    if (c == "gba")      return {ColorRGBA::fromHex(0x363A74), ColorRGBA::fromHex(0xC2CAD6), ColorRGBA::fromHex(0x636AC2), ColorRGBA::fromHex(0xE0E5EE), false, false, false};
+    // Nintendo handhelds & home consoles (North American retail cases)
+    if (c == "3ds")      return {ColorRGBA::fromHex(0xF1F3F5), ColorRGBA::fromHex(0xD8262E), ColorRGBA::fromHex(0x9BA4AE), ColorRGBA::fromHex(0xE60012), false, false, false, false};
+    if (c == "nds")      return {ColorRGBA::fromHex(0x2B2E34), ColorRGBA::fromHex(0xEEF2F6), ColorRGBA::fromHex(0x74808E), ColorRGBA::fromHex(0xCFD6DE), false, false, false, false};
+    if (c == "wii")      return {ColorRGBA::fromHex(0xF2F5F8), ColorRGBA::fromHex(0x4AB3E8), ColorRGBA::fromHex(0xB8C7D4), ColorRGBA::fromHex(0x2299D6), false, false, false, false};
+    if (c == "wiiu")     return {ColorRGBA::fromHex(0x009AC7), ColorRGBA::fromHex(0xF5F8FA), ColorRGBA::fromHex(0x63C8F2), ColorRGBA::fromHex(0xFFFFFF), false, false, false, false};
+    if (c == "switch")   return {ColorRGBA::fromHex(0xD6DCE2), ColorRGBA::fromHex(0xE60012), ColorRGBA::fromHex(0xB82026), ColorRGBA::fromHex(0xFFFFFF), false, false, false, false};
+    if (c == "ngc")      return {ColorRGBA::fromHex(0x1C1E24), ColorRGBA::fromHex(0x5B4BB8), ColorRGBA::fromHex(0x887CE0), ColorRGBA::fromHex(0xD0D5DF), false, false, false, false}; // NA black DVD case
+    if (c == "n64")      return {ColorRGBA::fromHex(0x20232B), ColorRGBA::fromHex(0x1E7B3A), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0xF4B400), false, true,  false, true};
+    if (c == "snes")     return {ColorRGBA::fromHex(0x1D1E24), ColorRGBA::fromHex(0x6A57B8), ColorRGBA::fromHex(0xD62839), ColorRGBA::fromHex(0x9B8CE0), false, false, false, true};
+    if (c == "nes")      return {ColorRGBA::fromHex(0x222429), ColorRGBA::fromHex(0xC81D25), ColorRGBA::fromHex(0xB9C0C8), ColorRGBA::fromHex(0xE63946), false, false, false, true};
+    if (c == "gba")      return {ColorRGBA::fromHex(0x363A74), ColorRGBA::fromHex(0xC2CAD6), ColorRGBA::fromHex(0x636AC2), ColorRGBA::fromHex(0xE0E5EE), false, false, false, true};
     if (c == "gb" || c == "gbc")
-                         return {ColorRGBA::fromHex(0xD8DCE0), ColorRGBA::fromHex(0x2D3C8A), ColorRGBA::fromHex(0xB82E6B), ColorRGBA::fromHex(0x26897E), false, false, false};
-    if (c == "snes")     return {ColorRGBA::fromHex(0x25242B), ColorRGBA::fromHex(0x6A57B8), ColorRGBA::fromHex(0xD62839), ColorRGBA::fromHex(0x9B8CE0), false, false, false};
-    if (c == "nes")      return {ColorRGBA::fromHex(0x23252A), ColorRGBA::fromHex(0xC81D25), ColorRGBA::fromHex(0xB9C0C8), ColorRGBA::fromHex(0xE63946), false, false, false};
-    if (c == "n64")      return {ColorRGBA::fromHex(0x22262E), ColorRGBA::fromHex(0x1E7B3A), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0xF4B400), false, true,  false};
-    if (c == "ngc")      return {ColorRGBA::fromHex(0x3B306E), ColorRGBA::fromHex(0x181A20), ColorRGBA::fromHex(0x887CE0), ColorRGBA::fromHex(0xD0D5DF), false, false, false};
-    if (c == "wii")      return {ColorRGBA::fromHex(0xF2F5F8), ColorRGBA::fromHex(0x4AB3E8), ColorRGBA::fromHex(0xB8C7D4), ColorRGBA::fromHex(0x2299D6), false, false, false};
-    if (c == "wiiu")     return {ColorRGBA::fromHex(0x0F9BD7), ColorRGBA::fromHex(0xF5F8FA), ColorRGBA::fromHex(0x63C8F2), ColorRGBA::fromHex(0xFFFFFF), false, false, false};
-    if (c == "psx")      return {ColorRGBA::fromHex(0x1A1C20), ColorRGBA::fromHex(0xE6E9EE), ColorRGBA::fromHex(0x7B838E), ColorRGBA::fromHex(0x2F52B2), false, false, true};
-    if (c == "ps2")      return {ColorRGBA::fromHex(0x152244), ColorRGBA::fromHex(0x1D5FD6), ColorRGBA::fromHex(0x4A90FF), ColorRGBA::fromHex(0xD6E4FF), false, false, false};
-    if (c == "psp")      return {ColorRGBA::fromHex(0xE9EEF4), ColorRGBA::fromHex(0x171A21), ColorRGBA::fromHex(0x9AA5B4), ColorRGBA::fromHex(0xFFFFFF), false, false, false};
-    if (c == "genesis")  return {ColorRGBA::fromHex(0x1C1E22), ColorRGBA::fromHex(0xC92127), ColorRGBA::fromHex(0x8E1920), ColorRGBA::fromHex(0xD8DDE4), true,  false, false};
-    if (c == "dc")       return {ColorRGBA::fromHex(0xF0F2F5), ColorRGBA::fromHex(0xE85D24), ColorRGBA::fromHex(0xBAC2CC), ColorRGBA::fromHex(0xF47C3C), false, false, true};
+                         return {ColorRGBA::fromHex(0xD8DCE0), ColorRGBA::fromHex(0x2D3C8A), ColorRGBA::fromHex(0xB82E6B), ColorRGBA::fromHex(0x26897E), false, false, false, true};
+
+    // Microsoft Xbox family (North American translucent green cases)
+    if (c == "xbox")     return {ColorRGBA::fromHex(0x359B28), ColorRGBA::fromHex(0x141816), ColorRGBA::fromHex(0x86E33B), ColorRGBA::fromHex(0xE8F5E0), false, false, false, false}; // NA OG Xbox emerald-lime green
+    if (c == "xbox360")  return {ColorRGBA::fromHex(0x7DC218), ColorRGBA::fromHex(0xF2F4F7), ColorRGBA::fromHex(0x4E8F10), ColorRGBA::fromHex(0xD8E8C8), false, false, false, false}; // NA Xbox 360 bright lime-green
+    if (c == "xboxone" || c == "xboxseries")
+                         return {ColorRGBA::fromHex(0x107C10), ColorRGBA::fromHex(0x1A1E1B), ColorRGBA::fromHex(0x52B848), ColorRGBA::fromHex(0xF0F4F0), false, false, false, false}; // NA Xbox One/Series forest green
+
+    // Sony PlayStation family (North American retail cases)
+    if (c == "psx")      return {ColorRGBA::fromHex(0x23262C), ColorRGBA::fromHex(0xE6E9EE), ColorRGBA::fromHex(0x7B838E), ColorRGBA::fromHex(0x2F52B2), false, false, true,  false}; // NA black-tray CD jewel
+    if (c == "ps2")      return {ColorRGBA::fromHex(0x1A1C21), ColorRGBA::fromHex(0x1D5FD6), ColorRGBA::fromHex(0x4A90FF), ColorRGBA::fromHex(0xD6E4FF), false, false, false, false}; // NA matte black DVD case
+    if (c == "ps3")      return {ColorRGBA::fromHex(0xCFD6DE), ColorRGBA::fromHex(0x181A1F), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0xEEF2F6), false, false, false, false}; // NA clear frosty Blu-ray
+    if (c == "ps4")      return {ColorRGBA::fromHex(0x0E55C4), ColorRGBA::fromHex(0x0B3D91), ColorRGBA::fromHex(0x4E94FF), ColorRGBA::fromHex(0xFFFFFF), false, false, false, false}; // NA PS4 royal blue
+    if (c == "ps5")      return {ColorRGBA::fromHex(0x0E55C4), ColorRGBA::fromHex(0xF2F5F8), ColorRGBA::fromHex(0x3B82F6), ColorRGBA::fromHex(0x151820), false, false, false, false}; // NA PS5 royal blue w/ white banner
+    if (c == "psp")      return {ColorRGBA::fromHex(0xD4DBE3), ColorRGBA::fromHex(0x171A21), ColorRGBA::fromHex(0x9AA5B4), ColorRGBA::fromHex(0xFFFFFF), false, false, false, false}; // NA clear UMD case
+    if (c == "psvita")   return {ColorRGBA::fromHex(0x0E5FD9), ColorRGBA::fromHex(0xF2F6FC), ColorRGBA::fromHex(0x5DA0FF), ColorRGBA::fromHex(0x0A3D91), false, false, false, false}; // NA cobalt blue Vita case
+
+    // Sega family (North American retail cases)
+    if (c == "genesis")  return {ColorRGBA::fromHex(0x1B1D22), ColorRGBA::fromHex(0xC92127), ColorRGBA::fromHex(0x8E1920), ColorRGBA::fromHex(0xD8DDE4), true,  false, false, false}; // NA black clamshell
+    if (c == "sega32")   return {ColorRGBA::fromHex(0xE6C21E), ColorRGBA::fromHex(0x1B1D22), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0xFFF3A8), false, false, false, true};  // NA yellow cardboard box
+    if (c == "sms")      return {ColorRGBA::fromHex(0x1C1E22), ColorRGBA::fromHex(0xECEFF3), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0x9CA4B0), false, false, false, false}; // NA black clamshell
+    if (c == "gamegear") return {ColorRGBA::fromHex(0x252932), ColorRGBA::fromHex(0x1E60B8), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0x1F9B4E), false, false, false, true};  // NA charcoal cardboard
+    if (c == "segacd")   return {ColorRGBA::fromHex(0xC6CFD8), ColorRGBA::fromHex(0x1646A8), ColorRGBA::fromHex(0x4A88E8), ColorRGBA::fromHex(0xE8EEF4), false, false, true,  false}; // NA clear longbox
+    if (c == "saturn")   return {ColorRGBA::fromHex(0xC6CFD8), ColorRGBA::fromHex(0x181B22), ColorRGBA::fromHex(0x2B6FD6), ColorRGBA::fromHex(0xE8EEF4), false, false, true,  false}; // NA clear longbox
+    if (c == "dc")       return {ColorRGBA::fromHex(0xE4E8EE), ColorRGBA::fromHex(0xE85D24), ColorRGBA::fromHex(0xBAC2CC), ColorRGBA::fromHex(0xF47C3C), false, false, true,  false}; // NA white-tray jewel
+
+    // NEC / Atari / Classic PC (North American retail cases)
+    if (c == "tg16")     return {ColorRGBA::fromHex(0x23262C), ColorRGBA::fromHex(0xF26522), ColorRGBA::fromHex(0xF4C41A), ColorRGBA::fromHex(0xE8ECEF), false, false, true,  false}; // NA HuCard jewel case
+    if (c == "atari2600" || c == "atari7800" || c == "lynx")
+                         return {ColorRGBA::fromHex(0x222428), ColorRGBA::fromHex(0xC82828), ColorRGBA::fromHex(0xD4D8DE), ColorRGBA::fromHex(0xF0B429), false, false, false, true};
+    if (c == "neo-geo-pocket" || c == "neo-geo-pocket-color" || c == "wonderswan" || c == "wonderswan-color")
+                         return {ColorRGBA::fromHex(0x2A2E38), ColorRGBA::fromHex(0xD8DCE4), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0x2874C8), false, false, false, true};
+    if (c == "dos")      return {ColorRGBA::fromHex(0x36312C), ColorRGBA::fromHex(0xD8D2C5), ColorRGBA::fromHex(0x8C7B65), ColorRGBA::fromHex(0xF0EAE0), false, false, false, true};
+
     ColorRGBA base = spineColorForPlatform(slug);
-    return {base, ColorRGBA::fromHex(0xE6ECEE), ColorRGBA::fromHex(0x3F9099), ColorRGBA::fromHex(0x102427), false, false, false};
+    return {base, ColorRGBA::fromHex(0xE6ECEE), ColorRGBA::fromHex(0x7B8794), ColorRGBA::fromHex(0x1D2228), false, false, false, false};
 }
 
 inline uint8_t clampByte(int v) {
@@ -868,14 +899,28 @@ const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& pla
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int shade = 0;
-            // Clam-shell parting line down the middle
-            if (x == 15 || x == 16) shade = -42;
-            else if (x == 14 || x == 17) shade = +14;
-            // Outer molded edge bevels
-            else if (x < 3 || x >= w - 3) shade = -20;
-            // Center thumb-opening notch recess
-            if (y >= 50 && y < 78 && x >= 11 && x < 21) {
-                shade -= 18;
+            if (st.isCardboard) {
+                // Cardboard retail box flap: subtle paperboard grain + folded tuck seam (no plastic thumb notch)
+                int grain = (((x * 29 + y * 53) ^ (x * y)) & 7) - 3;
+                shade = grain;
+                if (x < 2 || x >= w - 2) shade -= 16;
+                else if (x == 6 || x == w - 7) shade -= 10;
+            } else if (st.isJewelCase) {
+                // Clear/dark acrylic CD jewel case edge with fine ridge lines & hinge seam
+                if (x == 11 || x == 20) shade = -28;
+                else if (x == 12 || x == 19) shade = +18;
+                else if (x < 3 || x >= w - 3) shade = -18;
+                if ((x >= 4 && x < 9) || (x >= w - 9 && x < w - 4)) {
+                    if ((y % 4) < 2) shade -= 12;
+                }
+            } else {
+                // Standard molded plastic clamshell / DVD / Blu-ray keep-case seam + thumb notch
+                if (x == 15 || x == 16) shade = -42;
+                else if (x == 14 || x == 17) shade = +14;
+                else if (x < 3 || x >= w - 3) shade = -20;
+                if (y >= 50 && y < 78 && x >= 11 && x < 21) {
+                    shade -= 18;
+                }
             }
             setPx(rgba, w, x, y, st.shell, shade);
         }

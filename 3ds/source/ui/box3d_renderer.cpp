@@ -206,8 +206,12 @@ void Box3DRenderer::drawBox(
     const CachedTexture* front = (params.frontTex && params.frontTex->valid) ? params.frontTex : &fallbackTex;
     const ColorRGBA white(255, 255, 255, 255);
     const std::string canon = CoreManifest::canonicalSystemSlug(params.platformSlug);
-    const bool isColorTopBottomBox = (canon == "gb" || canon == "gbc" || canon == "gba" || canon == "nes");
-    const bool isDualSideBox = (canon == "n64" || canon == "snes" || isColorTopBottomBox);
+    const bool isColorTopBottomBox = (canon == "gb" || canon == "gbc" || canon == "gba" || canon == "nes" ||
+                                      canon == "gamegear" || canon == "dos" || canon == "atari2600" ||
+                                      canon == "atari7800" || canon == "lynx" ||
+                                      canon == "neo-geo-pocket" || canon == "neo-geo-pocket-color" ||
+                                      canon == "wonderswan" || canon == "wonderswan-color");
+    const bool isDualSideBox = (canon == "n64" || canon == "snes" || canon == "sega32" || isColorTopBottomBox);
     const bool hasRealSide = (params.sideTex && params.sideTex->valid);
     // Prefer the side art's primary color (most consistent cardboard hue!), falling back to front art color
     const bool hasPrimaryTint =

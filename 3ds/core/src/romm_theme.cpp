@@ -158,25 +158,41 @@ RommPalette paletteForTheme(RommTheme theme) {
 
 ColorRGBA spineColorForPlatform(const std::string& platformSlug) {
     std::string slug = CoreManifest::canonicalSystemSlug(platformSlug);
-    if (slug == "3ds")      return ColorRGBA::fromHex(0xE8E8EC); // Iconic white 3DS case
-    if (slug == "nds")      return ColorRGBA::fromHex(0x2B2D33); // Classic charcoal DS case
-    if (slug == "gba")      return ColorRGBA::fromHex(0x4B3D8F); // Indigo GBA box
-    if (slug == "gb")       return ColorRGBA::fromHex(0x9BA196); // DMG gray
-    if (slug == "gbc")      return ColorRGBA::fromHex(0x5E3FA3); // Atomic purple GBC
-    if (slug == "nes")      return ColorRGBA::fromHex(0xC62828); // NES crimson
-    if (slug == "snes")     return ColorRGBA::fromHex(0x6D5A9E); // SNES purple
-    if (slug == "genesis")  return ColorRGBA::fromHex(0x1C1E24); // Genesis black clamshell
-    if (slug == "sms")      return ColorRGBA::fromHex(0xD9D9DF); // Master System grid white
-    if (slug == "gamegear") return ColorRGBA::fromHex(0x23262E); // Game Gear black
-    if (slug == "segacd")   return ColorRGBA::fromHex(0x1A2E4C); // Sega CD blue
-    if (slug == "tg16")     return ColorRGBA::fromHex(0x34343B); // HuCard jewel case
-    if (slug == "n64")      return ColorRGBA::fromHex(0x264D99); // N64 blue
-    if (slug == "ngc")      return ColorRGBA::fromHex(0x4A3B8C); // GameCube indigo
-    if (slug == "wii")      return ColorRGBA::fromHex(0xEEF2F5); // Wii white
-    if (slug == "psx")      return ColorRGBA::fromHex(0x1D1D22); // PS1 jewel case
-    if (slug == "ps2")      return ColorRGBA::fromHex(0x15357A); // PS2 blue
-    if (slug == "psp")      return ColorRGBA::fromHex(0x252830); // PSP UMD case
-    return ColorRGBA::fromHex(0x28616A); // RomMulus teal default
+    if (slug == "3ds")        return ColorRGBA::fromHex(0xF1F3F5); // Iconic NA white 3DS case
+    if (slug == "nds")        return ColorRGBA::fromHex(0x2B2E34); // Classic NA dark charcoal DS case
+    if (slug == "gba")        return ColorRGBA::fromHex(0x363A74); // Indigo GBA box
+    if (slug == "gb")         return ColorRGBA::fromHex(0xC8CCC4); // DMG gray cardboard
+    if (slug == "gbc")        return ColorRGBA::fromHex(0x5E3FA3); // Atomic purple GBC
+    if (slug == "nes")        return ColorRGBA::fromHex(0x222429); // NA NES black/red box
+    if (slug == "snes")       return ColorRGBA::fromHex(0x1D1E24); // NA SNES black box frame
+    if (slug == "n64")        return ColorRGBA::fromHex(0x20232B); // NA N64 charcoal box
+    if (slug == "ngc")        return ColorRGBA::fromHex(0x1C1E24); // NA GameCube matte black DVD case
+    if (slug == "wii")        return ColorRGBA::fromHex(0xF2F5F8); // Iconic white Wii DVD case
+    if (slug == "wiiu")       return ColorRGBA::fromHex(0x009AC7); // Iconic cyan-blue Wii U DVD case
+    if (slug == "switch")     return ColorRGBA::fromHex(0xD6DCE2); // Clear Switch case
+    if (slug == "xbox")       return ColorRGBA::fromHex(0x359B28); // NA OG Xbox translucent emerald-lime green
+    if (slug == "xbox360")    return ColorRGBA::fromHex(0x7DC218); // NA Xbox 360 bright translucent lime-green
+    if (slug == "xboxone" || slug == "xboxseries")
+                              return ColorRGBA::fromHex(0x107C10); // NA Xbox One/Series forest green
+    if (slug == "psx")        return ColorRGBA::fromHex(0x23262C); // NA PS1 black-tray jewel case
+    if (slug == "ps2")        return ColorRGBA::fromHex(0x1A1C21); // NA PS2 matte black DVD case
+    if (slug == "ps3")        return ColorRGBA::fromHex(0xCFD6DE); // NA PS3 clear frosty Blu-ray case
+    if (slug == "ps4" || slug == "ps5")
+                              return ColorRGBA::fromHex(0x0E55C4); // NA PS4/PS5 royal blue Blu-ray case
+    if (slug == "psp")        return ColorRGBA::fromHex(0xD4DBE3); // NA PSP clear UMD case
+    if (slug == "psvita")     return ColorRGBA::fromHex(0x0E5FD9); // NA PS Vita vibrant cobalt blue case
+    if (slug == "genesis")    return ColorRGBA::fromHex(0x1B1D22); // NA Genesis black clamshell
+    if (slug == "sega32")     return ColorRGBA::fromHex(0xE6C21E); // NA Sega 32X bright yellow box
+    if (slug == "sms")        return ColorRGBA::fromHex(0x1C1E22); // NA Master System black clamshell
+    if (slug == "gamegear")   return ColorRGBA::fromHex(0x252932); // NA Game Gear charcoal box
+    if (slug == "segacd" || slug == "saturn")
+                              return ColorRGBA::fromHex(0xC6CFD8); // NA Sega CD / Saturn clear longbox
+    if (slug == "dc")         return ColorRGBA::fromHex(0xE4E8EE); // NA Dreamcast clear/white jewel case
+    if (slug == "tg16")       return ColorRGBA::fromHex(0x23262C); // NA TG-16 black-tray HuCard jewel case
+    if (slug == "atari2600" || slug == "atari7800" || slug == "lynx")
+                              return ColorRGBA::fromHex(0x222428); // Classic Atari dark cardboard
+    if (slug == "dos")        return ColorRGBA::fromHex(0x36312C); // Classic PC big-box cardboard
+    return ColorRGBA::fromHex(0x2A2E35); // Neutral dark case fallback
 }
 
 BoxDimensions boxDimensionsForPlatform(const std::string& platformSlug) {
@@ -209,13 +225,17 @@ BoxDimensions boxDimensionsForPlatform(const std::string& platformSlug) {
         // Iconic tall, slim PSP UMD case (105mm x 176mm x 15mm, W/H ~0.59)
         return BoxDimensions{0.70f, 1.18f, 0.10f};
     }
+    if (slug == "switch") {
+        // Tall, slim Nintendo Switch retail case (105mm x 170mm x 12mm, W/H ~0.62)
+        return BoxDimensions{0.72f, 1.16f, 0.09f};
+    }
     if (slug == "psvita") {
         // Compact PS Vita case (104mm x 134mm x 12mm, W/H ~0.78)
         return BoxDimensions{0.84f, 1.08f, 0.10f};
     }
-    if (slug == "ps3") {
-        // Shorter Blu-ray keep-case (135mm x 158mm x 14mm, W/H ~0.85)
-        return BoxDimensions{0.91f, 1.06f, 0.09f};
+    if (slug == "ps3" || slug == "ps4" || slug == "ps5" || slug == "xboxone" || slug == "xboxseries") {
+        // Standard Blu-ray keep-case (135mm x 170mm x 14mm, W/H ~0.80)
+        return BoxDimensions{0.88f, 1.10f, 0.09f};
     }
     if (slug == "ngc" || slug == "ps2" || slug == "wii" || slug == "wiiu" ||
         slug == "xbox" || slug == "xbox360") {
