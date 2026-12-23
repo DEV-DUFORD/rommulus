@@ -579,7 +579,12 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
             curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
         }
 
-        struct curl_slist* hdrs = buildAuthHeaders(request.headers, bearerToken_, sessionCookie_);
+        static const std::string kEmptyAuth;
+        struct curl_slist* hdrs = buildAuthHeaders(
+            request.headers,
+            request.omitAuth ? kEmptyAuth : bearerToken_,
+            request.omitAuth ? kEmptyAuth : sessionCookie_
+        );
         if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
         std::string capturedCookie;

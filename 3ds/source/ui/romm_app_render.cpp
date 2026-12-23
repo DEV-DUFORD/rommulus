@@ -580,6 +580,18 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
     if (screen_ == AppScreen::Library && activeTab_ == MainTab::Platforms) {
         if (platSel_ >= 0 && platSel_ < static_cast<int>(platforms_.size())) {
             const auto& p = platforms_[platSel_];
+            static int64_t sLastPlatId = -1;
+            static u64 sPlatFocusMs = 0;
+            u64 nowMs = osGetTime();
+            if (sLastPlatId != p.id) {
+                sLastPlatId = p.id;
+                sPlatFocusMs = nowMs;
+            }
+            const bool platSettled = (nowMs - sPlatFocusMs) >= 150ULL;
+            const CachedTexture* platFront = platSettled
+                ? texCache_.getOrQueuePlatformFront(p.slug, p.logoUrl)
+                : texCache_.getIfCachedPlatformFront(p.slug, p.logoUrl);
+
             box3d_.beginPass(target, iod);
             Box3DRenderParams bp;
             bp.posX = -0.88f;
@@ -588,6 +600,7 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
             bp.rotX = 0.10f;
             bp.rotY = animTime_ * 0.55f;
             bp.platformSlug = p.slug;
+            bp.frontTex = platFront;
             bp.fallbackBackColor = spineColorForPlatform(p.slug);
             box3d_.drawBox(bp, texCache_);
             box3d_.endPass(target);

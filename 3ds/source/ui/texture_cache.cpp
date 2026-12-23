@@ -720,7 +720,530 @@ inline void setPx(std::vector<uint8_t>& buf, int w, int x, int y, ColorRGBA c, i
     buf[idx + 3] = 255;
 }
 
+inline void blendPx(std::vector<uint8_t>& buf, int w, int h, int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (x < 0 || x >= w || y < 0 || y >= h || a == 0) return;
+    size_t idx = (static_cast<size_t>(y) * w + x) * 4;
+    if (a == 255) {
+        buf[idx + 0] = r; buf[idx + 1] = g; buf[idx + 2] = b; buf[idx + 3] = 255;
+        return;
+    }
+    int ia = 255 - a;
+    buf[idx + 0] = static_cast<uint8_t>((static_cast<int>(r) * a + static_cast<int>(buf[idx + 0]) * ia) / 255);
+    buf[idx + 1] = static_cast<uint8_t>((static_cast<int>(g) * a + static_cast<int>(buf[idx + 1]) * ia) / 255);
+    buf[idx + 2] = static_cast<uint8_t>((static_cast<int>(b) * a + static_cast<int>(buf[idx + 2]) * ia) / 255);
+    buf[idx + 3] = 255;
+}
+
+inline ColorRGBA lerpColor(ColorRGBA a, ColorRGBA b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return ColorRGBA(
+        clampByte(static_cast<int>(a.r + (b.r - a.r) * t)),
+        clampByte(static_cast<int>(a.g + (b.g - a.g) * t)),
+        clampByte(static_cast<int>(a.b + (b.b - a.b) * t)),
+        255
+    );
+}
+
+void fillRoundedRect(std::vector<uint8_t>& buf, int w, int h, int rx, int ry, int rw, int rh, int radius, ColorRGBA col, uint8_t alpha) {
+    if (rw <= 0 || rh <= 0) return;
+    int r = std::min(radius, std::min(rw / 2, rh / 2));
+    int r2 = r * r;
+    int x0 = std::max(0, rx);
+    int y0 = std::max(0, ry);
+    int x1 = std::min(w, rx + rw);
+    int y1 = std::min(h, ry + rh);
+    for (int y = y0; y < y1; ++y) {
+        int dy = 0;
+        if (y < ry + r) dy = (ry + r) - y;
+        else if (y >= ry + rh - r) dy = y - (ry + rh - r - 1);
+        for (int x = x0; x < x1; ++x) {
+            int dx = 0;
+            if (x < rx + r) dx = (rx + r) - x;
+            else if (x >= rx + rw - r) dx = x - (rx + rw - r - 1);
+            if (dx > 0 && dy > 0 && (dx * dx + dy * dy) > r2) continue;
+            blendPx(buf, w, h, x, y, col.r, col.g, col.b, alpha);
+        }
+    }
+}
+
+void strokeRoundedRect(std::vector<uint8_t>& buf, int w, int h, int rx, int ry, int rw, int rh, int radius, ColorRGBA col, uint8_t alpha) {
+    if (rw <= 2 || rh <= 2) return;
+    int r = std::min(radius, std::min(rw / 2, rh / 2));
+    int r2 = r * r;
+    int ri = std::max(0, r - 2);
+    int ri2 = ri * ri;
+    int x0 = std::max(0, rx);
+    int y0 = std::max(0, ry);
+    int x1 = std::min(w, rx + rw);
+    int y1 = std::min(h, ry + rh);
+    for (int y = y0; y < y1; ++y) {
+        int dy = 0;
+        if (y < ry + r) dy = (ry + r) - y;
+        else if (y >= ry + rh - r) dy = y - (ry + rh - r - 1);
+        bool onEdgeY = (y == ry || y == ry + rh - 1);
+        for (int x = x0; x < x1; ++x) {
+            int dx = 0;
+            if (x < rx + r) dx = (rx + r) - x;
+            else if (x >= rx + rw - r) dx = x - (rx + rw - r - 1);
+            bool inCorner = (dx > 0 && dy > 0);
+            if (inCorner) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 > r2 || d2 < ri2) continue;
+                blendPx(buf, w, h, x, y, col.r, col.g, col.b, alpha);
+            } else if (onEdgeY || x == rx || x == rx + rw - 1) {
+                blendPx(buf, w, h, x, y, col.r, col.g, col.b, alpha);
+            }
+        }
+    }
+}
+
+// Renders a crisp 256x256 North American retail front box template for any platform and
+// returns the inner artwork window (artX, artY, artW, artH) safe for compositing official logos.
+void renderPlatformFrontCanvas(
+    const std::string& platformSlug,
+    std::vector<uint8_t>& rgba,
+    int& artX, int& artY, int& artW, int& artH,
+    bool drawFallbackBadge
+) {
+    constexpr int W = 256;
+    constexpr int H = 256;
+    rgba.assign(W * H * 4, 255);
+
+    const std::string c = CoreManifest::canonicalSystemSlug(platformSlug);
+    const PlatformCaseStyle st = styleForPlatform(platformSlug);
+
+    // Default inner artwork gradient colors derived from each console's NA identity
+    ColorRGBA bgTop = ColorRGBA::fromHex(0x242A36);
+    ColorRGBA bgBot = ColorRGBA::fromHex(0x11151C);
+    if (c == "3ds")      { bgTop = ColorRGBA::fromHex(0xC82029); bgBot = ColorRGBA::fromHex(0x6D1019); }
+    else if (c == "nds") { bgTop = ColorRGBA::fromHex(0x47505E); bgBot = ColorRGBA::fromHex(0x1E232C); }
+    else if (c == "wii") { bgTop = ColorRGBA::fromHex(0xF3F7FB); bgBot = ColorRGBA::fromHex(0xD3E3F0); }
+    else if (c == "wiiu"){ bgTop = ColorRGBA::fromHex(0xE8F8FD); bgBot = ColorRGBA::fromHex(0xB4E6F8); }
+    else if (c == "ngc") { bgTop = ColorRGBA::fromHex(0x403585); bgBot = ColorRGBA::fromHex(0x181333); }
+    else if (c == "snes"){ bgTop = ColorRGBA::fromHex(0x3B335C); bgBot = ColorRGBA::fromHex(0x1C182C); }
+    else if (c == "n64") { bgTop = ColorRGBA::fromHex(0x283142); bgBot = ColorRGBA::fromHex(0x141924); }
+    else if (c == "nes") { bgTop = ColorRGBA::fromHex(0x343740); bgBot = ColorRGBA::fromHex(0x1A1C22); }
+    else if (c == "gba") { bgTop = ColorRGBA::fromHex(0x4B51A8); bgBot = ColorRGBA::fromHex(0x25285C); }
+    else if (c == "gb")  { bgTop = ColorRGBA::fromHex(0xD5D9D2); bgBot = ColorRGBA::fromHex(0xA6ACA3); }
+    else if (c == "gbc") { bgTop = ColorRGBA::fromHex(0x6742B8); bgBot = ColorRGBA::fromHex(0x2E1D5E); }
+    else if (c == "xbox"){ bgTop = ColorRGBA::fromHex(0x1B2B17); bgBot = ColorRGBA::fromHex(0x0B110A); }
+    else if (c == "xbox360") { bgTop = ColorRGBA::fromHex(0x263A1B); bgBot = ColorRGBA::fromHex(0x101A0C); }
+    else if (c == "xboxone" || c == "xboxseries") { bgTop = ColorRGBA::fromHex(0x163816); bgBot = ColorRGBA::fromHex(0x0A180A); }
+    else if (c == "psx") { bgTop = ColorRGBA::fromHex(0x2D3340); bgBot = ColorRGBA::fromHex(0x151820); }
+    else if (c == "ps2") { bgTop = ColorRGBA::fromHex(0x172A5C); bgBot = ColorRGBA::fromHex(0x0B1226); }
+    else if (c == "ps3") { bgTop = ColorRGBA::fromHex(0x2D313B); bgBot = ColorRGBA::fromHex(0x15171D); }
+    else if (c == "ps4" || c == "ps5") { bgTop = ColorRGBA::fromHex(0x1348A8); bgBot = ColorRGBA::fromHex(0x081F4F); }
+    else if (c == "psp") { bgTop = ColorRGBA::fromHex(0x2D323D); bgBot = ColorRGBA::fromHex(0x14171E); }
+    else if (c == "psvita") { bgTop = ColorRGBA::fromHex(0x1866E0); bgBot = ColorRGBA::fromHex(0x082A6B); }
+    else if (c == "switch") { bgTop = ColorRGBA::fromHex(0x2A2D36); bgBot = ColorRGBA::fromHex(0x14161C); }
+    else if (c == "genesis") { bgTop = ColorRGBA::fromHex(0x1E1F25); bgBot = ColorRGBA::fromHex(0x111216); }
+    else if (c == "sega32") { bgTop = ColorRGBA::fromHex(0x222328); bgBot = ColorRGBA::fromHex(0x121317); }
+    else if (c == "sms") { bgTop = ColorRGBA::fromHex(0xF3F5F8); bgBot = ColorRGBA::fromHex(0xDCE1E8); }
+    else if (c == "gamegear") { bgTop = ColorRGBA::fromHex(0x2D3342); bgBot = ColorRGBA::fromHex(0x161922); }
+    else if (c == "segacd") { bgTop = ColorRGBA::fromHex(0x1B3E80); bgBot = ColorRGBA::fromHex(0x0D1E42); }
+    else if (c == "saturn") { bgTop = ColorRGBA::fromHex(0x262C3B); bgBot = ColorRGBA::fromHex(0x12151E); }
+    else if (c == "dc")  { bgTop = ColorRGBA::fromHex(0xEC6E34); bgBot = ColorRGBA::fromHex(0x8C2C0E); }
+    else if (c == "tg16"){ bgTop = ColorRGBA::fromHex(0x292B33); bgBot = ColorRGBA::fromHex(0x14151A); }
+    else if (c == "dos") { bgTop = ColorRGBA::fromHex(0x474038); bgBot = ColorRGBA::fromHex(0x25211D); }
+
+    // 1. Base outer shell + inner gradient fill
+    const int rim = (c == "snes") ? 14 : 8;
+    for (int y = 0; y < H; ++y) {
+        float ty = static_cast<float>(y) / static_cast<float>(H - 1);
+        for (int x = 0; x < W; ++x) {
+            bool inRim = (x < rim || x >= W - rim || y < rim || y >= H - rim);
+            if (inRim) {
+                int bevel = 0;
+                if (x < 3 || y < 3) bevel = +14;
+                else if (x >= W - 3 || y >= H - 3) bevel = -22;
+                setPx(rgba, W, x, y, st.shell, bevel);
+            } else {
+                float tx = static_cast<float>(x) / static_cast<float>(W - 1);
+                float g = ty * 0.72f + tx * 0.28f;
+                ColorRGBA col = lerpColor(bgTop, bgBot, g);
+                // Subtle sheen across top-left of case artwork sleeve
+                int sheen = static_cast<int>(10.0f * std::max(0.0f, 1.0f - (tx + ty) * 0.85f));
+                setPx(rgba, W, x, y, col, sheen);
+            }
+        }
+    }
+
+    // 2. Signature North American retail banner / sidebar geometry per console!
+    artX = rim + 8; artY = rim + 42; artW = W - 2 * rim - 16; artH = H - 2 * rim - 50;
+
+    if (c == "3ds") {
+        // Iconic NA Nintendo 3DS white vertical strip on the RIGHT + red 3DS block
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = W - rim - 44; x < W - rim; ++x) {
+                setPx(rgba, W, x, y, ColorRGBA::fromHex(0xFFFFFF));
+            }
+            setPx(rgba, W, W - rim - 45, y, ColorRGBA::fromHex(0xC2C8D0));
+        }
+        fillRoundedRect(rgba, W, H, W - rim - 39, rim + 10, 34, 54, 4, ColorRGBA::fromHex(0xD8262E), 255);
+        artX = rim + 6; artY = rim + 8; artW = W - 2 * rim - 56; artH = H - 2 * rim - 16;
+    } else if (c == "nds") {
+        // Iconic NA Nintendo DS white vertical sidebar on the LEFT + dual-screen glyph
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = rim; x < rim + 44; ++x) {
+                setPx(rgba, W, x, y, ColorRGBA::fromHex(0xF3F5F8));
+            }
+            setPx(rgba, W, rim + 44, y, ColorRGBA::fromHex(0x9EA6B2));
+        }
+        strokeRoundedRect(rgba, W, H, rim + 10, rim + 16, 24, 16, 2, ColorRGBA::fromHex(0x4E5663), 255);
+        strokeRoundedRect(rgba, W, H, rim + 10, rim + 36, 24, 16, 2, ColorRGBA::fromHex(0x4E5663), 255);
+        artX = rim + 50; artY = rim + 8; artW = W - 2 * rim - 56; artH = H - 2 * rim - 16;
+    } else if (c == "dc") {
+        // Iconic NA Dreamcast white left strip + orange swirl disc
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = rim; x < rim + 42; ++x) {
+                setPx(rgba, W, x, y, ColorRGBA::fromHex(0xFFFFFF));
+            }
+            setPx(rgba, W, rim + 42, y, ColorRGBA::fromHex(0xCCD3DC));
+        }
+        fillRoundedRect(rgba, W, H, rim + 10, rim + 16, 22, 22, 11, ColorRGBA::fromHex(0xE85D24), 255);
+        fillRoundedRect(rgba, W, H, rim + 15, rim + 21, 12, 12, 6, ColorRGBA::fromHex(0xFFFFFF), 255);
+        fillRoundedRect(rgba, W, H, rim + 18, rim + 24, 6, 6, 3, ColorRGBA::fromHex(0xE85D24), 255);
+        artX = rim + 48; artY = rim + 8; artW = W - 2 * rim - 54; artH = H - 2 * rim - 16;
+    } else if (c == "psx") {
+        // Classic NA PlayStation black left vertical bar + crisp white separator
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = rim; x < rim + 38; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x111317));
+            setPx(rgba, W, rim + 38, y, ColorRGBA::fromHex(0xE6E9EE));
+            setPx(rgba, W, rim + 39, y, ColorRGBA::fromHex(0xE6E9EE));
+        }
+        artX = rim + 46; artY = rim + 8; artW = W - 2 * rim - 52; artH = H - 2 * rim - 16;
+    } else if (c == "genesis") {
+        // Iconic NA Sega Genesis red left bar + subtle red grid over black clamshell
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = rim; x < rim + 36; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xC92127));
+            for (int x = rim + 36; x < W - rim; ++x) {
+                if (((x - rim) % 24) == 0 || ((y - rim) % 24) == 0) {
+                    blendPx(rgba, W, H, x, y, 165, 34, 42, 110);
+                }
+            }
+        }
+        artX = rim + 42; artY = rim + 8; artW = W - 2 * rim - 48; artH = H - 2 * rim - 16;
+    } else if (c == "sega32") {
+        // Iconic NA Sega 32X bright yellow left bar + crimson inner stripe
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = rim; x < rim + 38; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xE6C21E));
+            for (int x = rim + 38; x < rim + 42; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xD62828));
+        }
+        artX = rim + 48; artY = rim + 8; artW = W - 2 * rim - 54; artH = H - 2 * rim - 16;
+    } else if (c == "saturn" || c == "segacd") {
+        ColorRGBA barCol = (c == "saturn") ? ColorRGBA::fromHex(0x161920) : ColorRGBA::fromHex(0x1646A8);
+        ColorRGBA lineCol = (c == "saturn") ? ColorRGBA::fromHex(0x2B6FD6) : ColorRGBA::fromHex(0xDCE6F5);
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = rim; x < rim + 36; ++x) setPx(rgba, W, x, y, barCol);
+            setPx(rgba, W, rim + 36, y, lineCol);
+            setPx(rgba, W, rim + 37, y, lineCol);
+        }
+        artX = rim + 44; artY = rim + 8; artW = W - 2 * rim - 50; artH = H - 2 * rim - 16;
+    } else if (c == "gba") {
+        // Iconic NA GBA silver-indigo vertical right strip
+        for (int y = rim; y < H - rim; ++y) {
+            for (int x = W - rim - 36; x < W - rim; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xCDD4E2));
+            setPx(rgba, W, W - rim - 37, y, ColorRGBA::fromHex(0x636AC2));
+        }
+        artX = rim + 6; artY = rim + 8; artW = W - 2 * rim - 48; artH = H - 2 * rim - 16;
+    } else if (c == "xbox360") {
+        // Iconic NA Xbox 360 curved white top wave banner + glowing lime sweep
+        for (int x = rim; x < W - rim; ++x) {
+            float u = static_cast<float>(x - rim) / static_cast<float>(W - 2 * rim);
+            int waveY = rim + 34 + static_cast<int>(13.0f * std::sin(u * 3.14159265f));
+            for (int y = rim; y < waveY; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xF3F6F9));
+            for (int y = waveY; y < waveY + 8; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x88D91A));
+        }
+        artX = rim + 8; artY = rim + 58; artW = W - 2 * rim - 16; artH = H - 2 * rim - 66;
+    } else if (c == "xbox") {
+        // Iconic NA Original Xbox angled emerald top header + bright neon stripe
+        for (int x = rim; x < W - rim; ++x) {
+            float u = static_cast<float>(x - rim) / static_cast<float>(W - 2 * rim);
+            int cutY = rim + 44 - static_cast<int>(10.0f * u);
+            for (int y = rim; y < cutY; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x36A128));
+            for (int y = cutY; y < cutY + 6; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x8CF03C));
+        }
+        artX = rim + 8; artY = rim + 56; artW = W - 2 * rim - 16; artH = H - 2 * rim - 64;
+    } else if (c == "wiiu") {
+        // Iconic NA Wii U cyan curved top arch + yellow swoop line
+        for (int x = rim; x < W - rim; ++x) {
+            float u = static_cast<float>(x - rim) / static_cast<float>(W - 2 * rim);
+            int waveY = rim + 34 + static_cast<int>(11.0f * std::sin(u * 3.14159265f));
+            for (int y = rim; y < waveY; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x009AC7));
+            for (int y = waveY; y < waveY + 5; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xFFD426));
+        }
+        artX = rim + 8; artY = rim + 54; artW = W - 2 * rim - 16; artH = H - 2 * rim - 62;
+    } else if (c == "wii") {
+        // Iconic glossy white Wii curved top header + subtle sky-blue line
+        for (int x = rim; x < W - rim; ++x) {
+            float u = static_cast<float>(x - rim) / static_cast<float>(W - 2 * rim);
+            int waveY = rim + 34 + static_cast<int>(8.0f * std::sin(u * 3.14159265f));
+            for (int y = rim; y < waveY; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xFFFFFF));
+            for (int y = waveY; y < waveY + 4; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x4AB3E8));
+        }
+        artX = rim + 8; artY = rim + 50; artW = W - 2 * rim - 16; artH = H - 2 * rim - 58;
+    } else if (c == "ngc") {
+        // Iconic NA GameCube curved black top arch + indigo accent
+        for (int x = rim; x < W - rim; ++x) {
+            float u = static_cast<float>(x - rim) / static_cast<float>(W - 2 * rim);
+            int waveY = rim + 42 - static_cast<int>(10.0f * std::sin(u * 3.14159265f));
+            for (int y = rim; y < waveY; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x111318));
+            for (int y = waveY; y < waveY + 4; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x7F6FE6));
+        }
+        artX = rim + 8; artY = rim + 50; artW = W - 2 * rim - 16; artH = H - 2 * rim - 58;
+    } else if (c == "ps2") {
+        // Iconic NA PS2 black top banner + royal-blue gradient bar
+        for (int x = rim; x < W - rim; ++x) {
+            float u = static_cast<float>(x - rim) / static_cast<float>(W - 2 * rim);
+            float peak = 1.0f - std::fabs(u * 2.0f - 1.0f);
+            ColorRGBA barCol = lerpColor(ColorRGBA::fromHex(0x0E307A), ColorRGBA::fromHex(0x4B95FF), peak);
+            for (int y = rim; y < rim + 36; ++y) setPx(rgba, W, x, y, ColorRGBA::fromHex(0x0B0D12));
+            for (int y = rim + 36; y < rim + 42; ++y) setPx(rgba, W, x, y, barCol);
+        }
+        artX = rim + 8; artY = rim + 48; artW = W - 2 * rim - 16; artH = H - 2 * rim - 56;
+    } else if (c == "ps3" || c == "psp" || c == "ps4" || c == "ps5" || c == "psvita" || c == "xboxone" || c == "xboxseries") {
+        for (int y = rim; y < rim + 36; ++y) {
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, st.header);
+        }
+        for (int y = rim + 36; y < rim + 41; ++y) {
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, st.accent);
+        }
+        artX = rim + 8; artY = rim + 48; artW = W - 2 * rim - 16; artH = H - 2 * rim - 56;
+    } else if (c == "switch") {
+        // Iconic Nintendo Switch red top-left square emblem
+        fillRoundedRect(rgba, W, H, rim + 6, rim + 6, 48, 48, 4, ColorRGBA::fromHex(0xE60012), 255);
+        artX = rim + 10; artY = rim + 60; artW = W - 2 * rim - 20; artH = H - 2 * rim - 68;
+    } else if (c == "snes") {
+        // NA SNES classic black frame + bold crimson top-left diagonal corner slash + purple hairline
+        strokeRoundedRect(rgba, W, H, rim, rim, W - 2 * rim, H - 2 * rim, 2, ColorRGBA::fromHex(0x7C69C9), 255);
+        for (int y = rim; y < rim + 44; ++y) {
+            int maxX = rim + 105 - (y - rim) * 2;
+            for (int x = rim; x < std::min(W - rim, maxX); ++x) {
+                setPx(rgba, W, x, y, ColorRGBA::fromHex(0xD62839));
+            }
+        }
+        artX = rim + 8; artY = rim + 38; artW = W - 2 * rim - 16; artH = H - 2 * rim - 46;
+    } else if (c == "n64") {
+        // NA N64 iconic 4-color red/green/blue/yellow horizontal bar
+        const ColorRGBA n64Cols[4] = {
+            ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0x1E8E3E),
+            ColorRGBA::fromHex(0x1A65C9), ColorRGBA::fromHex(0xF4B400)
+        };
+        for (int y = rim; y < rim + 24; ++y) {
+            for (int x = rim; x < W - rim; ++x) {
+                int band = std::clamp(((x - rim) * 4) / (W - 2 * rim), 0, 3);
+                setPx(rgba, W, x, y, n64Cols[band]);
+            }
+        }
+        artX = rim + 8; artY = rim + 32; artW = W - 2 * rim - 16; artH = H - 2 * rim - 40;
+    } else if (c == "nes") {
+        // NA NES classic crimson top + left accent border
+        for (int y = rim; y < rim + 18; ++y)
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xC81D25));
+        for (int y = rim; y < H - rim; ++y)
+            for (int x = rim; x < rim + 14; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xC81D25));
+        artX = rim + 20; artY = rim + 26; artW = W - 2 * rim - 28; artH = H - 2 * rim - 34;
+    } else if (c == "sms") {
+        // Iconic NA Sega Master System white graph-paper grid + crimson top strip
+        for (int y = rim + 24; y < H - rim; ++y) {
+            for (int x = rim; x < W - rim; ++x) {
+                if (((x - rim) % 20) == 0 || ((y - rim) % 20) == 0) {
+                    setPx(rgba, W, x, y, ColorRGBA::fromHex(0xBCC4CE));
+                }
+            }
+        }
+        for (int y = rim; y < rim + 24; ++y)
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xD62828));
+        artX = rim + 8; artY = rim + 32; artW = W - 2 * rim - 16; artH = H - 2 * rim - 40;
+    } else if (c == "gamegear") {
+        // Classic Game Gear blue/red/green top RGB stripes
+        const ColorRGBA ggCols[3] = {
+            ColorRGBA::fromHex(0x1E60B8), ColorRGBA::fromHex(0xD62828), ColorRGBA::fromHex(0x1F9B4E)
+        };
+        for (int y = rim; y < rim + 24; ++y) {
+            for (int x = rim; x < W - rim; ++x) {
+                int band = std::clamp(((x - rim) * 3) / (W - 2 * rim), 0, 2);
+                setPx(rgba, W, x, y, ggCols[band]);
+            }
+        }
+        artX = rim + 8; artY = rim + 32; artW = W - 2 * rim - 16; artH = H - 2 * rim - 40;
+    } else if (c == "tg16") {
+        // Classic TurboGrafx-16 bold orange & yellow racing stripes
+        for (int y = rim; y < rim + 20; ++y)
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xF26522));
+        for (int y = rim + 20; y < rim + 28; ++y)
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, ColorRGBA::fromHex(0xF4C41A));
+        artX = rim + 8; artY = rim + 36; artW = W - 2 * rim - 16; artH = H - 2 * rim - 44;
+    } else {
+        // Generic NA console header strip (GB / GBC / Atari / DOS / others)
+        for (int y = rim; y < rim + 30; ++y)
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, st.header);
+        for (int y = rim + 30; y < rim + 35; ++y)
+            for (int x = rim; x < W - rim; ++x) setPx(rgba, W, x, y, st.accent);
+        artX = rim + 8; artY = rim + 42; artW = W - 2 * rim - 16; artH = H - 2 * rim - 50;
+    }
+
+    if (drawFallbackBadge) {
+        // Clean tactile center emblem shown immediately on frame 0 (or offline) before logo arrives
+        int bw = std::min(artW - 28, 124);
+        int bh = std::min(artH - 48, 72);
+        int bx = artX + (artW - bw) / 2;
+        int by = artY + (artH - bh) / 2;
+        fillRoundedRect(rgba, W, H, bx + 2, by + 4, bw, bh, 12, ColorRGBA(0, 0, 0, 255), 85);
+        fillRoundedRect(rgba, W, H, bx, by, bw, bh, 12, st.header, 230);
+        strokeRoundedRect(rgba, W, H, bx, by, bw, bh, 12, st.accent, 255);
+        fillRoundedRect(rgba, W, H, bx + 14, by + bh / 2 - 4, bw - 28, 8, 4, st.accent2, 235);
+    }
+}
+
+// Composites a decoded official RomM platform logo onto the NA retail front template:
+// - Auto-trims transparent padding so wide wordmarks render crisp and large.
+// - Chooses a frosted white or obsidian dark plaque based on logo pixel luminance so no logo disappears.
+void compositeLogoOntoPlatformFront(
+    std::vector<uint8_t>& canvas,
+    int cw, int ch,
+    int artX, int artY, int artW, int artH,
+    const std::vector<uint8_t>& logoRgba,
+    int lw, int lh
+) {
+    if (lw <= 0 || lh <= 0 || logoRgba.size() < static_cast<size_t>(lw) * static_cast<size_t>(lh) * 4u) return;
+
+    // 1. Find tight bounding box of non-transparent pixels & measure transparency / average luminance
+    int minX = lw, minY = lh, maxX = -1, maxY = -1;
+    uint64_t transparentPx = 0;
+    uint64_t visiblePx = 0;
+    uint64_t lumSum = 0;
+    const size_t totalPx = static_cast<size_t>(lw) * static_cast<size_t>(lh);
+    for (int y = 0; y < lh; ++y) {
+        for (int x = 0; x < lw; ++x) {
+            const uint8_t* p = logoRgba.data() + (static_cast<size_t>(y) * lw + x) * 4;
+            uint8_t a = p[3];
+            if (a < 200) ++transparentPx;
+            if (a >= 16) {
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+            }
+            if (a >= 128) {
+                lumSum += (static_cast<uint64_t>(p[0]) * 299u +
+                           static_cast<uint64_t>(p[1]) * 587u +
+                           static_cast<uint64_t>(p[2]) * 114u) / 1000u;
+                ++visiblePx;
+            }
+        }
+    }
+    if (maxX < minX || maxY < minY) return;
+
+    const bool hasAlpha = (transparentPx * 20u > totalPx); // >5% transparent pixels => PNG logo
+    const int srcX = hasAlpha ? minX : 0;
+    const int srcY = hasAlpha ? minY : 0;
+    const int srcW = hasAlpha ? (maxX - minX + 1) : lw;
+    const int srcH = hasAlpha ? (maxY - minY + 1) : lh;
+    const int avgLum = (visiblePx > 0) ? static_cast<int>(lumSum / visiblePx) : 128;
+
+    // 2. Fit logo cleanly inside the artwork window preserving exact aspect ratio
+    int maxFitW = std::max(16, artW - (hasAlpha ? 30 : 16));
+    int maxFitH = std::max(16, artH - (hasAlpha ? 36 : 18));
+    float scale = std::min(static_cast<float>(maxFitW) / static_cast<float>(srcW),
+                           static_cast<float>(maxFitH) / static_cast<float>(srcH));
+    int dstW = std::max(8, static_cast<int>(srcW * scale));
+    int dstH = std::max(8, static_cast<int>(srcH * scale));
+    int dstX = artX + (artW - dstW) / 2;
+    int dstY = artY + (artH - dstH) / 2;
+
+    if (hasAlpha) {
+        // Smart-contrast frosted display plaque behind transparent PNG logos
+        const int padX = 11;
+        const int padY = 11;
+        int px = std::max(artX + 4, dstX - padX);
+        int py = std::max(artY + 4, dstY - padY);
+        int pw = std::min(artX + artW - 4 - px, dstW + 2 * padX);
+        int ph = std::min(artY + artH - 4 - py, dstH + 2 * padY);
+        const bool brightLogo = (avgLum > 205);
+        ColorRGBA plaqueBg = brightLogo ? ColorRGBA::fromHex(0x141820) : ColorRGBA::fromHex(0xF7F9FC);
+        ColorRGBA plaqueEdge = brightLogo ? ColorRGBA::fromHex(0x5A6678) : ColorRGBA::fromHex(0xCFD6DF);
+        fillRoundedRect(canvas, cw, ch, px + 2, py + 4, pw, ph, 12, ColorRGBA(0, 0, 0, 255), 95);
+        fillRoundedRect(canvas, cw, ch, px, py, pw, ph, 12, plaqueBg, brightLogo ? 232 : 242);
+        strokeRoundedRect(canvas, cw, ch, px, py, pw, ph, 12, plaqueEdge, 220);
+    } else {
+        // Opaque platform image (e.g., JPEG boxart) framed cleanly inside the retail shell
+        fillRoundedRect(canvas, cw, ch, dstX - 1, dstY + 2, dstW + 4, dstH + 4, 4, ColorRGBA(0, 0, 0, 255), 95);
+        fillRoundedRect(canvas, cw, ch, dstX - 2, dstY - 2, dstW + 4, dstH + 4, 3, ColorRGBA::fromHex(0xE8EDF2), 235);
+    }
+
+    // 3. Bilinear sample & alpha-composite trimmed logo onto canvas
+    for (int y = 0; y < dstH; ++y) {
+        float sy = srcY + (static_cast<float>(y) + 0.5f) * static_cast<float>(srcH) / static_cast<float>(dstH) - 0.5f;
+        int y0 = std::clamp(static_cast<int>(std::floor(sy)), 0, lh - 1);
+        int y1 = std::min(y0 + 1, lh - 1);
+        float fy = std::clamp(sy - static_cast<float>(y0), 0.0f, 1.0f);
+        for (int x = 0; x < dstW; ++x) {
+            float sx = srcX + (static_cast<float>(x) + 0.5f) * static_cast<float>(srcW) / static_cast<float>(dstW) - 0.5f;
+            int x0 = std::clamp(static_cast<int>(std::floor(sx)), 0, lw - 1);
+            int x1 = std::min(x0 + 1, lw - 1);
+            float fx = std::clamp(sx - static_cast<float>(x0), 0.0f, 1.0f);
+
+            const uint8_t* p00 = logoRgba.data() + (static_cast<size_t>(y0) * lw + x0) * 4;
+            const uint8_t* p10 = logoRgba.data() + (static_cast<size_t>(y0) * lw + x1) * 4;
+            const uint8_t* p01 = logoRgba.data() + (static_cast<size_t>(y1) * lw + x0) * 4;
+            const uint8_t* p11 = logoRgba.data() + (static_cast<size_t>(y1) * lw + x1) * 4;
+
+            float w00 = (1.0f - fx) * (1.0f - fy);
+            float w10 = fx * (1.0f - fy);
+            float w01 = (1.0f - fx) * fy;
+            float w11 = fx * fy;
+
+            uint8_t r = clampByte(static_cast<int>(p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11));
+            uint8_t g = clampByte(static_cast<int>(p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11));
+            uint8_t b = clampByte(static_cast<int>(p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11));
+            uint8_t a = clampByte(static_cast<int>(p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11));
+            blendPx(canvas, cw, ch, dstX + x, dstY + y, r, g, b, hasAlpha ? a : 255);
+        }
+    }
+}
+
 } // namespace
+
+const CachedTexture& TextureCache3DS::platformFrontTexture(const std::string& platformSlug) {
+    std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
+    std::string key = "front:" + canon;
+    auto it = platformTexCache_.find(key);
+    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+
+    std::vector<uint8_t> rgba256;
+    int ax = 0, ay = 0, aw = 0, ah = 0;
+    renderPlatformFrontCanvas(platformSlug, rgba256, ax, ay, aw, ah, true);
+
+    // 2x2 box-filter supersample to 128x128: smooths curved waves/diagonals AND keeps
+    // non-LRU fallback memory at 64 KB (4x lighter on Old 2DS's 6 MB linear heap)!
+    std::vector<uint8_t> rgba128(128 * 128 * 4, 255);
+    for (int y = 0; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x) {
+            const uint8_t* p00 = rgba256.data() + ((y * 2 + 0) * 256 + (x * 2 + 0)) * 4;
+            const uint8_t* p10 = rgba256.data() + ((y * 2 + 0) * 256 + (x * 2 + 1)) * 4;
+            const uint8_t* p01 = rgba256.data() + ((y * 2 + 1) * 256 + (x * 2 + 0)) * 4;
+            const uint8_t* p11 = rgba256.data() + ((y * 2 + 1) * 256 + (x * 2 + 1)) * 4;
+            uint8_t* dst = rgba128.data() + (y * 128 + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                dst[c] = static_cast<uint8_t>((p00[c] + p10[c] + p01[c] + p11[c] + 2) >> 2);
+            }
+            dst[3] = 255;
+        }
+    }
+
+    DecodedBitmap bmp;
+    bmp.origW = 128; bmp.origH = 128; bmp.texW = 128; bmp.texH = 128;
+    swizzleRgbaToPica(rgba128.data(), 128, 128, 128, 128, bmp.tiledPixels);
+    bmp.primaryColor = spineColorForPlatform(platformSlug);
+    bmp.hasPrimaryColor = true;
+    bmp.ok = true;
+    CachedTexture& slot = platformTexCache_[key];
+    uploadBitmap(bmp, slot);
+    slot.image.tex = &slot.tex;
+    slot.image.subtex = &slot.subtex;
+    return slot;
+}
 
 const CachedTexture& TextureCache3DS::platformSpineTexture(const std::string& platformSlug) {
     std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
@@ -977,6 +1500,22 @@ const CachedTexture* TextureCache3DS::getOrQueueWithFallback(const std::string& 
         return getOrQueue(fallbackUrl);
     }
     return nullptr;
+}
+
+const CachedTexture* TextureCache3DS::getIfCachedPlatformFront(const std::string& platformSlug, const std::string& logoUrl) {
+    if (!logoUrl.empty()) {
+        std::string key = "platfront:" + CoreManifest::canonicalSystemSlug(platformSlug) + "|" + logoUrl;
+        if (const CachedTexture* t = getIfCached(key)) return t;
+    }
+    return &platformFrontTexture(platformSlug);
+}
+
+const CachedTexture* TextureCache3DS::getOrQueuePlatformFront(const std::string& platformSlug, const std::string& logoUrl) {
+    if (!logoUrl.empty()) {
+        std::string key = "platfront:" + CoreManifest::canonicalSystemSlug(platformSlug) + "|" + logoUrl;
+        if (const CachedTexture* t = getOrQueue(key)) return t;
+    }
+    return &platformFrontTexture(platformSlug);
 }
 
 const CachedTexture* TextureCache3DS::getOrQueue(const std::string& url) {
@@ -1354,9 +1893,22 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         StorageManager::removeFile(p3dPath);
     }
 
+    // Synthetic Option B platform-front composite key: "platfront:<canonSlug>|<logoUrl>"
+    bool isPlatformFront = false;
+    std::string platFrontSlug;
+    std::string fetchUrl = url;
+    if (url.rfind("platfront:", 0) == 0) {
+        size_t sep = url.find('|', 10);
+        if (sep != std::string::npos && sep > 10 && sep + 1 < url.size()) {
+            isPlatformFront = true;
+            platFrontSlug = url.substr(10, sep - 10);
+            fetchUrl = url.substr(sep + 1);
+        }
+    }
+
     bool permanentFailure = false;
     // Slow path: decode legacy cached .img or stream fresh from RomM straight to SD temp file (zero RAM buffer!)
-    bool fromLegacyRaw = StorageManager::fileExists(rawDiskPath);
+    bool fromLegacyRaw = !isPlatformFront && StorageManager::fileExists(rawDiskPath);
     if (fromLegacyRaw) {
         if (!decodeImageFile(rawDiskPath, bmp) || !bmp.ok) {
             StorageManager::removeFile(rawDiskPath);
@@ -1368,15 +1920,16 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
         // stream straight to an SD temp file via persistent Keep-Alive TLS and decode row-by-row from FILE*
         // so peak RAM stays <300 KB and the real LaunchBox box2d.png caches permanently as .p3d (~8ms next load)!
         const std::string& origin = workerApi_.origin();
-        bool isLocalRomm = (!origin.empty() && url.rfind(origin, 0) == 0);
+        bool isLocalRomm = (!origin.empty() && fetchUrl.rfind(origin, 0) == 0);
         std::string tmpPath = storage_.coverCacheDir() + "/_fetch_tmp.bin";
         HttpRequest req;
         req.method = "GET";
-        req.url = url;
+        req.url = fetchUrl;
         req.headers["Accept"] = "image/webp, image/png, image/jpeg, */*;q=0.8";
-        req.timeoutSeconds = isLocalRomm ? 30 : 6;
+        req.timeoutSeconds = isLocalRomm ? 30 : (isPlatformFront ? 12 : 6);
         req.maxResponseBytes = 32 * 1024 * 1024; // 32 MB safety ceiling (streams straight to SD, zero RAM!)
         req.responseFilePath = tmpPath;
+        req.omitAuth = !isLocalRomm;
         auto resp = workerHttp_.execute(req);
         if (!resp.ok()) {
             StorageManager::removeFile(tmpPath);
@@ -1390,8 +1943,32 @@ TextureCache3DS::DecodedBitmap TextureCache3DS::fetchAndDecode(const std::string
             StorageManager::removeFile(tmpPath);
             return bmp;
         }
-        if (!decodeImageFile(tmpPath, bmp)) {
-            bmp.permanentFailure = true; // Undecodable format (e.g. WebP/HTML) — fall back immediately!
+        if (isPlatformFront) {
+            std::vector<uint8_t> logoRgba;
+            int lw = 0, lh = 0;
+            bool decOk = decodePngFileRgba(tmpPath, logoRgba, lw, lh) ||
+                         decodeJpegFileRgba(tmpPath, logoRgba, lw, lh);
+#ifdef ROMM3DS_HAS_WEBP
+            if (!decOk) decOk = decodeWebpFileRgba(tmpPath, logoRgba, lw, lh);
+#endif
+            if (decOk && lw > 0 && lh > 0) {
+                std::vector<uint8_t> canvas;
+                int ax = 0, ay = 0, aw = 0, ah = 0;
+                renderPlatformFrontCanvas(platFrontSlug, canvas, ax, ay, aw, ah, false);
+                compositeLogoOntoPlatformFront(canvas, 256, 256, ax, ay, aw, ah, logoRgba, lw, lh);
+                swizzleRgbaToPica(canvas.data(), 256, 256, 256, 256, bmp.tiledPixels);
+                bmp.origW = 256;
+                bmp.origH = 256;
+                bmp.texW = 256;
+                bmp.texH = 256;
+                bmp.primaryColor = spineColorForPlatform(platFrontSlug);
+                bmp.hasPrimaryColor = true;
+                bmp.ok = true;
+            } else {
+                bmp.permanentFailure = true;
+            }
+        } else if (!decodeImageFile(tmpPath, bmp)) {
+            bmp.permanentFailure = true; // Undecodable format — fall back immediately!
         }
         StorageManager::removeFile(tmpPath);
     }
