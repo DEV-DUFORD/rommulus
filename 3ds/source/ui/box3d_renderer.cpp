@@ -164,7 +164,6 @@ void Box3DRenderer::drawBox(
 ) {
     if (!ready_) return;
 
-    const CachedTexture& fallbackTex = texCache.fallbackTexture();
     const CachedTexture& whiteTex    = texCache.whiteTexture();
     const CachedTexture& platSpine   = texCache.platformSpineTexture(params.platformSlug);
     const CachedTexture& platBack    = texCache.platformBackTexture(params.platformSlug);
@@ -203,7 +202,9 @@ void Box3DRenderer::drawBox(
         C3D_DrawArrays(GPU_TRIANGLES, startVert, 6);
     };
 
-    const CachedTexture* front = (params.frontTex && params.frontTex->valid) ? params.frontTex : &fallbackTex;
+    const CachedTexture* front = (params.frontTex && params.frontTex->valid)
+        ? params.frontTex
+        : &texCache.platformFrontTexture(params.platformSlug);
     const ColorRGBA white(255, 255, 255, 255);
     const std::string canon = CoreManifest::canonicalSystemSlug(params.platformSlug);
     const bool isColorTopBottomBox = (canon == "gb" || canon == "gbc" || canon == "gba" || canon == "nes" ||
