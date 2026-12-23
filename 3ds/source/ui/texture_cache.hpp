@@ -93,6 +93,8 @@ private:
     bool decodeImageFile(const std::string& filePath, DecodedBitmap& out);
     bool uploadBitmap(const DecodedBitmap& bmp, CachedTexture& outTex);
     void evictIfNeeded();
+    void evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug = {});
+    void touchPlatformTex(const std::string& key, const std::string& protectPlatformSlug);
 
     RommApiClient& api_;
     CurlHttpClient workerHttp_;
@@ -107,6 +109,7 @@ private:
     CachedTexture fallbackTex_;
     CachedTexture whiteTex_;
     std::unordered_map<std::string, CachedTexture> platformTexCache_;
+    std::list<std::string> platformTexOrder_;
 
     // Background fetch/decode queue (protected by LightLock)
     LightLock queueLock_{};
@@ -117,6 +120,7 @@ private:
     std::list<std::string> pendingUrls_;
     std::string activeWorkerUrl_;
     std::unordered_map<std::string, int> failedCount_;
+    std::unordered_map<std::string, u64> retryAfterMs_;
     std::list<DecodedBitmap> readyBitmaps_;
 };
 

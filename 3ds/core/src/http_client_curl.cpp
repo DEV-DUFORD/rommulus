@@ -613,9 +613,9 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
             curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(request.maxResponseBytes));
         }
         if (!request.responseFilePath.empty()) {
-            // Abort stalled cover/file transfers after 8s below 8 KB/s instead of hanging for 30-45s
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 8192L);
-            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 8L);
+            // Abort truly stalled cover transfers after 12s below 2 KB/s (Old 2DS 2.4 GHz Wi-Fi friendly!)
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 2048L);
+            curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 12L);
         }
 
         CURLcode res = curl_easy_perform(curl);

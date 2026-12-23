@@ -528,10 +528,10 @@ void TextureCache3DS::startWorker() {
     shutdown_ = false;
     paused_ = false;
     workerHttp_.clearAbort();
-    // Spawn low-priority background loader thread (64KB stack) on app core
+    // Spawn background loader thread (64KB stack) on app core (prio + 1 keeps Old 2DS cover fetching responsive during VBlank!)
     s32 prio = 0;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    workerThread_ = threadCreate(workerThreadMain, this, 64 * 1024, prio + 2, -2, false);
+    workerThread_ = threadCreate(workerThreadMain, this, 64 * 1024, prio + 1, -2, false);
 }
 
 void TextureCache3DS::requestStop() {
@@ -580,6 +580,7 @@ TextureCache3DS::~TextureCache3DS() {
         if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
     }
     platformTexCache_.clear();
+    platformTexOrder_.clear();
     if (fallbackTex_.valid) C3D_TexDelete(&fallbackTex_.tex);
     if (whiteTex_.valid) C3D_TexDelete(&whiteTex_.tex);
 }
@@ -595,6 +596,7 @@ void TextureCache3DS::clearGpuCache() {
     pendingUrls_.clear();
     readyBitmaps_.clear();
     failedCount_.clear();
+    retryAfterMs_.clear();
     LightLock_Unlock(&queueLock_);
 }
 
@@ -1094,7 +1096,10 @@ const CachedTexture& TextureCache3DS::platformFrontTexture(const std::string& pl
     std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
     std::string key = "front:" + canon;
     auto it = platformTexCache_.find(key);
-    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+    if (it != platformTexCache_.end() && it->second.valid) {
+        touchPlatformTex(key, canon);
+        return it->second;
+    }
 
     std::vector<uint8_t> rgba256;
     int ax = 0, ay = 0, aw = 0, ah = 0;
@@ -1123,6 +1128,8 @@ const CachedTexture& TextureCache3DS::platformFrontTexture(const std::string& pl
     bmp.primaryColor = spineColorForPlatform(platformSlug);
     bmp.hasPrimaryColor = true;
     bmp.ok = true;
+    touchPlatformTex(key, canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
@@ -1134,7 +1141,10 @@ const CachedTexture& TextureCache3DS::platformSpineTexture(const std::string& pl
     std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
     std::string key = "spine:" + canon;
     auto it = platformTexCache_.find(key);
-    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+    if (it != platformTexCache_.end() && it->second.valid) {
+        touchPlatformTex(key, canon);
+        return it->second;
+    }
 
     PlatformCaseStyle st = styleForPlatform(platformSlug);
     const int w = 64, h = 256;
@@ -1194,6 +1204,8 @@ const CachedTexture& TextureCache3DS::platformSpineTexture(const std::string& pl
     bmp.origW = w; bmp.origH = h; bmp.texW = w; bmp.texH = h;
     swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
     bmp.ok = true;
+    touchPlatformTex(key, canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
@@ -1205,7 +1217,10 @@ const CachedTexture& TextureCache3DS::platformBackTexture(const std::string& pla
     std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
     std::string key = "back:" + canon;
     auto it = platformTexCache_.find(key);
-    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+    if (it != platformTexCache_.end() && it->second.valid) {
+        touchPlatformTex(key, canon);
+        return it->second;
+    }
 
     PlatformCaseStyle st = styleForPlatform(platformSlug);
     const int w = 128, h = 128;
@@ -1287,6 +1302,8 @@ const CachedTexture& TextureCache3DS::platformBackTexture(const std::string& pla
     bmp.origW = w; bmp.origH = h; bmp.texW = w; bmp.texH = h;
     swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
     bmp.ok = true;
+    touchPlatformTex(key, canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
@@ -1298,7 +1315,10 @@ const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& pla
     std::string canon = CoreManifest::canonicalSystemSlug(platformSlug);
     std::string key = "edge:" + canon;
     auto it = platformTexCache_.find(key);
-    if (it != platformTexCache_.end() && it->second.valid) return it->second;
+    if (it != platformTexCache_.end() && it->second.valid) {
+        touchPlatformTex(key, canon);
+        return it->second;
+    }
 
     PlatformCaseStyle st = styleForPlatform(platformSlug);
     const int w = 32, h = 128;
@@ -1338,6 +1358,8 @@ const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& pla
     bmp.origW = w; bmp.origH = h; bmp.texW = w; bmp.texH = h;
     swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
     bmp.ok = true;
+    touchPlatformTex(key, canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
@@ -1345,11 +1367,75 @@ const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& pla
     return slot;
 }
 
+void TextureCache3DS::touchPlatformTex(const std::string& key, const std::string& protectPlatformSlug) {
+    platformTexOrder_.remove(key);
+    platformTexOrder_.push_front(key);
+    const size_t maxPlatTex = (maxTextures_ <= 16) ? 16u : 64u;
+    const std::string protectSuffix = ":" + protectPlatformSlug;
+    while (platformTexCache_.size() > maxPlatTex && !platformTexOrder_.empty()) {
+        // Evict oldest platform texture not belonging to the currently rendering platform
+        bool evicted = false;
+        for (auto rit = platformTexOrder_.rbegin(); rit != platformTexOrder_.rend(); ++rit) {
+            const std::string& cand = *rit;
+            if (cand == key) continue;
+            if (!protectPlatformSlug.empty() && cand.size() >= protectSuffix.size() &&
+                cand.compare(cand.size() - protectSuffix.size(), protectSuffix.size(), protectSuffix) == 0) {
+                continue;
+            }
+            auto it = platformTexCache_.find(cand);
+            if (it != platformTexCache_.end()) {
+                if (it->second.valid) C3D_TexDelete(&it->second.tex);
+                platformTexCache_.erase(it);
+            }
+            platformTexOrder_.erase(std::next(rit).base());
+            evicted = true;
+            break;
+        }
+        if (!evicted) break;
+    }
+}
+
+void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug) {
+    const size_t targetFree = neededBytes + 256u * 1024u;
+    while (linearSpaceFree() < targetFree && !lruOrder_.empty()) {
+        std::string victim = lruOrder_.back();
+        lruOrder_.pop_back();
+        lruMap_.erase(victim);
+        auto it = cache_.find(victim);
+        if (it != cache_.end()) {
+            if (it->second.valid) C3D_TexDelete(&it->second.tex);
+            cache_.erase(it);
+        }
+    }
+    if (linearSpaceFree() < targetFree && !platformTexOrder_.empty()) {
+        const std::string protectSuffix = ":" + protectPlatformSlug;
+        while (linearSpaceFree() < targetFree && platformTexOrder_.size() > 4) {
+            bool evicted = false;
+            for (auto rit = platformTexOrder_.rbegin(); rit != platformTexOrder_.rend(); ++rit) {
+                const std::string& cand = *rit;
+                if (!protectPlatformSlug.empty() && cand.size() >= protectSuffix.size() &&
+                    cand.compare(cand.size() - protectSuffix.size(), protectSuffix.size(), protectSuffix) == 0) {
+                    continue;
+                }
+                auto it = platformTexCache_.find(cand);
+                if (it != platformTexCache_.end()) {
+                    if (it->second.valid) C3D_TexDelete(&it->second.tex);
+                    platformTexCache_.erase(it);
+                }
+                platformTexOrder_.erase(std::next(rit).base());
+                evicted = true;
+                break;
+            }
+            if (!evicted) break;
+        }
+    }
+}
+
 bool TextureCache3DS::hasFailed(const std::string& url) {
     if (url.empty()) return true;
     LightLock_Lock(&queueLock_);
     auto it = failedCount_.find(url);
-    bool failed = (it != failedCount_.end() && it->second >= 2);
+    bool failed = (it != failedCount_.end() && it->second >= 99);
     LightLock_Unlock(&queueLock_);
     return failed;
 }
@@ -1403,7 +1489,12 @@ const CachedTexture* TextureCache3DS::getOrQueue(const std::string& url) {
 
     LightLock_Lock(&queueLock_);
     auto failIt = failedCount_.find(url);
-    if (failIt != failedCount_.end() && failIt->second >= 2) {
+    if (failIt != failedCount_.end() && failIt->second >= 99) {
+        LightLock_Unlock(&queueLock_);
+        return nullptr;
+    }
+    auto retryIt = retryAfterMs_.find(url);
+    if (retryIt != retryAfterMs_.end() && osGetTime() < retryIt->second) {
         LightLock_Unlock(&queueLock_);
         return nullptr;
     }
@@ -1468,8 +1559,22 @@ void TextureCache3DS::pumpUploads() {
         }
 
         evictIfNeeded();
+        evictForLinearSpace(bmp.tiledPixels.size());
         CachedTexture& slot = cache_[bmp.url];
-        if (uploadBitmap(bmp, slot)) {
+        bool ok = uploadBitmap(bmp, slot);
+        while (!ok && !lruOrder_.empty()) {
+            // Linear heap fragmentation fallback on Old 2DS: evict oldest cover and retry!
+            std::string victim = lruOrder_.back();
+            lruOrder_.pop_back();
+            lruMap_.erase(victim);
+            auto vit = cache_.find(victim);
+            if (vit != cache_.end()) {
+                if (vit->second.valid) C3D_TexDelete(&vit->second.tex);
+                cache_.erase(vit);
+            }
+            ok = uploadBitmap(bmp, slot);
+        }
+        if (ok) {
             slot.image.tex = &slot.tex;
             slot.image.subtex = &slot.subtex;
             lruOrder_.push_front(bmp.url);
@@ -1850,12 +1955,20 @@ void TextureCache3DS::workerThreadMain(void* arg) {
         self->activeWorkerUrl_.clear();
         if (bmp.ok) {
             self->failedCount_.erase(nextUrl);
+            self->retryAfterMs_.erase(nextUrl);
             if (self->readyBitmaps_.size() < 8) {
                 self->readyBitmaps_.push_back(std::move(bmp));
             }
         } else {
             if (!self->shutdown_ && !self->paused_) {
-                self->failedCount_[nextUrl] = bmp.permanentFailure ? 2 : (self->failedCount_[nextUrl] + 1);
+                if (bmp.permanentFailure) {
+                    self->failedCount_[nextUrl] = 99;
+                } else {
+                    int n = ++self->failedCount_[nextUrl];
+                    // Back off transient Wi-Fi hiccups (6s, 12s, 20s) instead of permanently blacklisting!
+                    u64 backoffMs = (n == 1) ? 6000ULL : ((n == 2) ? 12000ULL : 20000ULL);
+                    self->retryAfterMs_[nextUrl] = osGetTime() + backoffMs;
+                }
             }
         }
         LightLock_Unlock(&self->queueLock_);
