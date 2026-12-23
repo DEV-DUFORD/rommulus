@@ -34,7 +34,7 @@ bool Box3DRenderer::init() {
     AttrInfo_AddLoader(&attrInfo_, 1, GPU_FLOAT, 2); // v1: texcoord
     AttrInfo_AddLoader(&attrInfo_, 2, GPU_FLOAT, 3); // v2: normal
 
-    vbo_ = static_cast<Box3DVertex*>(linearAlloc(36 * sizeof(Box3DVertex)));
+    vbo_ = static_cast<Box3DVertex*>(linearAlloc(48 * sizeof(Box3DVertex)));
     if (!vbo_) {
         shutdown();
         return false;
@@ -63,14 +63,16 @@ void Box3DRenderer::shutdown() {
 }
 
 void Box3DRenderer::buildUnitBoxGeometry() {
-    // Unit cube [-0.5..+0.5] with 6 faces (6 verts per face):
+    // Unit cube [-0.5..+0.5] with 8 face slices (6 verts each = 48 verts):
     // Face 0 (0..5):   Front (+Z)
     // Face 1 (6..11):  Back (-Z)
-    // Face 2 (12..17): Left Spine (-X)
-    // Face 3 (18..23): Right Edge (+X)
+    // Face 2 (12..17): Left Spine (-X) — portrait UVs
+    // Face 3 (18..23): Right Edge (+X) — portrait UVs
     // Face 4 (24..29): Top (+Y)
     // Face 5 (30..35): Bottom (-Y)
-    static const Box3DVertex kCube[36] = {
+    // Face 6 (36..41): Left Spine (-X) — 90° CW rotated UVs for landscape side scans (e.g. N64 680x95)
+    // Face 7 (42..47): Right Edge (+X) — 90° CW rotated UVs for landscape side scans
+    static const Box3DVertex kCube[48] = {
         // Front (+Z) — UV (0,1) top-left .. (1,0) bottom-right matching swizzleRgbaToPica
         {-0.5f, -0.5f,  0.5f,  0.0f, 0.0f,  0.0f,  0.0f,  1.0f},
         { 0.5f, -0.5f,  0.5f,  1.0f, 0.0f,  0.0f,  0.0f,  1.0f},
@@ -87,7 +89,7 @@ void Box3DRenderer::buildUnitBoxGeometry() {
         { 0.5f,  0.5f, -0.5f,  0.0f, 1.0f,  0.0f,  0.0f, -1.0f},
         { 0.5f, -0.5f, -0.5f,  0.0f, 0.0f,  0.0f,  0.0f, -1.0f},
 
-        // Left Spine (-X)
+        // Left Spine (-X) — standard portrait UVs
         {-0.5f, -0.5f, -0.5f,  0.0f, 0.0f, -1.0f,  0.0f,  0.0f},
         {-0.5f, -0.5f,  0.5f,  1.0f, 0.0f, -1.0f,  0.0f,  0.0f},
         {-0.5f,  0.5f,  0.5f,  1.0f, 1.0f, -1.0f,  0.0f,  0.0f},
@@ -95,7 +97,7 @@ void Box3DRenderer::buildUnitBoxGeometry() {
         {-0.5f,  0.5f, -0.5f,  0.0f, 1.0f, -1.0f,  0.0f,  0.0f},
         {-0.5f, -0.5f, -0.5f,  0.0f, 0.0f, -1.0f,  0.0f,  0.0f},
 
-        // Right Opening Edge (+X)
+        // Right Opening Edge (+X) — standard portrait UVs
         { 0.5f, -0.5f,  0.5f,  0.0f, 0.0f,  1.0f,  0.0f,  0.0f},
         { 0.5f, -0.5f, -0.5f,  1.0f, 0.0f,  1.0f,  0.0f,  0.0f},
         { 0.5f,  0.5f, -0.5f,  1.0f, 1.0f,  1.0f,  0.0f,  0.0f},
@@ -118,6 +120,22 @@ void Box3DRenderer::buildUnitBoxGeometry() {
         { 0.5f, -0.5f,  0.5f,  1.0f, 1.0f,  0.0f, -1.0f,  0.0f},
         {-0.5f, -0.5f,  0.5f,  0.0f, 1.0f,  0.0f, -1.0f,  0.0f},
         {-0.5f, -0.5f, -0.5f,  0.0f, 0.0f,  0.0f, -1.0f,  0.0f},
+
+        // Left Spine (-X) — 90° CW rotated UVs (reads top-to-bottom for landscape spine scans)
+        {-0.5f, -0.5f, -0.5f,  1.0f, 0.0f, -1.0f,  0.0f,  0.0f},
+        {-0.5f, -0.5f,  0.5f,  1.0f, 1.0f, -1.0f,  0.0f,  0.0f},
+        {-0.5f,  0.5f,  0.5f,  0.0f, 1.0f, -1.0f,  0.0f,  0.0f},
+        {-0.5f,  0.5f,  0.5f,  0.0f, 1.0f, -1.0f,  0.0f,  0.0f},
+        {-0.5f,  0.5f, -0.5f,  0.0f, 0.0f, -1.0f,  0.0f,  0.0f},
+        {-0.5f, -0.5f, -0.5f,  1.0f, 0.0f, -1.0f,  0.0f,  0.0f},
+
+        // Right Side (+X) — 90° CW rotated UVs (reads top-to-bottom for landscape spine scans)
+        { 0.5f, -0.5f,  0.5f,  1.0f, 0.0f,  1.0f,  0.0f,  0.0f},
+        { 0.5f, -0.5f, -0.5f,  1.0f, 1.0f,  1.0f,  0.0f,  0.0f},
+        { 0.5f,  0.5f, -0.5f,  0.0f, 1.0f,  1.0f,  0.0f,  0.0f},
+        { 0.5f,  0.5f, -0.5f,  0.0f, 1.0f,  1.0f,  0.0f,  0.0f},
+        { 0.5f,  0.5f,  0.5f,  0.0f, 0.0f,  1.0f,  0.0f,  0.0f},
+        { 0.5f, -0.5f,  0.5f,  1.0f, 0.0f,  1.0f,  0.0f,  0.0f},
     };
     std::memcpy(vbo_, kCube, sizeof(kCube));
     GSPGPU_FlushDataCache(vbo_, sizeof(kCube));
@@ -214,6 +232,11 @@ void Box3DRenderer::drawBox(
                                       canon == "wonderswan" || canon == "wonderswan-color");
     const bool isDualSideBox = (canon == "n64" || canon == "snes" || canon == "sega32" || isColorTopBottomBox);
     const bool hasRealSide = (params.sideTex && params.sideTex->valid);
+    // LaunchBox/ScreenScraper store N64/SNES horizontal box spines as landscape strips (e.g. 680x95);
+    // rotate UVs 90° CW on vertical sides so text reads crisply top-to-bottom instead of stretching 20x!
+    const bool sideIsLandscape = hasRealSide && (params.sideTex->width * 10 > params.sideTex->height * 13);
+    const int leftSideVert  = sideIsLandscape ? 36 : 12;
+    const int rightSideVert = sideIsLandscape ? 42 : 18;
     // Prefer the side art's primary color (most consistent cardboard hue!), falling back to front art color
     const bool hasPrimaryTint =
         (hasRealSide && params.sideTex->hasPrimaryColor) ||
@@ -236,7 +259,7 @@ void Box3DRenderer::drawBox(
 
     // Face 2: Left Side / Spine (real RomM box2d_side if available, else platform-branded spine!)
     if (hasRealSide) {
-        drawTexturedFace(12, params.sideTex, white, true);
+        drawTexturedFace(leftSideVert, params.sideTex, white, true);
     } else if (isColorTopBottomBox && hasPrimaryTint) {
         drawTexturedFace(12, &whiteTex, boxPrimary, false);
     } else {
@@ -246,7 +269,7 @@ void Box3DRenderer::drawBox(
     // Face 3: Right Side (cardboard boxes like N64/SNES/NES/GB/GBC/GBA duplicate side art on BOTH sides!)
     if (isDualSideBox) {
         if (hasRealSide) {
-            drawTexturedFace(18, params.sideTex, white, true);
+            drawTexturedFace(rightSideVert, params.sideTex, white, true);
         } else if (isColorTopBottomBox && hasPrimaryTint) {
             drawTexturedFace(18, &whiteTex, boxPrimary, false);
         } else {
@@ -256,8 +279,13 @@ void Box3DRenderer::drawBox(
         drawTexturedFace(18, &platEdge, white, true);
     }
 
-    // Faces 4 & 5: Top & Bottom (for GB/GBC/GBA/NES cardboard boxes, color-match the side/front primary color!)
-    if (isColorTopBottomBox) {
+    // Faces 4 & 5: Top & Bottom
+    // - Horizontal cardboard boxes (N64/SNES) with landscape side strips show that strip cleanly on Top & Bottom too!
+    // - GB/GBC/GBA/NES cardboard boxes color-match the side/front primary color.
+    if (sideIsLandscape && (canon == "n64" || canon == "snes")) {
+        drawTexturedFace(24, params.sideTex, white, true);
+        drawTexturedFace(30, params.sideTex, white, true);
+    } else if (isColorTopBottomBox) {
         drawTexturedFace(24, &whiteTex, boxPrimary, false);
         drawTexturedFace(30, &whiteTex, boxPrimary, false);
     } else {
