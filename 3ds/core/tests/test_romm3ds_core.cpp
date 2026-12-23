@@ -737,6 +737,72 @@ void testUnslottedAzaharAndConflictTimestamps() {
     CHECK(cfRes.conflict.serverUpdatedAt == "2026-12-20T18:00:00Z");
     CHECK(cfRes.conflict.slot == kUnslottedSaveSlot);
 
+    // 2b. Untracked local save (e.g. fresh empty .sav on a second console with no prior replica)
+    //     must NEVER silently overwrite an existing cloud save even if negotiate returns "upload"!
+    {
+        std::string dsSav = storage.savePath(24556, kDefaultSaveSlot);
+        CHECK(StorageManager::writeFileAtomic(dsSav, "EMPTY_NEW_SAVE"));
+
+        struct UntrackedGuardHttp : IHttpClient {
+            int uploads = 0;
+            std::string existingSavesJson;
+            void setBearerToken(const std::string&) override {}
+            void setSessionCookie(const std::string&) override {}
+            void setAllowInsecureTls(bool) override {}
+            void setCaBundlePath(const std::string&) override {}
+            std::string sessionCookie() const override { return {}; }
+            HttpResponse execute(const HttpRequest& req) override {
+                HttpResponse r;
+                r.statusCode = 200;
+                if (req.url.find("sync/negotiate") != std::string::npos) {
+                    r.body = R"({"session_id":91,"operations":[{"action":"upload","rom_id":24556,"save_id":0,"file_name":"NSMB.sav","slot":"autosave","emulator":"nds-bootstrap"}]})";
+                } else if (req.url.find("/api/saves?rom_id=24556") != std::string::npos) {
+                    r.body = existingSavesJson;
+                } else {
+                    r.body = "{}";
+                }
+                return r;
+            }
+            HttpResponse uploadMultipart(const std::string&, const std::map<std::string, std::string>&, const std::vector<MultipartPart>&, int) override {
+                ++uploads;
+                HttpResponse r;
+                r.statusCode = 200;
+                r.body = R"({"id":1850,"rom_id":24556,"file_name":"NSMB.sav","slot":"autosave","emulator":"nds-bootstrap","updated_at":"2026-12-23T09:00:00Z"})";
+                return r;
+            }
+            HttpResponse downloadToFile(const std::string&, const std::string&, const TransferProgressFn&, int64_t, int64_t) override { return {}; }
+            HttpResponse downloadStream(const std::string&, const StreamChunkFn&, const TransferProgressFn&, int64_t, int64_t) override { return {}; }
+        };
+
+        UntrackedGuardHttp guardHttp;
+        guardHttp.existingSavesJson = R"([{"id":1842,"rom_id":24556,"file_name":"NSMB.sav","slot":"autosave","emulator":"nds-bootstrap","updated_at":"2026-12-23T02:57:33+00:00","content_hash":"d615745c637219e62841f7707a3e971f"}])";
+        RommApiClient guardApi(guardHttp);
+        guardApi.setOrigin("https://romm.example.com");
+        SaveSyncCoordinator guardSync(guardApi, storage);
+
+        auto res = guardSync.syncSaveFile("dev-n3ds", 24556, "New Super Mario Bros.", kDefaultSaveSlot, "nds-bootstrap", dsSav, "NSMB.sav");
+        CHECK(res.status == SaveSyncOutcomeStatus::ConflictNeedsChoice);
+        CHECK(res.conflict.serverSaveId == 1842);
+        CHECK(guardHttp.uploads == 0);
+
+        // Once the device HAS a matching local replica (normal synced play), subsequent edits auto-upload cleanly.
+        SaveReplicaRecord known;
+        known.romId = 24556;
+        known.slot = kDefaultSaveSlot;
+        known.emulator = "nds-bootstrap";
+        known.localPath = dsSav;
+        known.fileName = "NSMB.sav";
+        known.contentMd5 = "d615745c637219e62841f7707a3e971f";
+        known.serverSaveId = 1842;
+        known.serverContentHash = "d615745c637219e62841f7707a3e971f";
+        known.updatedAtIso = "2026-12-23T02:57:33+00:00";
+        storage.upsertSaveReplica(known);
+
+        auto res2 = guardSync.syncSaveFile("dev-n3ds", 24556, "New Super Mario Bros.", kDefaultSaveSlot, "nds-bootstrap", dsSav, "NSMB.sav");
+        CHECK(res2.status == SaveSyncOutcomeStatus::UploadedToServer);
+        CHECK(guardHttp.uploads == 1);
+    }
+
     // 3. Favorites toggle uses POST / DELETE /api/collections/{id}/roms with {"rom_ids":[id]}
     auto favAdd = api.toggleFavoriteCollection(42, true);
     CHECK(favAdd.success);

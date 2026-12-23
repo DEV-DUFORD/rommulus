@@ -1538,24 +1538,8 @@ void RommApp3DS::installNdsGame() {
     showToast("Installed DS ROM for TWiLight Menu++!", 240);
 }
 
-void RommApp3DS::launchInstalledNdsGame() {
+void RommApp3DS::doLaunchNdsNow() {
     if (detailNdsPath_.empty()) return;
-    // Automatically sync cloud .sav before direct-booting into the DS game via nds-bootstrap!
-    if (settings_.autoSyncSaves && !settings_.deviceId.empty()) {
-        SaveSyncOutcome res;
-        runWithSpinner(detail_.title, "Syncing DS Save before launch...", 0.4f, detailNdsPath_, [&]() {
-            res = Platform3DS::syncNdsGameSave(saveSync_, settings_, settings_.deviceId, detail_, detailNdsPath_, kDefaultSaveSlot);
-        });
-        if (res.status == SaveSyncOutcomeStatus::ConflictNeedsChoice) {
-            pendingConflict_ = res.conflict;
-            pendingConflictLocalPath_ = Platform3DS::ndsSavePathForRom(settings_, detailNdsPath_);
-            pendingConflictUploadName_ = StorageManager::sanitizeFileName(detail_.title) + ".sav";
-            pendingConflictEmuTag_ = "nds-bootstrap";
-            pendingConflictIs3ds_ = false;
-            modal_ = ActiveModal::SaveConflict;
-            return;
-        }
-    }
     if (!settings_.deviceId.empty()) {
         api_.reportPlaySession(
             settings_.deviceId,
@@ -1573,6 +1557,29 @@ void RommApp3DS::launchInstalledNdsGame() {
     }
 }
 
+void RommApp3DS::launchInstalledNdsGame() {
+    if (detailNdsPath_.empty()) return;
+    // Automatically sync cloud .sav before direct-booting into the DS game via nds-bootstrap!
+    if (settings_.autoSyncSaves && !settings_.deviceId.empty()) {
+        SaveSyncOutcome res;
+        runWithSpinner(detail_.title, "Syncing DS Save before launch...", 0.4f, detailNdsPath_, [&]() {
+            res = Platform3DS::syncNdsGameSave(saveSync_, settings_, settings_.deviceId, detail_, detailNdsPath_, kDefaultSaveSlot);
+        });
+        if (res.status == SaveSyncOutcomeStatus::ConflictNeedsChoice) {
+            pendingConflict_ = res.conflict;
+            pendingConflictLocalPath_ = Platform3DS::ndsSavePathForRom(settings_, detailNdsPath_);
+            pendingConflictUploadName_ = StorageManager::sanitizeFileName(detail_.title) + ".sav";
+            pendingConflictEmuTag_ = "nds-bootstrap";
+            pendingConflictIs3ds_ = false;
+            pendingConflictLaunch3ds_ = false;
+            pendingConflictLaunchNds_ = true;
+            modal_ = ActiveModal::SaveConflict;
+            return;
+        }
+    }
+    doLaunchNdsNow();
+}
+
 void RommApp3DS::syncNdsGameSave() {
     if (detailNdsPath_.empty()) {
         showToast("Install DS game first");
@@ -1588,6 +1595,8 @@ void RommApp3DS::syncNdsGameSave() {
         pendingConflictUploadName_ = StorageManager::sanitizeFileName(detail_.title) + ".sav";
         pendingConflictEmuTag_ = "nds-bootstrap";
         pendingConflictIs3ds_ = false;
+        pendingConflictLaunch3ds_ = false;
+        pendingConflictLaunchNds_ = false;
         modal_ = ActiveModal::SaveConflict;
         return;
     }
@@ -1615,7 +1624,9 @@ void RommApp3DS::handleConflictResolution(ConflictChoice choice) {
     );
 
     bool launch3dsAfter = pendingConflictIs3ds_ && pendingConflictLaunch3ds_;
+    bool launchNdsAfter = !pendingConflictIs3ds_ && pendingConflictLaunchNds_;
     pendingConflictLaunch3ds_ = false;
+    pendingConflictLaunchNds_ = false;
 
     if (pendingConflictIs3ds_ && choice == ConflictChoice::KeepServer &&
         res.status == SaveSyncOutcomeStatus::DownloadedFromServer && !res.downloadedBytes.empty()) {
@@ -1632,6 +1643,10 @@ void RommApp3DS::handleConflictResolution(ConflictChoice choice) {
     showToast(res.message, 200);
     if (launch3dsAfter) {
         doLaunch3dsTitleNow();
+        return;
+    }
+    if (launchNdsAfter) {
+        doLaunchNdsNow();
         return;
     }
     // If this was a retro game pre-launch conflict, launch now!

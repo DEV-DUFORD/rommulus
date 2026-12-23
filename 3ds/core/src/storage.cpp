@@ -10,6 +10,12 @@
 #include <random>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __3DS__
+extern "C" {
+#include <3ds/result.h>
+#include <3ds/archive.h>
+}
+#endif
 
 namespace romm3ds {
 
@@ -20,6 +26,23 @@ std::string joinPath(const std::string& a, const std::string& b) {
     if (a.empty()) return b;
     if (a.back() == '/') return a + b;
     return a + "/" + b;
+}
+
+// libctru's sdmc stat() zeroes struct stat and never populates st_mtime;
+// archive_getmtime() queries FSUSER_ControlArchive(ARCHIVE_ACTION_GET_TIMESTAMP)
+// and returns Unix-epoch seconds in the same 3DS RTC clock domain as time(nullptr).
+int64_t readFileMtimeEpoch(const std::string& path) {
+#ifdef __3DS__
+    u64 mtime = 0;
+    if (R_SUCCEEDED(archive_getmtime(path.c_str(), &mtime)) && mtime > 0) {
+        return static_cast<int64_t>(mtime);
+    }
+#endif
+    struct stat st{};
+    if (stat(path.c_str(), &st) == 0 && st.st_mtime > 0) {
+        return static_cast<int64_t>(st.st_mtime);
+    }
+    return 0;
 }
 
 } // namespace
@@ -425,8 +448,9 @@ int64_t StorageManager::pruneCoverCacheIfNeeded(int64_t maxBytes) const {
         struct stat st{};
         if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
             int64_t sz = static_cast<int64_t>(st.st_size);
+            int64_t mt = readFileMtimeEpoch(full);
             total += sz;
-            entries.push_back({std::move(full), sz, st.st_mtime});
+            entries.push_back({std::move(full), sz, static_cast<time_t>(mt)});
         }
     }
     closedir(d);
@@ -758,11 +782,11 @@ std::string StorageManager::currentIso8601Utc(int64_t deltaSeconds) {
 }
 
 std::string StorageManager::fileMtimeIso8601Utc(const std::string& path) {
-    struct stat st{};
-    if (stat(path.c_str(), &st) != 0 || st.st_mtime <= 0) {
+    int64_t rawMtime = readFileMtimeEpoch(path);
+    if (rawMtime <= 0) {
         return {};
     }
-    int64_t epoch = static_cast<int64_t>(st.st_mtime) + (gHasServerClock ? gServerClockOffsetSec : 0);
+    int64_t epoch = rawMtime + (gHasServerClock ? gServerClockOffsetSec : 0);
     std::time_t mt = static_cast<std::time_t>(epoch);
     struct tm utc{};
     gmtime_r(&mt, &utc);

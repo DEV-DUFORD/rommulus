@@ -1431,12 +1431,13 @@ void RommApp3DS::renderBottomModal() {
 
     if (modal_ == ActiveModal::SaveConflict) {
         auto fmtUtc = [](const std::string& iso) -> std::string {
-            if (iso.size() < 16) return iso.empty() ? "Unknown" : iso;
+            if (iso.size() < 16 || iso.rfind("1970-01-01", 0) == 0) return "Unknown";
             std::string out = iso.substr(0, 16);
             if (out[10] == 'T') out[10] = ' ';
             return out + " UTC";
         };
         auto cmpKey = [](const std::string& iso) -> std::string {
+            if (iso.rfind("1970-01-01", 0) == 0) return {};
             return iso.size() >= 19 ? iso.substr(0, 19) : iso;
         };
         std::string lk = cmpKey(pendingConflict_.localUpdatedAt);

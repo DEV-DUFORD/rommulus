@@ -97,7 +97,9 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
             st.updatedAtIso = localUpdatedAtOverride;
         } else {
             std::string mtime = StorageManager::fileMtimeIso8601Utc(localFilePath);
-            st.updatedAtIso = mtime.empty() ? StorageManager::currentIso8601Utc() : mtime;
+            // Never claim "now" when a file's mtime cannot be read — that would falsely
+            // beat newer saves from other consoles on /api/sync/negotiate!
+            st.updatedAtIso = mtime.empty() ? "1970-01-01T00:00:00Z" : mtime;
         }
         localUpdatedAtIso = st.updatedAtIso;
         st.fileSizeBytes = static_cast<int64_t>(localBytes.size());
@@ -212,6 +214,89 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
             }
             case SyncAction::Upload: {
                 if (hasLocal) {
+                    // Safety guard: never allow an untracked local save (never synced before on this
+                    // device — e.g. a freshly created empty .sav) or a diverged offline edit to
+                    // silently overwrite an existing cloud save from another console!
+                    int64_t existingCloudId = 0;
+                    std::string existingCloudUpdated;
+                    std::string existingCloudHash;
+                    std::string existingCloudName;
+
+                    if (!existingReplica) {
+                        if (op.saveId > 0) {
+                            existingCloudId = op.saveId;
+                            existingCloudUpdated = op.serverUpdatedAt;
+                            existingCloudHash = op.serverContentHash;
+                            existingCloudName = op.fileName;
+                        } else {
+                            auto savesRes = api_.fetchSavesForRom(romId);
+                            if (savesRes.success && !savesRes.value.empty()) {
+                                const ServerSaveInfo* newest = selectNewestMatchingSave(savesRes.value, apiSlot);
+                                if (newest && newest->saveId > 0) {
+                                    existingCloudId = newest->saveId;
+                                    existingCloudUpdated = newest->updatedAtIso;
+                                    existingCloudHash = newest->contentHash;
+                                    existingCloudName = newest->fileName;
+                                }
+                            }
+                        }
+                        if (existingCloudId > 0) {
+                            if (!existingCloudHash.empty() && existingCloudHash == localMd5) {
+                                SaveReplicaRecord synced;
+                                synced.romId = romId;
+                                synced.slot = targetSlot;
+                                synced.emulator = emulatorTag;
+                                synced.localPath = localFilePath;
+                                synced.fileName = existingCloudName.empty() ? uploadFileName : existingCloudName;
+                                synced.contentMd5 = localMd5;
+                                synced.fileSizeBytes = static_cast<int64_t>(localBytes.size());
+                                synced.updatedAtIso = existingCloudUpdated.empty() ? localUpdatedAtIso : existingCloudUpdated;
+                                synced.serverSaveId = existingCloudId;
+                                synced.serverContentHash = existingCloudHash;
+                                synced.pendingUpload = false;
+                                storage_.upsertSaveReplica(synced);
+                                ++completed;
+                                api_.completeSyncSession(neg.value.sessionId, completed, failed);
+                                outcome.status = SaveSyncOutcomeStatus::SyncedUpToDate;
+                                outcome.message = "Save is already in sync";
+                                return outcome;
+                            }
+                            api_.completeSyncSession(neg.value.sessionId, 0, 1);
+                            outcome.status = SaveSyncOutcomeStatus::ConflictNeedsChoice;
+                            outcome.message = "Local save differs from cloud — choose which to keep";
+                            outcome.conflict.romId = romId;
+                            outcome.conflict.romTitle = romTitle;
+                            outcome.conflict.slot = targetSlot;
+                            outcome.conflict.localMd5 = localMd5;
+                            outcome.conflict.localUpdatedAt = localUpdatedAtIso;
+                            outcome.conflict.localSizeBytes = static_cast<int64_t>(localBytes.size());
+                            outcome.conflict.serverSaveId = existingCloudId;
+                            outcome.conflict.serverUpdatedAt = existingCloudUpdated;
+                            outcome.conflict.serverContentHash = existingCloudHash;
+                            outcome.conflict.reason = "Untracked local save differs from existing cloud save";
+                            return outcome;
+                        }
+                    } else if (op.saveId > 0 && existingReplica->serverSaveId > 0 &&
+                               op.saveId != existingReplica->serverSaveId &&
+                               !op.serverContentHash.empty() &&
+                               op.serverContentHash != localMd5 &&
+                               op.serverContentHash != existingReplica->serverContentHash) {
+                        api_.completeSyncSession(neg.value.sessionId, 0, 1);
+                        outcome.status = SaveSyncOutcomeStatus::ConflictNeedsChoice;
+                        outcome.message = "Cloud save updated on another device — choose which to keep";
+                        outcome.conflict.romId = romId;
+                        outcome.conflict.romTitle = romTitle;
+                        outcome.conflict.slot = targetSlot;
+                        outcome.conflict.localMd5 = localMd5;
+                        outcome.conflict.localUpdatedAt = localUpdatedAtIso;
+                        outcome.conflict.localSizeBytes = static_cast<int64_t>(localBytes.size());
+                        outcome.conflict.serverSaveId = op.saveId;
+                        outcome.conflict.serverUpdatedAt = op.serverUpdatedAt;
+                        outcome.conflict.serverContentHash = op.serverContentHash;
+                        outcome.conflict.reason = "Server save changed since last sync on this device";
+                        return outcome;
+                    }
+
                     auto pushed = pushSaveFile(
                         deviceId, romId, targetSlot, emulatorTag, localFilePath, uploadFileName, neg.value.sessionId
                     );

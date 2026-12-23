@@ -101,6 +101,7 @@ private:
     void uninstall3dsGame();
     void installNdsGame();
     void launchInstalledNdsGame();
+    void doLaunchNdsNow();
     void syncNdsGameSave();
     void openSavePicker();
     void handleConflictResolution(ConflictChoice choice);
@@ -290,6 +291,7 @@ private:
     std::string pendingConflictEmuTag_;
     bool pendingConflictIs3ds_ = false;
     bool pendingConflictLaunch3ds_ = false;
+    bool pendingConflictLaunchNds_ = false;
     uint64_t pendingConflict3dsTid_ = 0;
     uint64_t last3dsSyncWarnTid_ = 0;
     u64 last3dsSyncWarnMs_ = 0;
