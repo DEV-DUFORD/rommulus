@@ -211,6 +211,7 @@ class MainActivity : ComponentActivity() {
      * `HomeViewModel`'s creation (see `NATIVE_HOME` composable branch).
      */
     private var continuePlayingRefreshTick by mutableStateOf(0)
+    private var cacheRefreshTick by mutableStateOf(0)
 
     /** Re-fetches any library view model that survived a pre-login navigation session. */
     private val libraryRefreshEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -348,6 +349,26 @@ class MainActivity : ComponentActivity() {
             sessionStore,
             contentCache,
             verifySha1OnLaunch = { settingsRepository.verifySha1OnLaunch() },
+        )
+    }
+    private val downloadQueue: com.romm.androidtv.library.RomDownloadQueue by lazy {
+        com.romm.androidtv.library.RomDownloadQueue(
+            scope = lifecycleScope,
+            downloader = { romId, onProgress ->
+                when (val outcome = romRepository.downloadForOffline(romId, onProgress)) {
+                    is com.romm.androidtv.romm.StagingOutcome.Success ->
+                        com.romm.androidtv.library.RomDownloadOutcome.Downloaded
+                    com.romm.androidtv.romm.StagingOutcome.Cancelled ->
+                        com.romm.androidtv.library.RomDownloadOutcome.Cancelled
+                    else ->
+                        com.romm.androidtv.library.RomDownloadOutcome.Failed(
+                            StagingOutcomeMessage.toUserMessage(outcome),
+                        )
+                }
+            },
+            onRomDownloaded = {
+                runOnUiThread { cacheRefreshTick++ }
+            },
         )
     }
     private val firmwareRepository by lazy {
@@ -890,6 +911,24 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             com.romm.androidtv.library.ui.RommTvTheme {
+                                val downloadQueueState by downloadQueue.state.collectAsState()
+                                val serverOnlineGlobal by serverReachable.collectAsState()
+                                val downloadedRomIds = remember(cacheRefreshTick, downloadQueueState.completedVersion) {
+                                    contentCache.downloadedRomIds()
+                                }
+                                val enqueueLibraryRoms: (List<com.romm.androidtv.library.LibraryRom>) -> Unit = { romsToQueue ->
+                                    downloadQueue.enqueueAll(
+                                        romsToQueue.map { rom ->
+                                            com.romm.androidtv.library.RomDownloadRequest(
+                                                romId = rom.id,
+                                                title = rom.title,
+                                                platformDisplayName = rom.platformDisplayName,
+                                                platformSlug = rom.platformSlug,
+                                                coverUrl = rom.coverUrl,
+                                            )
+                                        },
+                                    )
+                                }
                                 when (currentScreen) {
                                     Screen.NATIVE_PLATFORM_DETAIL -> {
                                         val platformId = selectedPlatformId
@@ -926,6 +965,10 @@ class MainActivity : ComponentActivity() {
                                                 onBack = { currentScreen = Screen.NATIVE_PLATFORMS },
                                                 restoreFocusRomId = pendingGameCardFocusId,
                                                 onFocusRestored = { pendingGameCardFocusId = null },
+                                                downloadedRomIds = downloadedRomIds,
+                                                downloadQueue = downloadQueueState,
+                                                isOnline = serverOnlineGlobal,
+                                                onDownloadRoms = enqueueLibraryRoms,
                                             )
                                         }
                                     }
@@ -964,6 +1007,10 @@ class MainActivity : ComponentActivity() {
                                                 onBack = { currentScreen = Screen.NATIVE_COLLECTIONS },
                                                 restoreFocusRomId = pendingGameCardFocusId,
                                                 onFocusRestored = { pendingGameCardFocusId = null },
+                                                downloadedRomIds = downloadedRomIds,
+                                                downloadQueue = downloadQueueState,
+                                                isOnline = serverOnlineGlobal,
+                                                onDownloadRoms = enqueueLibraryRoms,
                                             )
                                         }
                                     }
@@ -1000,7 +1047,32 @@ class MainActivity : ComponentActivity() {
                                                             nativeLibraryOnChooseVersion(chooseRomId)
                                                         },
                                                         isOffline = !serverOnline,
-                                                        isAvailableOffline = contentCache.isRomPlayableOffline(romId),
+                                                        isAvailableOffline = remember(romId, cacheRefreshTick, downloadQueueState.completedVersion) {
+                                                            contentCache.isRomPlayableOffline(romId)
+                                                        },
+                                                        downloadStatus = downloadQueueState.statusFor(romId),
+                                                        onDownload = { detail ->
+                                                            downloadQueue.enqueue(
+                                                                com.romm.androidtv.library.RomDownloadRequest(
+                                                                    romId = detail.id,
+                                                                    title = detail.title,
+                                                                    platformDisplayName = detail.platformDisplayName,
+                                                                    platformSlug = detail.platformSlug,
+                                                                    coverUrl = detail.coverUrl,
+                                                                ),
+                                                            )
+                                                        },
+                                                        onCancelDownload = { cancelId ->
+                                                            downloadQueue.cancel(cancelId)
+                                                        },
+                                                        onRemoveDownload = { removeId ->
+                                                            lifecycleScope.launch {
+                                                                withContext(Dispatchers.IO) {
+                                                                    contentCache.removeDownloadedRom(removeId)
+                                                                }
+                                                                cacheRefreshTick++
+                                                            }
+                                                        },
                                                         isStaging = state?.let { s ->
                                                             s.matchesScope(romId, s.sessionId) && s.isStaging
                                                         } ?: false,
@@ -1126,6 +1198,7 @@ class MainActivity : ComponentActivity() {
                                         com.romm.androidtv.library.ui.LibraryScaffold(
                                             current = com.romm.androidtv.library.ui.NavDestination.PLATFORMS,
                                             onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                            activeDownloadCount = downloadQueueState.activeCount,
                                         ) {
                                             com.romm.androidtv.library.ui.PlatformsScreen(
                                                 state = state.platforms,
@@ -1142,6 +1215,7 @@ class MainActivity : ComponentActivity() {
                                         com.romm.androidtv.library.ui.LibraryScaffold(
                                             current = com.romm.androidtv.library.ui.NavDestination.COLLECTIONS,
                                             onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                            activeDownloadCount = downloadQueueState.activeCount,
                                         ) {
                                             com.romm.androidtv.library.ui.CollectionsScreen(
                                                 state = state.collections,
@@ -1154,9 +1228,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Screen.NATIVE_DOWNLOADED -> {
-                                        var cacheVersion by remember { mutableStateOf(0) }
                                         var clearingCache by remember { mutableStateOf(false) }
-                                        val downloadedRoms = remember(cacheVersion) {
+                                        val downloadedRoms = remember(cacheRefreshTick, downloadQueueState.completedVersion) {
                                             contentCache.downloadedRoms().map { cached ->
                                                 com.romm.androidtv.library.LibraryRom(
                                                     id = cached.remoteId,
@@ -1174,17 +1247,22 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         }
-                                        val cacheSizeBytes = remember(cacheVersion) {
+                                        val cacheSizeBytes = remember(cacheRefreshTick, downloadQueueState.completedVersion) {
                                             contentCache.downloadedRomsTotalSizeBytes()
                                         }
                                         com.romm.androidtv.library.ui.LibraryScaffold(
                                             current = com.romm.androidtv.library.ui.NavDestination.DOWNLOADED,
                                             onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                            activeDownloadCount = downloadQueueState.activeCount,
                                         ) {
                                             com.romm.androidtv.library.ui.DownloadedGamesScreen(
                                                 roms = downloadedRoms,
                                                 cacheSizeBytes = cacheSizeBytes,
                                                 clearingCache = clearingCache,
+                                                downloadQueue = downloadQueueState,
+                                                onCancelDownload = { cancelId -> downloadQueue.cancel(cancelId) },
+                                                onCancelAllDownloads = { downloadQueue.cancelAll() },
+                                                onRetryDownload = { req -> downloadQueue.enqueue(req) },
                                                 onClearCache = {
                                                     if (clearingCache) return@DownloadedGamesScreen
                                                     clearingCache = true
@@ -1193,7 +1271,7 @@ class MainActivity : ComponentActivity() {
                                                             contentCache.clearDownloadedRoms()
                                                         }
                                                         clearingCache = false
-                                                        cacheVersion++
+                                                        cacheRefreshTick++
                                                     }
                                                 },
                                                 onOpenGame = { romId ->
@@ -1208,6 +1286,7 @@ class MainActivity : ComponentActivity() {
                                         Screen.NATIVE_SEARCH -> com.romm.androidtv.library.ui.LibraryScaffold(
                                         current = com.romm.androidtv.library.ui.NavDestination.SEARCH,
                                         onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                        activeDownloadCount = downloadQueueState.activeCount,
                                     ) {
                                         com.romm.androidtv.library.ui.SearchScreen(
                                             repository = libraryRepository,
@@ -1226,12 +1305,17 @@ class MainActivity : ComponentActivity() {
                                             refreshEvents = libraryRefreshEvents,
                                             extraSupportedSlugs = ::currentStreamablePlatformSlugs,
                                             extraSupportedSlugsFlow = streamablePlatformSlugsFlow,
+                                            downloadedRomIds = downloadedRomIds,
+                                            downloadQueue = downloadQueueState,
+                                            isOnline = serverOnlineGlobal,
+                                            onDownloadRoms = enqueueLibraryRoms,
                                         )
                                     }
                                     Screen.NATIVE_SETTINGS -> {
                                         com.romm.androidtv.library.ui.LibraryScaffold(
                                             current = com.romm.androidtv.library.ui.NavDestination.SETTINGS,
                                             onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                            activeDownloadCount = downloadQueueState.activeCount,
                                         ) {
                                             com.romm.androidtv.library.ui.SettingsScreen(
                                                 viewModelFactory = com.romm.androidtv.library.SettingsViewModel.Factory(
@@ -1463,6 +1547,7 @@ class MainActivity : ComponentActivity() {
                                     else -> com.romm.androidtv.library.ui.LibraryScaffold(
                                         current = com.romm.androidtv.library.ui.NavDestination.HOME,
                                         onNavigate = { destination -> currentScreen = destination.toScreen() },
+                                        activeDownloadCount = downloadQueueState.activeCount,
                                     ) {
                                         val showStreamableOnHome by settingsRepository.showStreamableGamesFlow.collectAsState()
                                         LaunchedEffect(showStreamableOnHome, streamingConfig) {
@@ -1922,8 +2007,10 @@ class MainActivity : ComponentActivity() {
             preLaunchState = state
 
             try {
+                downloadQueue.awaitIfDownloadingOrCancelQueued(romId)
                 val outcome = romRepository.stageForLaunch(romId)
                 if (outcome is com.romm.androidtv.romm.StagingOutcome.Success) {
+                    cacheRefreshTick++
                     // Keep the guard active through BIOS staging and save negotiation.
                     launchStagedRomNativeLibrary(outcome)
                 } else {

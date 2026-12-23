@@ -14,10 +14,14 @@ import com.romm.androidtv.emulation.model.ANDROID_CORE_ABIS
 import com.romm.androidtv.emulation.model.LaunchSpec
 import com.romm.androidtv.network.extractServerKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Fetches canonical ROM metadata and stages content for launch
@@ -38,6 +42,16 @@ interface RomRepository {
      * download pipeline (section 10) passed; never partially stages content.
      */
     suspend fun stageForLaunch(romId: Long): StagingOutcome
+
+    /**
+     * Downloads and caches the ROM for offline play without launching an emulator
+     * or syncing saves, reporting streaming byte progress and supporting cooperative
+     * coroutine cancellation.
+     */
+    suspend fun downloadForOffline(
+        romId: Long,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)? = null,
+    ): StagingOutcome = stageForLaunch(romId)
 }
 
 sealed interface RomMetadataResult {
@@ -86,6 +100,8 @@ sealed interface StagingOutcome {
     data class CorruptedDownload(val reason: String) : StagingOutcome
 
     data class NetworkError(val message: String) : StagingOutcome
+
+    object Cancelled : StagingOutcome
 }
 
 /**
@@ -136,7 +152,19 @@ class RomRepositoryImpl(
         }
     }
 
-    override suspend fun stageForLaunch(romId: Long): StagingOutcome = withContext(Dispatchers.IO) {
+    override suspend fun stageForLaunch(romId: Long): StagingOutcome =
+        stageInternal(romId, onProgress = null)
+
+    override suspend fun downloadForOffline(
+        romId: Long,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+    ): StagingOutcome = stageInternal(romId, onProgress = onProgress)
+
+    private suspend fun stageInternal(
+        romId: Long,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+    ): StagingOutcome = withContext(Dispatchers.IO) {
+        if (!isActive) return@withContext StagingOutcome.Cancelled
         val session = sessionStore.current() ?: return@withContext StagingOutcome.AuthExpired
         val origin = session.origin
         val userKey = session.username ?: return@withContext StagingOutcome.AuthExpired
@@ -218,6 +246,7 @@ class RomRepositoryImpl(
                 coverUrl = rom.coverUrl,
                 fileName = file.fileName,
             )
+            onProgress?.invoke(cached.sizeBytes, cached.sizeBytes)
             return@withContext when (
                 val resolution = resolveLaunchContentPath(File(cached.absolutePath), file.fileName, cached.contentHash, effectiveDeclaredSha1(file.sha1Hash))
             ) {
@@ -245,6 +274,12 @@ class RomRepositoryImpl(
         } else {
             emptyMap()
         }
+        val activeCall = AtomicReference<Call?>(null)
+        val completionHandle = coroutineContext.job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                activeCall.get()?.cancel()
+            }
+        }
         val downloadRequest = AtomicFileStore.DownloadRequest(
             client = client,
             url = url,
@@ -253,9 +288,21 @@ class RomRepositoryImpl(
             expectedSizeBytes = expectedSizeBytes,
             expectedDigests = expectedDigests,
             digestsToCompute = setOf(AtomicFileStore.SHA256),
+            onProgress = onProgress,
+            isCancelled = { !isActive },
+            onCallCreated = { call ->
+                activeCall.set(call)
+                if (!isActive) call.cancel()
+            },
         )
 
-        return@withContext when (val outcome = AtomicFileStore.download(downloadRequest)) {
+        val outcome = try {
+            AtomicFileStore.download(downloadRequest)
+        } finally {
+            completionHandle.dispose()
+        }
+
+        return@withContext when (outcome) {
             is AtomicFileStore.DownloadOutcome.Success -> {
                 val contentHash = outcome.digests.getValue(AtomicFileStore.SHA256)
                 contentCache.record(
@@ -290,6 +337,7 @@ class RomRepositoryImpl(
                 else if (outcome.code == 404) StagingOutcome.RomNotFound
                 else StagingOutcome.NetworkError("HTTP ${outcome.code}")
             is AtomicFileStore.DownloadOutcome.NetworkError -> StagingOutcome.NetworkError(outcome.message)
+            AtomicFileStore.DownloadOutcome.Cancelled -> StagingOutcome.Cancelled
         }
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,6 +72,7 @@ import com.romm.androidtv.library.FavoriteOperation
 import com.romm.androidtv.library.FavoriteUiState
 import com.romm.androidtv.library.GameDetailAlert
 import com.romm.androidtv.library.RomDetail
+import com.romm.androidtv.library.RomDownloadStatus
 import com.romm.androidtv.library.SiblingRomInfo
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.romm.SaveListResult
@@ -294,6 +296,11 @@ private fun GameDetailContent(
     // and "Session expired" + Log in. Scoped by romId so a stale state for another ROM never
     // applies when a sibling version is opened.
     val launchUiState by coordinator.gameLaunchState.collectAsState()
+    val downloadQueueState by coordinator.downloadQueue.state.collectAsState()
+    val downloadStatus = downloadQueueState.statusFor(romId)
+    LaunchedEffect(romId, downloadQueueState.completedVersion) {
+        isDownloaded = coordinator.isRomDownloaded(romId)
+    }
     val isStaging = launchUiState?.let { it.matchesScope(romId) && it.isStaging } ?: false
     val isAuthExpired = launchUiState?.let { it.matchesScope(romId) && it.isAuthExpired } ?: false
 
@@ -454,6 +461,9 @@ private fun GameDetailContent(
                         }
                     },
                     isStaging = isStaging,
+                    downloadStatus = downloadStatus,
+                    onDownloadClick = { coordinator.enqueueDownload(section.data) },
+                    onCancelDownloadClick = { coordinator.downloadQueue.cancel(romId) },
                     isAuthExpired = isAuthExpired,
                     biosState = biosState,
                     onLogin = { coordinator.openLogin() },
@@ -708,6 +718,9 @@ private fun GameDetailBody(
     onWatchVideoClick: () -> Unit,
     onPlayClick: () -> Unit,
     isStaging: Boolean,
+    downloadStatus: RomDownloadStatus?,
+    onDownloadClick: () -> Unit,
+    onCancelDownloadClick: () -> Unit,
     isAuthExpired: Boolean,
     biosState: RequiredBiosState,
     onLogin: () -> Unit,
@@ -904,6 +917,16 @@ private fun GameDetailBody(
                                     upFocusRequester = playUpFocusRequester,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (!isOffline && !isAvailableOffline) {
+                                    DesktopDownloadButton(
+                                        status = downloadStatus,
+                                        enabled = !isStaging,
+                                        onDownload = onDownloadClick,
+                                        onCancel = onCancelDownloadClick,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 if (canStream && streamingContainer != null) {
                                     DesktopStreamButton(
                                         onClick = { onStreamClick(streamingContainer) },
@@ -933,6 +956,74 @@ private fun GameDetailBody(
                                         upFocusRequester = playUpFocusRequester,
                                         modifier = Modifier.weight(1f),
                                     )
+                                }
+                            }
+                            if (isAvailableOffline) {
+                                Text(
+                                    text = "✓ Downloaded — ready for offline play",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.romm300,
+                                )
+                            } else if (downloadStatus is RomDownloadStatus.Downloading) {
+                                val progressText = buildString {
+                                    append("Downloading… ")
+                                    append(formatDetailDownloadBytes(downloadStatus.bytesDownloaded))
+                                    downloadStatus.totalBytes?.let { total ->
+                                        append(" / ")
+                                        append(formatDetailDownloadBytes(total))
+                                    }
+                                    downloadStatus.percent?.let { pct -> append(" ($pct%)") }
+                                }
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = progressText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.romm300,
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val fraction = downloadStatus.fraction
+                                    if (fraction != null) {
+                                        LinearProgressIndicator(
+                                            progress = { fraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            color = colors.romm500,
+                                            trackColor = colors.nightLo,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            color = colors.romm500,
+                                            trackColor = colors.nightLo,
+                                        )
+                                    }
+                                }
+                            } else if (downloadStatus is RomDownloadStatus.Queued) {
+                                Text(
+                                    text = "Queued for download…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.romm300,
+                                )
+                            } else if (downloadStatus is RomDownloadStatus.Failed) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Download failed: ${downloadStatus.message}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    )
+                                    TextButton(onClick = onCancelDownloadClick) {
+                                        Text("Dismiss", color = colors.romm300)
+                                    }
                                 }
                             }
                             if (hasVideoPreview) {
@@ -1268,6 +1359,46 @@ private fun ChooseFileButton(
  * newest autosave checked as the default). Picking a row records the choice for the upcoming
  * launch — the user then presses Play.
  */
+@Composable
+private fun DesktopDownloadButton(
+    status: RomDownloadStatus?,
+    enabled: Boolean,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    upFocusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    val navigator = LocalFocusNavigator.current
+    val isActive = status is RomDownloadStatus.Queued || status is RomDownloadStatus.Downloading
+    val label = when (status) {
+        is RomDownloadStatus.Downloading -> status.percent?.let { "Cancel ($it%)" } ?: "Cancel"
+        RomDownloadStatus.Queued -> "Cancel Queue"
+        else -> "Download"
+    }
+    val action: () -> Unit = if (isActive) onCancel else onDownload
+    TvOutlinedButton(
+        onClick = action,
+        enabled = enabled,
+        modifier = modifier
+            .focusProperties { up = upFocusRequester }
+            .focusableItem("detail:download", navigator) {
+                if (enabled) action()
+            },
+    ) {
+        Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun formatDetailDownloadBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f GB", gb)
+}
+
 @Composable
 private fun ChooseSaveButton(
     onClick: () -> Unit,

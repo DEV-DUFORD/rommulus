@@ -104,6 +104,8 @@ struct TvRomGridView: View {
     @StateObject private var vm: RomGridViewModel
     @EnvironmentObject private var container: AppContainer
     @Environment(\.rommPalette) private var palette
+    @State private var selectionMode = false
+    @State private var selectedIds: Set<Int64> = []
 
     private let columns = [GridItem(.adaptive(minimum: 230, maximum: 280), spacing: 36, alignment: .top)]
 
@@ -111,34 +113,120 @@ struct TvRomGridView: View {
         _vm = StateObject(wrappedValue: RomGridViewModel(container: container, title: title, query: query))
     }
 
+    private func isRomDownloadable(_ rom: LibraryRom) -> Bool {
+        !container.isOfflineMode &&
+            CoreManifest.isNativelySupported(platformSlug: rom.platformSlug) &&
+            container.contentCache.cachedRom(romId: rom.id) == nil &&
+            !container.downloadQueue.isQueuedOrDownloading(rom.id)
+    }
+
+    private func toggleSelection(_ rom: LibraryRom) {
+        guard isRomDownloadable(rom) else { return }
+        if selectedIds.contains(rom.id) {
+            selectedIds.remove(rom.id)
+        } else {
+            selectedIds.insert(rom.id)
+        }
+    }
+
+    private func enqueueSelected() {
+        let requests = vm.roms
+            .filter { selectedIds.contains($0.id) && isRomDownloadable($0) }
+            .map { RomDownloadRequest(rom: $0) }
+        if !requests.isEmpty {
+            container.downloadQueue.enqueueAll(requests)
+        }
+        selectionMode = false
+        selectedIds.removeAll()
+    }
+
     var body: some View {
         ZStack {
             palette.backgroundGradient.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Text(vm.title)
-                        .font(.title2.bold())
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 60)
+                    HStack(spacing: 20) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(selectionMode ? "\(vm.title) · Selection Mode" : vm.title)
+                                .font(.title2.bold())
+                                .foregroundStyle(palette.textPrimary)
+                            if selectionMode {
+                                Text("Press Select on games to toggle · \(selectedIds.count) selected")
+                                    .font(.callout)
+                                    .foregroundStyle(palette.romm200)
+                            }
+                        }
+                        Spacer()
+                        if selectionMode {
+                            Button {
+                                enqueueSelected()
+                            } label: {
+                                Label("Download Selected (\(selectedIds.count))", systemImage: "arrow.down.circle.fill")
+                            }
+                            .buttonStyle(TvActionButtonStyle(variant: .primary))
+                            .disabled(selectedIds.isEmpty)
+
+                            Button {
+                                selectionMode = false
+                                selectedIds.removeAll()
+                            } label: {
+                                Text("Done")
+                            }
+                            .buttonStyle(TvActionButtonStyle(variant: .secondary))
+                        } else if vm.roms.contains(where: isRomDownloadable) {
+                            Button {
+                                selectionMode = true
+                                selectedIds.removeAll()
+                            } label: {
+                                Label("Select Games", systemImage: "checkmark.circle")
+                            }
+                            .buttonStyle(TvActionButtonStyle(variant: .secondary))
+                        }
+                    }
+                    .padding(.horizontal, 60)
 
                     if vm.isLoading && vm.roms.isEmpty {
                         ProgressView("Loading games…").frame(maxWidth: .infinity).padding(.top, 100)
                     } else {
                         LazyVGrid(columns: columns, spacing: 36) {
                             ForEach(vm.roms) { rom in
-                                NavigationLink {
-                                    TvGameDetailView(container: container, romId: rom.id)
-                                } label: {
-                                    let isNative = CoreManifest.isNativelySupported(platformSlug: rom.platformSlug)
-                                    TvGameCardView(
-                                        rom: rom,
-                                        isDownloaded: container.contentCache.cachedRom(romId: rom.id) != nil,
-                                        isStreamOnly: !isNative && container.streamingConfig.container(forPlatform: rom.platformSlug) != nil
-                                    )
-                                }
-                                .buttonStyle(.card)
-                                .onAppear {
-                                    Task { await vm.loadMoreIfNeeded(currentItem: rom) }
+                                let isNative = CoreManifest.isNativelySupported(platformSlug: rom.platformSlug)
+                                let isDownloaded = container.contentCache.cachedRom(romId: rom.id) != nil
+                                let queueStatus = container.downloadQueue.status(for: rom.id)
+                                let selectable = isRomDownloadable(rom)
+                                if selectionMode {
+                                    Button {
+                                        toggleSelection(rom)
+                                    } label: {
+                                        TvGameCardView(
+                                            rom: rom,
+                                            isDownloaded: isDownloaded,
+                                            isStreamOnly: !isNative && container.streamingConfig.container(forPlatform: rom.platformSlug) != nil,
+                                            downloadStatus: queueStatus,
+                                            selectionMode: true,
+                                            isSelected: selectedIds.contains(rom.id),
+                                            isSelectable: selectable
+                                        )
+                                    }
+                                    .buttonStyle(.card)
+                                    .onAppear {
+                                        Task { await vm.loadMoreIfNeeded(currentItem: rom) }
+                                    }
+                                } else {
+                                    NavigationLink {
+                                        TvGameDetailView(container: container, romId: rom.id)
+                                    } label: {
+                                        TvGameCardView(
+                                            rom: rom,
+                                            isDownloaded: isDownloaded,
+                                            isStreamOnly: !isNative && container.streamingConfig.container(forPlatform: rom.platformSlug) != nil,
+                                            downloadStatus: queueStatus
+                                        )
+                                    }
+                                    .buttonStyle(.card)
+                                    .onAppear {
+                                        Task { await vm.loadMoreIfNeeded(currentItem: rom) }
+                                    }
                                 }
                             }
                         }
@@ -185,7 +273,8 @@ struct TvSearchView: View {
                                 TvGameCardView(
                                     rom: rom,
                                     isDownloaded: container.contentCache.cachedRom(romId: rom.id) != nil,
-                                    isStreamOnly: !isNative && container.streamingConfig.container(forPlatform: rom.platformSlug) != nil
+                                    isStreamOnly: !isNative && container.streamingConfig.container(forPlatform: rom.platformSlug) != nil,
+                                    downloadStatus: container.downloadQueue.status(for: rom.id)
                                 )
                             }
                             .buttonStyle(.card)
@@ -236,12 +325,17 @@ struct TvDownloadedGamesView: View {
                     }
                     .padding(.horizontal, 60)
 
-                    if vm.cachedRoms.isEmpty {
-                        Text("No cached ROMs yet. Open any game and choose Play or Download.")
+                    if !container.downloadQueue.items.isEmpty {
+                        tvActiveDownloadsPanel
+                            .padding(.horizontal, 60)
+                    }
+
+                    if vm.cachedRoms.isEmpty && container.downloadQueue.items.isEmpty {
+                        Text("No cached ROMs yet. Open any game and choose Play or Download, or use Select Games in any console grid.")
                             .foregroundStyle(palette.textSecondary)
                             .padding(.horizontal, 60)
                             .padding(.top, 60)
-                    } else {
+                    } else if !vm.cachedRoms.isEmpty {
                         LazyVGrid(columns: columns, spacing: 36) {
                             ForEach(vm.cachedRoms) { item in
                                 NavigationLink {
@@ -264,11 +358,81 @@ struct TvDownloadedGamesView: View {
             }
         }
         .onAppear { vm.reload() }
+        .onChange(of: container.downloadQueue.completedVersion) { _ in
+            vm.reload()
+        }
         .alert("Clear ROM Cache?", isPresented: $showClearConfirmation) {
             Button("Clear Cache", role: .destructive) { vm.clearAllCache() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes all cached ROM files (\(vm.formattedTotalSize)). Cloud & local saves and BIOS files are preserved.")
         }
+    }
+
+    private var tvActiveDownloadsPanel: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                let active = container.downloadQueue.activeCount
+                Text(active > 0 ? "Active Downloads (\(active))" : "Download Issues (\(container.downloadQueue.items.count))")
+                    .font(.headline)
+                    .foregroundStyle(palette.romm200)
+                Spacer()
+                if active > 0 {
+                    Button(role: .destructive) {
+                        container.downloadQueue.cancelAll()
+                    } label: {
+                        Text("Cancel All")
+                    }
+                    .buttonStyle(TvActionButtonStyle(variant: .destructive))
+                }
+            }
+
+            ForEach(container.downloadQueue.items) { item in
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.request.title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            switch item.status {
+                            case .queued:
+                                Text("\(item.request.platformDisplayName) · Queued")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.textSecondary)
+                            case .downloading(let progress):
+                                Text("\(item.request.platformDisplayName) · \(Int((min(max(progress, 0), 1) * 100).rounded()))%")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.romm300)
+                            case .failed(let message):
+                                Text("Failed: \(message)")
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+                        Spacer()
+                        if case .failed = item.status {
+                            Button("Retry") {
+                                container.downloadQueue.enqueue(item.request)
+                            }
+                            .buttonStyle(TvActionButtonStyle(variant: .secondary))
+                        }
+                        Button {
+                            container.downloadQueue.cancel(item.request.romId)
+                        } label: {
+                            Text(item.status == .queued ? "Remove" : "Cancel")
+                        }
+                        .buttonStyle(TvActionButtonStyle(variant: .secondary))
+                    }
+                    if case .downloading(let progress) = item.status {
+                        ProgressView(value: min(max(progress, 0.0), 1.0))
+                            .tint(palette.romm400)
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .background(palette.cardSurface)
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(palette.romm500.opacity(0.6), lineWidth: 1.5))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 }

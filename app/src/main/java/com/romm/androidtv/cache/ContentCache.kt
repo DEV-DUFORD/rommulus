@@ -126,6 +126,41 @@ class ContentCache(
             .sortedByDescending { it.lastAccessedEpochMs }
             .toList()
 
+    fun downloadedRomIds(): Set<Long> =
+        downloadedRoms().mapTo(mutableSetOf()) { it.remoteId }
+
+    /**
+     * Removes cached ROM file(s) and extracted archive directory for a single [romId].
+     * Preserves all game saves and BIOS/firmware files, and removes a database entry only
+     * after its backing file has been deleted.
+     */
+    fun removeDownloadedRom(romId: Long): Boolean {
+        val matching = database.all().filter { it.kind == CacheEntryKind.ROM && it.remoteId == romId }
+        if (matching.isEmpty()) return false
+
+        val otherEntries = database.all().filter { it.kind == CacheEntryKind.ROM && it.remoteId != romId }
+        val otherPaths = otherEntries.mapTo(mutableSetOf()) { it.absolutePath }
+        val otherHashes = otherEntries.mapTo(mutableSetOf()) { it.contentHash }
+        val extractedRoot = File(contentDir(CacheEntryKind.ROM), "extracted")
+
+        var removedAny = false
+        for (entry in matching) {
+            val file = File(entry.absolutePath)
+            val deleted = entry.absolutePath in otherPaths || !file.exists() || file.delete()
+            if (deleted) {
+                database.remove(entry.key)
+                removedAny = true
+                if (entry.contentHash.isNotBlank() && entry.contentHash !in otherHashes) {
+                    val extractedDir = File(extractedRoot, entry.contentHash)
+                    if (extractedDir.exists()) {
+                        extractedDir.deleteRecursively()
+                    }
+                }
+            }
+        }
+        return removedAny
+    }
+
     /**
      * Evicts least-recently-used entries until the cache's total size is at or
      * under [quotaBytes]. [protectedKeys] are never evicted regardless of age —

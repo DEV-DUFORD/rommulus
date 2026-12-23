@@ -160,6 +160,8 @@ class FirmwareRepositoryImpl(
                 }
             is AtomicFileStore.DownloadOutcome.NetworkError ->
                 FirmwareStagingOutcome.NetworkError(outcome.message)
+            AtomicFileStore.DownloadOutcome.Cancelled ->
+                FirmwareStagingOutcome.NetworkError("Download cancelled")
         }
     }
 

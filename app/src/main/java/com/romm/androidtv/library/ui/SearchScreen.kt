@@ -1,11 +1,13 @@
 package com.romm.androidtv.library.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +31,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -47,8 +51,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.romm.androidtv.library.LibraryRepository
 import com.romm.androidtv.library.LibraryRom
+import com.romm.androidtv.library.RomDownloadQueueSnapshot
 import com.romm.androidtv.library.SearchUiState
 import com.romm.androidtv.library.SearchViewModel
+import com.romm.androidtv.library.isPlatformNativelySupported
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
@@ -72,6 +78,10 @@ fun SearchScreen(
     refreshEvents: Flow<Unit>? = null,
     extraSupportedSlugs: () -> Set<String> = { emptySet() },
     extraSupportedSlugsFlow: Flow<Set<String>>? = null,
+    downloadedRomIds: Set<Long> = emptySet(),
+    downloadQueue: RomDownloadQueueSnapshot = RomDownloadQueueSnapshot(),
+    isOnline: Boolean = true,
+    onDownloadRoms: ((List<LibraryRom>) -> Unit)? = null,
 ) {
     val profile = com.romm.androidtv.platform.currentDeviceProfile()
     val portraitTouchLayout = profile.usePortraitTouchLayout
@@ -89,6 +99,25 @@ fun SearchScreen(
     )
 
     val uiState by viewModel.uiState.collectAsState()
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    fun isRomSelectable(rom: LibraryRom): Boolean =
+        isPlatformNativelySupported(rom.platformSlug) &&
+            rom.id !in downloadedRomIds &&
+            !downloadQueue.isQueuedOrDownloading(rom.id)
+
+    fun toggleSelection(rom: LibraryRom) {
+        if (!isRomSelectable(rom)) return
+        selectedIds = if (rom.id in selectedIds) selectedIds - rom.id else selectedIds + rom.id
+    }
+
+    val canBatchDownload = isOnline && onDownloadRoms != null && uiState.roms.any(::isRomSelectable)
 
     Column(
         modifier = modifier
@@ -135,11 +164,45 @@ fun SearchScreen(
                 uiState.hideUnsupportedSystems -> "$visibleCount result${if (visibleCount != 1) "s" else ""}"
                 else -> "${uiState.total} result${if (uiState.total != 1) "s" else ""}"
             }
-            Text(
-                text = labelText,
-                style = MaterialTheme.typography.bodySmall,
-                color = RommTvColors.TextSecondary,
-                modifier = Modifier.padding(top = 8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = labelText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RommTvColors.TextSecondary,
+                )
+                if (canBatchDownload && !selectionMode) {
+                    TvOutlinedButton(
+                        onClick = {
+                            selectionMode = true
+                            selectedIds = emptySet()
+                        },
+                    ) {
+                        Text("Select")
+                    }
+                }
+            }
+        }
+
+        if (selectionMode && onDownloadRoms != null) {
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(10.dp))
+            BatchDownloadSelectionBar(
+                selectedCount = selectedIds.size,
+                onDownload = {
+                    val toDownload = uiState.roms.filter { it.id in selectedIds && isRomSelectable(it) }
+                    if (toDownload.isNotEmpty()) {
+                        onDownloadRoms(toDownload)
+                    }
+                    selectionMode = false
+                    selectedIds = emptySet()
+                },
+                onCancel = {
+                    selectionMode = false
+                    selectedIds = emptySet()
+                },
             )
         }
 
@@ -158,7 +221,28 @@ fun SearchScreen(
                     gridState = gridState,
                     compact = portraitTouchLayout,
                     onLoadMore = viewModel::loadMore,
-                    onGameSelected = onGameSelected,
+                    onGameSelected = { romId ->
+                        if (selectionMode) {
+                            uiState.roms.firstOrNull { it.id == romId }?.let(::toggleSelection)
+                        } else {
+                            onGameSelected(romId)
+                        }
+                    },
+                    downloadedRomIds = downloadedRomIds,
+                    downloadQueue = downloadQueue,
+                    selectionMode = selectionMode,
+                    selectedIds = selectedIds,
+                    isRomSelectable = ::isRomSelectable,
+                    onRomLongClick = if (isOnline && onDownloadRoms != null) {
+                        { rom ->
+                            if (isRomSelectable(rom)) {
+                                selectionMode = true
+                                toggleSelection(rom)
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     restoreFocusRomId = restoreFocusRomId,
                     onFocusRestored = onFocusRestored,
                 )
@@ -223,6 +307,12 @@ private fun SearchResultsGrid(
     compact: Boolean,
     onLoadMore: () -> Unit,
     onGameSelected: (Long) -> Unit,
+    downloadedRomIds: Set<Long>,
+    downloadQueue: RomDownloadQueueSnapshot,
+    selectionMode: Boolean,
+    selectedIds: Set<Long>,
+    isRomSelectable: (LibraryRom) -> Boolean,
+    onRomLongClick: ((LibraryRom) -> Unit)?,
     restoreFocusRomId: Long?,
     onFocusRestored: () -> Unit,
 ) {
@@ -257,10 +347,21 @@ private fun SearchResultsGrid(
             items(roms, key = { it.id }) { rom ->
                 val itemIndex = roms.indexOf(rom)
                 val focusRequester = cardFocusRequesters.getOrPut(rom.id) { FocusRequester() }
+                val selectable = isRomSelectable(rom)
                 GameCard(
                     title = rom.title,
                     subtitle = rom.platformDisplayName,
                     coverUrl = rom.coverUrl,
+                    isDownloaded = rom.id in downloadedRomIds,
+                    downloadStatus = downloadQueue.statusFor(rom.id),
+                    selectionMode = selectionMode,
+                    isSelected = rom.id in selectedIds,
+                    isSelectable = selectable,
+                    onLongClick = if (onRomLongClick != null && selectable) {
+                        { onRomLongClick(rom) }
+                    } else {
+                        null
+                    },
                     modifier = Modifier
                         .focusRequester(focusRequester)
                         .onPreviewKeyEvent { event ->

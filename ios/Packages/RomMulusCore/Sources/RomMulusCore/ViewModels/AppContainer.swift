@@ -11,6 +11,8 @@ public final class AppContainer: ObservableObject {
     public let contentCache: ContentCache
     public let firmwareRepository: FirmwareRepository
     public let saveSyncCoordinator: SaveSyncCoordinator
+    public private(set) var downloadQueue: RomDownloadQueueManager!
+    private var downloadQueueCancellable: AnyCancellable?
 
     @Published public var phase: AppPhase = .checkingSession
     @Published public var session: SessionRecord?
@@ -61,6 +63,30 @@ public final class AppContainer: ObservableObject {
         self.showStreamableGames = resolvedStorage.showStreamableGames
         self.enableHeavyInterpreterCores = resolvedStorage.enableHeavyInterpreterCores
         self.videoOptions = resolvedStorage.videoOptions
+
+        let cache = self.contentCache
+        self.downloadQueue = RomDownloadQueueManager { [weak self] romId, onProgress in
+            guard let self else { return .cancelled }
+            let origin = await MainActor.run { self.origin }
+            let includeHeavy = await MainActor.run { self.enableHeavyInterpreterCores }
+            let result = await cache.ensureStaged(
+                origin: origin,
+                romId: romId,
+                includeHeavyCores: includeHeavy,
+                onProgress: onProgress
+            )
+            switch result {
+            case .success:
+                return .downloaded
+            case .failure(.cancelled):
+                return .cancelled
+            case .failure(let err):
+                return .failed("\(err)")
+            }
+        }
+        self.downloadQueueCancellable = self.downloadQueue.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     public var origin: String {
@@ -94,6 +120,7 @@ public final class AppContainer: ObservableObject {
     }
 
     public func logout() {
+        downloadQueue.cancelAll()
         authRepository.logout()
         session = nil
         streamingConfig = StreamingConfig(enabled: false)

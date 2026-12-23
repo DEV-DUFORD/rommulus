@@ -188,26 +188,16 @@ public final class RomDetailViewModel: ObservableObject {
     }
 
     public func downloadOnly() async {
-        isWorking = true
-        statusMessage = "Downloading ROM…"
-        downloadProgress = 0.05
-        let res = await container.contentCache.ensureStaged(
-            origin: container.origin,
-            romId: romId,
-            includeHeavyCores: container.enableHeavyInterpreterCores
-        ) { [weak self] progress in
-            Task { @MainActor in self?.downloadProgress = progress }
-        }
-        downloadProgress = nil
-        isWorking = false
-        switch res {
-        case .success:
-            isCachedLocally = true
-            showTransientConfirmation("Downloaded for offline play.")
-        case .failure(let err):
-            statusMessage = nil
-            errorMessage = "Download failed: \(err)"
-        }
+        guard let detail else { return }
+        container.downloadQueue.enqueue(RomDownloadRequest(detail: detail))
+    }
+
+    public func cancelDownload() {
+        container.downloadQueue.cancel(romId)
+    }
+
+    public func refreshCachedStatus() {
+        isCachedLocally = container.contentCache.cachedRom(romId: romId) != nil
     }
 
     public func deleteCachedRom() {
@@ -258,7 +248,8 @@ public final class RomDetailViewModel: ObservableObject {
             }
         }
 
-        // Step 2: Stage ROM
+        // Step 2: Stage ROM (attach to any active background download first so we never double-download)
+        await container.downloadQueue.awaitIfDownloadingOrCancelQueued(romId)
         downloadProgress = 0.05
         let stageResult = await container.contentCache.ensureStaged(
             origin: container.origin,

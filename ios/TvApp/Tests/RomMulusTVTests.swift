@@ -1,5 +1,6 @@
 import XCTest
 import Darwin
+import SwiftUI
 import UIKit
 @testable import RomMulusTV
 import RomMulusCore
@@ -41,6 +42,31 @@ final class RomMulusTVTests: XCTestCase {
                 XCTAssertEqual(unsafeBitCast(ptr, to: Fn.self)(), 1)
             }
         }
+    }
+
+    @MainActor
+    func testTvDownloadCardAndQueueViewsRenderInSimulator() {
+        let container = AppContainer(tokenStore: InMemoryTokenStore())
+        let presenter = TvSessionPresenter()
+
+        let root = VStack {
+            HStack {
+                TvGameCardView(title: "Chrono Trigger", subtitle: "SNES", coverUrl: nil, isDownloaded: true)
+                TvGameCardView(title: "Super Metroid", subtitle: "SNES", coverUrl: nil, downloadStatus: .downloading(progress: 0.48))
+                TvGameCardView(title: "EarthBound", subtitle: "SNES", coverUrl: nil, selectionMode: true, isSelected: true, isSelectable: true)
+            }
+            TvDownloadedGamesView(container: container)
+            TvRomGridView(container: container, title: "SNES", query: .byPlatform(1))
+        }
+        .environmentObject(container)
+        .environmentObject(presenter)
+        .environment(\.rommPalette, RommPalette.forTheme(.romMulus))
+
+        let host = UIHostingController(rootView: root)
+        host.view.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(host.view.bounds.width, 1920)
     }
 
     func testLiveTvOSRomDownloadAndEmulationProducesRealVideoFrames() async throws {

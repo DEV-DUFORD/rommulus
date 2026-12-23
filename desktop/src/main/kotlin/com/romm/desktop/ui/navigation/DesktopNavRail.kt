@@ -88,6 +88,7 @@ internal fun libraryNavDestination(
 fun DesktopLibraryScaffold(
     currentScreen: Screen,
     gameDetailParent: Screen = Screen.HOME,
+    activeDownloadCount: Int = 0,
     onNavigate: (Screen) -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -114,6 +115,7 @@ fun DesktopLibraryScaffold(
         }
         DesktopNavRail(
             selected = selected,
+            activeDownloadCount = activeDownloadCount,
             onNavigate = onNavigate,
             modifier = Modifier.width(railWidth),
             onFocusChanged = { railHasFocus = it },
@@ -124,6 +126,7 @@ fun DesktopLibraryScaffold(
 @Composable
 private fun DesktopNavRail(
     selected: DesktopNavDestination,
+    activeDownloadCount: Int = 0,
     onNavigate: (Screen) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -161,12 +164,30 @@ private fun DesktopNavRail(
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = destination.icon,
-                    contentDescription = destination.label,
-                    tint = if (active) colors.textPrimary else colors.textSecondary,
-                    modifier = Modifier.size(24.dp),
-                )
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(
+                        imageVector = destination.icon,
+                        contentDescription = destination.label,
+                        tint = if (active) colors.textPrimary else colors.textSecondary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    if (destination == DesktopNavDestination.DOWNLOADED && activeDownloadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 8.dp, y = (-6).dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (focused) colors.nightHi else colors.romm500)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = activeDownloadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = destination.label,
                     color = if (active) colors.textPrimary else colors.textSecondary,

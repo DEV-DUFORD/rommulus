@@ -101,6 +101,96 @@ final class LiveServerIntegrationTests: XCTestCase {
         authRepo.logout()
     }
 
+    @MainActor
+    func testLiveDownloadQueueBatchAndRemoval() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ROMM_LIVE_TEST"] == "1",
+              let origin = env["ROMM_LIVE_ORIGIN"], !origin.isEmpty,
+              let username = env["ROMM_LIVE_USER"], !username.isEmpty,
+              let password = env["ROMM_LIVE_PASS"], !password.isEmpty else {
+            throw XCTSkip("Set ROMM_LIVE_TEST=1, ROMM_LIVE_ORIGIN, ROMM_LIVE_USER, and ROMM_LIVE_PASS to run live download queue tests")
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("romm_live_dl_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let storage = try RommStorage(
+            paths: AppPaths(baseDirectory: tmpDir, cacheDirectory: tmpDir.appendingPathComponent("cache", isDirectory: true)),
+            defaults: UserDefaults(suiteName: "romm_live_dl_\(UUID().uuidString)")!
+        )
+        let client = RommHttpClient()
+        let tokenStore = InMemoryTokenStore()
+        let container = AppContainer(storage: storage, tokenStore: tokenStore, httpClient: client)
+
+        guard case .success(let session) = await container.authRepository.login(origin: origin, username: username, password: password) else {
+            XCTFail("Login failed")
+            return
+        }
+        await container.didSignIn(session)
+        defer { container.logout() }
+
+        guard case .success(let platforms) = await LibraryApi.fetchPlatforms(client: client, origin: origin),
+              let gb = platforms.first(where: { $0.slug == "gb" }) else {
+            XCTFail("Expected Game Boy platform on live server")
+            return
+        }
+
+        guard case .success(let page) = await LibraryApi.fetchRoms(client: client, origin: origin, query: .byPlatform(gb.id), limit: 5, offset: 0),
+              page.roms.count >= 2 else {
+            XCTFail("Expected at least 2 Game Boy ROMs")
+            return
+        }
+
+        let batch = Array(page.roms.prefix(2))
+        let added = container.downloadQueue.enqueueAll(batch.map { RomDownloadRequest(rom: $0) })
+        XCTAssertEqual(added, 2)
+
+        let deadline = DispatchTime.now().uptimeNanoseconds + 30_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline {
+            if container.downloadQueue.items.isEmpty && container.downloadQueue.completedVersion >= 2 {
+                break
+            }
+            for item in container.downloadQueue.items {
+                if case .failed(let msg) = item.status {
+                    XCTFail("Batch download failed for \(item.request.title): \(msg)")
+                    return
+                }
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        XCTAssertEqual(container.downloadQueue.completedVersion, 2)
+        XCTAssertNotNil(container.contentCache.cachedRom(romId: batch[0].id))
+        XCTAssertNotNil(container.contentCache.cachedRom(romId: batch[1].id))
+        XCTAssertGreaterThan(container.contentCache.totalCacheSizeBytes(), 0)
+
+        // Remove first ROM via Detail VM and verify isolation
+        let detailVM = RomDetailViewModel(container: container, romId: batch[0].id)
+        await detailVM.load()
+        XCTAssertTrue(detailVM.isCachedLocally)
+        detailVM.deleteCachedRom()
+        XCTAssertFalse(detailVM.isCachedLocally)
+        XCTAssertNil(container.contentCache.cachedRom(romId: batch[0].id))
+        XCTAssertNotNil(container.contentCache.cachedRom(romId: batch[1].id))
+
+        // Re-download single ROM via Detail VM -> AppContainer.downloadQueue
+        await detailVM.downloadOnly()
+        let deadline2 = DispatchTime.now().uptimeNanoseconds + 30_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline2 {
+            if container.downloadQueue.items.isEmpty && container.downloadQueue.completedVersion >= 3 {
+                break
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        detailVM.refreshCachedStatus()
+        XCTAssertTrue(detailVM.isCachedLocally)
+        XCTAssertNotNil(container.contentCache.cachedRom(romId: batch[0].id))
+
+        // Clear all cached ROMs
+        container.contentCache.clearAllCachedRoms()
+        XCTAssertTrue(container.contentCache.allCachedRoms().isEmpty)
+    }
+
     func testLivePublicDemoKioskModeSignInAndLibraryRead() async throws {
         guard ProcessInfo.processInfo.environment["ROMM_LIVE_TEST"] == "1" else {
             throw XCTSkip("Set ROMM_LIVE_TEST=1 to test live https://demo.romm.app kiosk mode")

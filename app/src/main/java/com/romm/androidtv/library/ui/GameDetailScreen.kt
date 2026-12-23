@@ -35,7 +35,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,6 +78,7 @@ import com.romm.androidtv.library.GameDetailAlert
 import com.romm.androidtv.library.RomDetail
 import com.romm.androidtv.library.RomDetailViewModel
 import com.romm.androidtv.library.RomDetailUiState
+import com.romm.androidtv.library.RomDownloadStatus
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.library.isPlatformNativelySupported
 import com.romm.androidtv.platform.currentDeviceProfile
@@ -150,6 +153,10 @@ fun GameDetailScreen(
     isAuthExpired: Boolean = false,
     isOffline: Boolean = false,
     isAvailableOffline: Boolean = false,
+    downloadStatus: RomDownloadStatus? = null,
+    onDownload: (RomDetail) -> Unit = {},
+    onCancelDownload: (Long) -> Unit = {},
+    onRemoveDownload: (Long) -> Unit = {},
     onLogin: () -> Unit = {},
     onChooseSave: (Long) -> Unit = {},
     onChooseVersion: (Long) -> Unit = {},
@@ -176,6 +183,7 @@ fun GameDetailScreen(
     // D-pad Down from the action rail.
     var isPlayButtonAttached by remember { mutableStateOf(false) }
     var showVideoPreview by remember { mutableStateOf(false) }
+    var showRemoveDownloadDialog by remember { mutableStateOf(false) }
     var pendingStreamLaunch by remember {
         mutableStateOf<Triple<Long, String, StreamingContainerConfig>?>(null)
     }
@@ -253,6 +261,9 @@ fun GameDetailScreen(
                 isAuthExpired = isAuthExpired,
                 isOffline = isOffline,
                 isAvailableOffline = isAvailableOffline,
+                downloadStatus = downloadStatus,
+                onDownload = { onDownload(section.data) },
+                onCancelDownload = { onCancelDownload(section.data.id) },
                 onLogin = onLogin,
                 onChooseSave = onChooseSave,
                 onChooseVersion = onChooseVersion,
@@ -279,6 +290,8 @@ fun GameDetailScreen(
                 onFavoriteClick = viewModel::onFavoriteSelected,
                 onAddClick = viewModel::onCollectionPickerRequested,
                 onBackClick = onBack,
+                showRemoveDownload = isAvailableOffline,
+                onRemoveDownloadClick = { showRemoveDownloadDialog = true },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = 32.dp, top = 24.dp),
@@ -366,6 +379,34 @@ fun GameDetailScreen(
                 onDismiss = { pendingStreamLaunch = null },
             )
         }
+
+        if (showRemoveDownloadDialog && loadedDetail != null) {
+            AlertDialog(
+                onDismissRequest = { showRemoveDownloadDialog = false },
+                title = { Text("Remove downloaded game?") },
+                text = {
+                    Text(
+                        "The cached ROM file for ${loadedDetail.title} will be removed from this device. " +
+                            "Your game saves and BIOS files are kept safe.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showRemoveDownloadDialog = false
+                            onRemoveDownload(loadedDetail.id)
+                        },
+                        modifier = Modifier.tvButtonFocus(),
+                    ) { Text("Remove") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showRemoveDownloadDialog = false },
+                        modifier = Modifier.tvButtonFocus(),
+                    ) { Text("Cancel") }
+                },
+            )
+        }
     }
 }
 
@@ -442,6 +483,9 @@ private fun GameDetailContent(
     isAuthExpired: Boolean,
     isOffline: Boolean,
     isAvailableOffline: Boolean,
+    downloadStatus: RomDownloadStatus?,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onLogin: () -> Unit,
     onChooseSave: (Long) -> Unit,
     onChooseVersion: (Long) -> Unit,
@@ -598,6 +642,15 @@ private fun GameDetailContent(
                                 onAttachedChanged = onPlayButtonAttachedChanged,
                                 upFocusTarget = upFocusTarget,
                             )
+                            if (!isOffline && !isAvailableOffline) {
+                                DownloadActionButton(
+                                    status = downloadStatus,
+                                    enabled = !isStaging,
+                                    onDownload = onDownload,
+                                    onCancel = onCancelDownload,
+                                    upFocusTarget = upFocusTarget,
+                                )
+                            }
                             if (canStream && streamingContainer != null) {
                                 SecondaryStreamButton(
                                     label = "Stream",
@@ -612,6 +665,80 @@ private fun GameDetailContent(
                             }
                             if (hasVideoPreview) {
                                 WatchVideoButton(onClick = onWatchVideo, enabled = !isStaging)
+                            }
+                        }
+
+                        if (isAvailableOffline) {
+                            Text(
+                                text = "✓ Downloaded — ready for offline play",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RommTvColors.Romm300,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        } else if (downloadStatus is RomDownloadStatus.Downloading) {
+                            val progressLabel = buildString {
+                                append("Downloading… ")
+                                append(formatCachedBytes(downloadStatus.bytesDownloaded))
+                                downloadStatus.totalBytes?.let { total ->
+                                    append(" / ")
+                                    append(formatCachedBytes(total))
+                                }
+                                downloadStatus.percent?.let { pct ->
+                                    append(" ($pct%)")
+                                }
+                            }
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                                Text(
+                                    text = progressLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RommTvColors.Romm300,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val fraction = downloadStatus.fraction
+                                if (fraction != null) {
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(999.dp)),
+                                        color = RommTvColors.Romm500,
+                                        trackColor = RommTvColors.NightLo,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(999.dp)),
+                                        color = RommTvColors.Romm500,
+                                        trackColor = RommTvColors.NightLo,
+                                    )
+                                }
+                            }
+                        } else if (downloadStatus is RomDownloadStatus.Queued) {
+                            Text(
+                                text = "Queued for download…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RommTvColors.Romm300,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        } else if (downloadStatus is RomDownloadStatus.Failed) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Download failed: ${downloadStatus.message}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFf44336),
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                TextButton(onClick = onCancelDownload, modifier = Modifier.tvButtonFocus()) {
+                                    Text("Dismiss", color = RommTvColors.Romm300)
+                                }
                             }
                         }
 
@@ -1025,6 +1152,72 @@ private fun SecondaryStreamButton(
             text = "▶  $label",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) Color.White else RommTvColors.TextSecondary,
+        )
+    }
+}
+
+@Composable
+private fun DownloadActionButton(
+    status: RomDownloadStatus?,
+    enabled: Boolean,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    upFocusTarget: FocusRequester? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isActive = status is RomDownloadStatus.Queued || status is RomDownloadStatus.Downloading
+    val label = when (status) {
+        is RomDownloadStatus.Downloading -> status.percent?.let { "✕  Cancel ($it%)" } ?: "✕  Cancel"
+        RomDownloadStatus.Queued -> "✕  Cancel Queue"
+        else -> "⬇  Download"
+    }
+    val borderColor = when {
+        !enabled -> RommTvColors.TextSecondary.copy(alpha = 0.25f)
+        isActive -> Color(0xFFE57373)
+        isFocused -> RommTvColors.Romm300
+        else -> RommTvColors.Romm500.copy(alpha = 0.7f)
+    }
+
+    Box(
+        modifier = Modifier
+            .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    !enabled -> RommTvColors.NightLo
+                    isFocused && isActive -> Color(0xFF5D2B2B)
+                    isFocused -> RommTvColors.Romm600.copy(alpha = 0.7f)
+                    else -> RommTvColors.NightLo
+                },
+            )
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .tvFocusRing(isFocused && enabled)
+            .then(
+                if (enabled) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = if (isActive) onCancel else onDownload,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = when {
+                !enabled -> RommTvColors.TextSecondary
+                isActive -> Color(0xFFFFCDD2)
+                else -> Color.White
+            },
         )
     }
 }

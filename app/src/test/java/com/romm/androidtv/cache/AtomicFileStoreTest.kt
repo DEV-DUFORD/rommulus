@@ -228,6 +228,37 @@ class AtomicFileStoreTest {
             assertThat(outcome).isInstanceOf(AtomicFileStore.DownloadOutcome.SizeMismatch::class.java)
             assertThat(File(destinationDir, "final.bin")).doesNotExist()
         }
+
+        @Test
+        fun `reports streaming progress and respects cancellation leaving no final file`() {
+            val content = "x".repeat(4096)
+            server.enqueue(MockResponse().setResponseCode(200).setBody(content))
+
+            val progressEvents = mutableListOf<Pair<Long, Long?>>()
+            val ok = AtomicFileStore.download(
+                AtomicFileStore.DownloadRequest(
+                    client = client,
+                    url = server.url("/ok").toString(),
+                    destinationDir = destinationDir,
+                    finalFileName = "prog.bin",
+                    onProgress = { bytes, total -> progressEvents += bytes to total },
+                )
+            )
+            assertThat(ok).isInstanceOf(AtomicFileStore.DownloadOutcome.Success::class.java)
+            assertThat(progressEvents.last()).isEqualTo(4096L to 4096L)
+
+            val cancelled = AtomicFileStore.download(
+                AtomicFileStore.DownloadRequest(
+                    client = client,
+                    url = server.url("/cancelled").toString(),
+                    destinationDir = destinationDir,
+                    finalFileName = "never.bin",
+                    isCancelled = { true },
+                )
+            )
+            assertThat(cancelled).isEqualTo(AtomicFileStore.DownloadOutcome.Cancelled)
+            assertThat(File(destinationDir, "never.bin")).doesNotExist()
+        }
     }
 
     @Nested

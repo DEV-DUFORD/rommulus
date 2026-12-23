@@ -30,5 +30,7 @@ object StagingOutcomeMessage {
             "Download corrupted: ${outcome.reason}"
         is StagingOutcome.NetworkError ->
             outcome.message.ifBlank { "Network error" }
+        is StagingOutcome.Cancelled ->
+            "Download cancelled"
     }
 }
