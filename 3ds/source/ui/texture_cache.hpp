@@ -70,10 +70,6 @@ public:
     const CachedTexture& platformBackTexture(const std::string& platformSlug);
     const CachedTexture& platformEdgeTexture(const std::string& platformSlug);
 
-    // Hybrid NA retail front case + official RomM platform logo (instant NA template while loading/offline)
-    const CachedTexture* getOrQueuePlatformFront(const std::string& platformSlug, const std::string& logoUrl);
-    const CachedTexture* getIfCachedPlatformFront(const std::string& platformSlug, const std::string& logoUrl);
-
     void clearGpuCache();
 
 private:
