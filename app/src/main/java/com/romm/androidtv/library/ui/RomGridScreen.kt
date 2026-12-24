@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -380,7 +381,17 @@ internal fun BatchDownloadSelectionBar(
                 onClick = onDownload,
                 enabled = selectedCount > 0,
             ) {
-                Text(if (selectedCount > 0) "Download ($selectedCount)" else "Download")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(if (selectedCount > 0) "Download ($selectedCount)" else "Download")
+                }
             }
             TvOutlinedButton(onClick = onCancel) {
                 Text("Cancel")

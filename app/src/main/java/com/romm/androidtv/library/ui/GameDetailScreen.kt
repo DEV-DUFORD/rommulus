@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,8 +36,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,6 +72,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -575,25 +581,43 @@ private fun GameDetailContent(
                         AuthExpiredState(onLogin = onLogin, onDismiss = onDismissError)
                     } else if (!isPlatformNativelySupported(rom.platformSlug)) {
                         if (canStream && streamingContainer != null) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                StreamButton(
-                                    label = "Stream",
-                                    onClick = { onStream(streamingContainer) },
-                                    focusRequester = playButtonFocusRequester,
-                                    onAttachedChanged = onPlayButtonAttachedChanged,
-                                    upFocusTarget = upFocusTarget,
-                                )
-                                ChooseSaveButton(onClick = { onChooseSave(rom.id) }, enabled = true)
+                            val streamOnlyActions = buildList<@Composable (Modifier) -> Unit> {
+                                add { btnMod ->
+                                    StreamButton(
+                                        label = "Stream",
+                                        onClick = { onStream(streamingContainer) },
+                                        focusRequester = playButtonFocusRequester,
+                                        onAttachedChanged = onPlayButtonAttachedChanged,
+                                        upFocusTarget = upFocusTarget,
+                                        modifier = btnMod,
+                                    )
+                                }
+                                add { btnMod ->
+                                    ChooseSaveButton(
+                                        onClick = { onChooseSave(rom.id) },
+                                        enabled = true,
+                                        modifier = btnMod,
+                                    )
+                                }
                                 if (rom.siblingRoms.isNotEmpty()) {
-                                    ChooseVersionButton(onClick = { onChooseVersion(rom.id) }, enabled = true)
+                                    add { btnMod ->
+                                        ChooseVersionButton(
+                                            onClick = { onChooseVersion(rom.id) },
+                                            enabled = true,
+                                            modifier = btnMod,
+                                        )
+                                    }
                                 }
                                 if (hasVideoPreview) {
-                                    WatchVideoButton(onClick = onWatchVideo)
+                                    add { btnMod ->
+                                        WatchVideoButton(onClick = onWatchVideo, modifier = btnMod)
+                                    }
                                 }
                             }
+                            EqualWidthActionButtons(
+                                compact = profile.isCompactWidth,
+                                actions = streamOnlyActions,
+                            )
                             Text(
                                 text = "Streams remotely from your RomM server (${streamingContainer.label})",
                                 style = MaterialTheme.typography.bodySmall,
@@ -631,42 +655,70 @@ private fun GameDetailContent(
                             modifier = Modifier.padding(top = 8.dp),
                         )
                     } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            PlayButton(
-                                onPlay = { onPlay(rom.id) },
-                                isStaging = isStaging,
-                                focusRequester = playButtonFocusRequester,
-                                onAttachedChanged = onPlayButtonAttachedChanged,
-                                upFocusTarget = upFocusTarget,
-                            )
-                            if (!isOffline && !isAvailableOffline) {
-                                DownloadActionButton(
-                                    status = downloadStatus,
-                                    enabled = !isStaging,
-                                    onDownload = onDownload,
-                                    onCancel = onCancelDownload,
+                        val nativeActions = buildList<@Composable (Modifier) -> Unit> {
+                            add { btnMod ->
+                                PlayButton(
+                                    onPlay = { onPlay(rom.id) },
+                                    isStaging = isStaging,
+                                    focusRequester = playButtonFocusRequester,
+                                    onAttachedChanged = onPlayButtonAttachedChanged,
                                     upFocusTarget = upFocusTarget,
+                                    modifier = btnMod,
                                 )
                             }
                             if (canStream && streamingContainer != null) {
-                                SecondaryStreamButton(
-                                    label = "Stream",
-                                    onClick = { onStream(streamingContainer) },
+                                add { btnMod ->
+                                    SecondaryStreamButton(
+                                        label = "Stream",
+                                        onClick = { onStream(streamingContainer) },
+                                        enabled = !isStaging,
+                                        upFocusTarget = upFocusTarget,
+                                        modifier = btnMod,
+                                    )
+                                }
+                            }
+                            if (!isOffline && !isAvailableOffline) {
+                                add { btnMod ->
+                                    DownloadActionButton(
+                                        status = downloadStatus,
+                                        enabled = !isStaging,
+                                        onDownload = onDownload,
+                                        onCancel = onCancelDownload,
+                                        upFocusTarget = upFocusTarget,
+                                        modifier = btnMod,
+                                    )
+                                }
+                            }
+                            add { btnMod ->
+                                ChooseSaveButton(
+                                    onClick = { onChooseSave(rom.id) },
                                     enabled = !isStaging,
-                                    upFocusTarget = upFocusTarget,
+                                    modifier = btnMod,
                                 )
                             }
-                            ChooseSaveButton(onClick = { onChooseSave(rom.id) }, enabled = !isStaging)
                             if (rom.siblingRoms.isNotEmpty()) {
-                                ChooseVersionButton(onClick = { onChooseVersion(rom.id) }, enabled = !isStaging)
+                                add { btnMod ->
+                                    ChooseVersionButton(
+                                        onClick = { onChooseVersion(rom.id) },
+                                        enabled = !isStaging,
+                                        modifier = btnMod,
+                                    )
+                                }
                             }
                             if (hasVideoPreview) {
-                                WatchVideoButton(onClick = onWatchVideo, enabled = !isStaging)
+                                add { btnMod ->
+                                    WatchVideoButton(
+                                        onClick = onWatchVideo,
+                                        enabled = !isStaging,
+                                        modifier = btnMod,
+                                    )
+                                }
                             }
                         }
+                        EqualWidthActionButtons(
+                            compact = profile.isCompactWidth,
+                            actions = nativeActions,
+                        )
 
                         if (isAvailableOffline) {
                             Text(
@@ -966,6 +1018,45 @@ private fun AuthExpiredState(onLogin: () -> Unit, onDismiss: () -> Unit) {
     }
 }
 
+private val GameDetailWideButtonWidth = 172.dp
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun EqualWidthActionButtons(
+    compact: Boolean,
+    actions: List<@Composable (Modifier) -> Unit>,
+) {
+    if (compact) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            actions.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    pair.forEach { button ->
+                        button(Modifier.weight(1f))
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    } else {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            actions.forEach { button ->
+                button(Modifier.width(GameDetailWideButtonWidth))
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlayButton(
     onPlay: () -> Unit,
@@ -973,6 +1064,7 @@ private fun PlayButton(
     focusRequester: FocusRequester,
     onAttachedChanged: (Boolean) -> Unit = {},
     upFocusTarget: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -1014,7 +1106,7 @@ private fun PlayButton(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .focusRequester(focusRequester)
             .onGloballyPositioned { initialFocusRequested = true }
             .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
@@ -1037,12 +1129,15 @@ private fun PlayButton(
                     Modifier
                 }
             )
-            .padding(horizontal = 28.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = if (isStaging) "Preparing${PreparingDots()}" else "▶  Play",
             style = style,
             color = if (isStaging) RommTvColors.TextSecondary else Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1073,6 +1168,7 @@ private fun StreamButton(
     focusRequester: FocusRequester,
     onAttachedChanged: (Boolean) -> Unit = {},
     upFocusTarget: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -1090,7 +1186,7 @@ private fun StreamButton(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .focusRequester(focusRequester)
             .onGloballyPositioned { initialFocusRequested = true }
             .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
@@ -1105,12 +1201,15 @@ private fun StreamButton(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 28.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "▶  $label",
             style = MaterialTheme.typography.titleMedium,
             color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1121,12 +1220,13 @@ private fun SecondaryStreamButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     upFocusTarget: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
             .clip(RoundedCornerShape(8.dp))
             .background(
@@ -1146,12 +1246,15 @@ private fun SecondaryStreamButton(
                     Modifier
                 },
             )
-            .padding(horizontal = 28.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "▶  $label",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) Color.White else RommTvColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1163,40 +1266,46 @@ private fun DownloadActionButton(
     onDownload: () -> Unit,
     onCancel: () -> Unit,
     upFocusTarget: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isActive = status is RomDownloadStatus.Queued || status is RomDownloadStatus.Downloading
     val label = when (status) {
-        is RomDownloadStatus.Downloading -> status.percent?.let { "✕  Cancel ($it%)" } ?: "✕  Cancel"
-        RomDownloadStatus.Queued -> "✕  Cancel Queue"
-        else -> "⬇  Download"
+        is RomDownloadStatus.Downloading -> status.percent?.let { "Cancel ($it%)" } ?: "Cancel"
+        RomDownloadStatus.Queued -> "Cancel Queue"
+        else -> "Download"
+    }
+    val contentColor = when {
+        !enabled -> RommTvColors.TextSecondary
+        isActive -> Color(0xFFFFCDD2)
+        else -> RommTvColors.TextPrimary
     }
     val borderColor = when {
-        !enabled -> RommTvColors.TextSecondary.copy(alpha = 0.25f)
-        isActive -> Color(0xFFE57373)
+        !enabled -> RommTvColors.TextSecondary.copy(alpha = 0.4f)
+        isActive && isFocused -> Color(0xFFE57373)
+        isActive -> Color(0xFFE57373).copy(alpha = 0.7f)
         isFocused -> RommTvColors.Romm300
-        else -> RommTvColors.Romm500.copy(alpha = 0.7f)
+        else -> RommTvColors.TextSecondary.copy(alpha = 0.4f)
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .then(upFocusTarget?.let { Modifier.focusProperties { up = it } } ?: Modifier)
             .clip(RoundedCornerShape(8.dp))
             .background(
                 when {
                     !enabled -> RommTvColors.NightLo
                     isFocused && isActive -> Color(0xFF5D2B2B)
-                    isFocused -> RommTvColors.Romm600.copy(alpha = 0.7f)
+                    isFocused -> RommTvColors.NightHi
                     else -> RommTvColors.NightLo
                 },
             )
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused && enabled) 3.dp else 1.dp,
                 color = borderColor,
                 shape = RoundedCornerShape(8.dp),
             )
-            .tvFocusRing(isFocused && enabled)
             .then(
                 if (enabled) {
                     Modifier.clickable(
@@ -1208,27 +1317,41 @@ private fun DownloadActionButton(
                     Modifier
                 },
             )
-            .padding(horizontal = 22.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = when {
-                !enabled -> RommTvColors.TextSecondary
-                isActive -> Color(0xFFFFCDD2)
-                else -> Color.White
-            },
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isActive) Icons.Filled.Close else Icons.Filled.Download,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
-private fun WatchVideoButton(onClick: () -> Unit, enabled: Boolean = true) {
+private fun WatchVideoButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (!enabled) RommTvColors.NightLo
@@ -1251,23 +1374,30 @@ private fun WatchVideoButton(onClick: () -> Unit, enabled: Boolean = true) {
                     Modifier
                 },
             )
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Video Preview",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 @Composable
-private fun ChooseSaveButton(onClick: () -> Unit, enabled: Boolean = true) {
+private fun ChooseSaveButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (!enabled) RommTvColors.NightLo
@@ -1290,12 +1420,15 @@ private fun ChooseSaveButton(onClick: () -> Unit, enabled: Boolean = true) {
                     Modifier
                 }
             )
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Choose Save",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1307,12 +1440,16 @@ private fun ChooseSaveButton(onClick: () -> Unit, enabled: Boolean = true) {
  * "Choose Save" flow's UX for picking one specific rom entry to launch.
  */
 @Composable
-private fun ChooseVersionButton(onClick: () -> Unit, enabled: Boolean = true) {
+private fun ChooseVersionButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (!enabled) RommTvColors.NightLo
@@ -1335,12 +1472,15 @@ private fun ChooseVersionButton(onClick: () -> Unit, enabled: Boolean = true) {
                     Modifier
                 }
             )
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Choose File",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
