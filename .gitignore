@@ -51,3 +51,7 @@ ios/Packages/RomMulusCore/.build/
 ios/Packages/RomMulusCore/.swiftpm/
 **/xcuserdata/
 
+# Nintendo 3DS build & packaged deliverables (rebuild via `./3ds/scripts/build-3ds.sh`)
+3ds/build/
+3ds/dist/
+

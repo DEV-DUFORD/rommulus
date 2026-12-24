@@ -1,0 +1,84 @@
+name: Nintendo 3DS (ARM11)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '3ds/**'
+      - 'native/cmake/cores/**'
+      - 'third_party/cores/**'
+      - 'third_party/libretro/**'
+      - 'third_party/nlohmann/**'
+      - '.github/workflows/3ds-arm11.yml'
+  pull_request:
+    paths:
+      - '3ds/**'
+      - 'native/cmake/cores/**'
+      - 'third_party/cores/**'
+      - 'third_party/libretro/**'
+      - 'third_party/nlohmann/**'
+      - '.github/workflows/3ds-arm11.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact version override (defaults to versionName from app/build.gradle.kts)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 3ds-arm11-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-3ds:
+    name: Build & test Nintendo 3DS (ARM11)
+    # Security guard: external / fork PRs and non-maintainer runs ALWAYS run on GitHub's
+    # sandboxed ubuntu-24.04 runner; only pushes, workflow_dispatch, and same-repo PRs
+    # initiated by DEV-DUFORD run on the self-hosted Linux runner pool.
+    runs-on: ${{ fromJSON((github.actor == 'DEV-DUFORD' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","Linux","X64","rommulus-trusted-linux"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ python3 curl unzip patch ca-certificates
+
+      - name: Set up devkitPro 3DS toolchain, mbedTLS DTLS-SRTP, makerom & bannertool
+        run: |
+          set -euo pipefail
+          chmod +x 3ds/scripts/setup-3ds-toolchain.sh 3ds/scripts/build-3ds.sh
+          flock -w 600 /tmp/rommulus-ci-dkp.lock sudo env DEVKITPRO=/opt/devkitpro TOOLS_DIR=/usr/local/bin \
+            ./3ds/scripts/setup-3ds-toolchain.sh
+
+      - name: Run 3DS core host unit tests & build .3dsx + .cia
+        env:
+          DEVKITPRO: /opt/devkitpro
+          APP_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          ./3ds/scripts/build-3ds.sh
+          (cd 3ds/dist && sha256sum RomMulus.cia > RomMulus.cia.sha256 && sha256sum RomMulus.3dsx > RomMulus.3dsx.sha256)
+
+      - name: Upload Nintendo 3DS artifacts (.cia & .3dsx)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-nintendo-3ds
+          path: |
+            3ds/dist/RomMulus.cia
+            3ds/dist/RomMulus.cia.sha256
+            3ds/dist/RomMulus.3dsx
+            3ds/dist/RomMulus.3dsx.sha256
+          if-no-files-found: error
+          retention-days: 14

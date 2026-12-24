@@ -1,0 +1,221 @@
+name: Savestate regression
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  savestate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test ROMs match their source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cc65
+          python3 -I tests/rom/mkrom.py
+          git diff --exit-code tests/rom/sound_rom.h tests/rom/render_rom.h \
+            tests/rom/dsp_rom.h tests/rom/dsp2_rom.h tests/rom/gsu_rom.h \
+            tests/rom/gsu_sliced_rom.h
+
+      - name: Build core
+        run: make -j"$(nproc)"
+
+      - name: Determinism and bounds
+        run: |
+          gcc -std=gnu89 -O1 -Ilibretro/libretro-common/include \
+            tests/savestate_test.c -o savestate_test -ldl
+          ./savestate_test ./snes9x2002_libretro.so
+
+      - name: No heap allocation per serialize/unserialize
+        run: |
+          gcc -std=gnu89 -O1 -DCOUNT_ALLOCS -rdynamic \
+            -Ilibretro/libretro-common/include \
+            tests/savestate_test.c -o savestate_test_allocs -ldl
+          ./savestate_test_allocs ./snes9x2002_libretro.so
+
+      - name: ROM mapping detection
+        run: |
+          gcc -std=gnu89 -O1 -Ilibretro/libretro-common/include \
+            tests/rom_detect_test.c -o rom_detect_test -ldl
+          ./rom_detect_test ./snes9x2002_libretro.so
+
+      - name: Runahead matches a straight run
+        run: |
+          gcc -std=gnu99 -O1 -Ilibretro/libretro-common/include -Itests \
+            tests/runahead_test.c -o runahead_test -ldl
+          ./runahead_test ./snes9x2002_libretro.so
+
+      - name: DSP-1 results
+        run: |
+          gcc -std=c89 -Wall -Wextra -Werror -O1 \
+            -Ilibretro/libretro-common/include tests/dsp1_test.c \
+            -o dsp1_test -ldl
+          ./dsp1_test ./snes9x2002_libretro.so
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ASan + UBSan + LSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
+          INC="-Ilibretro/libretro-common/include -Itests"
+          make -j"$(nproc)" CC="gcc $SAN"
+          gcc $SAN -std=gnu89 -O1 $INC tests/savestate_test.c \
+            -o savestate_test -ldl
+          gcc $SAN -std=gnu99 -O1 $INC tests/runahead_test.c \
+            -o runahead_test -ldl
+          gcc $SAN -std=gnu89 -O1 $INC tests/rom_detect_test.c \
+            -o rom_detect_test -ldl
+          gcc $SAN -std=gnu99 -O1 $INC tests/render_test.c \
+            -o render_test -ldl
+          gcc $SAN -std=c89 -O1 $INC tests/dsp1_test.c -o dsp1_test -ldl
+          ./dsp1_test ./snes9x2002_libretro.so
+          ./savestate_test ./snes9x2002_libretro.so
+          ./runahead_test ./snes9x2002_libretro.so
+          ./rom_detect_test ./snes9x2002_libretro.so
+          ./render_test ./snes9x2002_libretro.so ./snes9x2002_libretro.so
+
+      - name: Install clang sanitizer runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 libclang-rt-18-dev
+
+      - name: MSan (uninitialised bytes in states)
+        env:
+          MSAN_OPTIONS: halt_on_error=1
+        run: |
+          make clean
+          MS="clang-18 -fsanitize=memory -fno-omit-frame-pointer -g -O1"
+          INC="-Ilibretro/libretro-common/include -Itests"
+          make -j"$(nproc)" CC="$MS" \
+            SHARED="-shared -Wl,--version-script=libretro/link.T"
+          $MS -std=gnu89 $INC tests/savestate_test.c -o savestate_test -ldl
+          $MS -std=gnu99 $INC tests/runahead_test.c -o runahead_test -ldl
+          $MS -std=gnu89 $INC tests/rom_detect_test.c -o rom_detect_test -ldl
+          $MS -std=gnu99 $INC tests/render_test.c -o render_test -ldl
+          ./savestate_test ./snes9x2002_libretro.so
+          ./runahead_test ./snes9x2002_libretro.so
+          ./rom_detect_test ./snes9x2002_libretro.so
+          ./render_test ./snes9x2002_libretro.so ./snes9x2002_libretro.so
+
+  arm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchain and qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf qemu-user
+
+      # The renderer's inline asm must not depend on how the compiler
+      # allocates registers around it: -O0 and -O3 must draw the same.
+      - name: ARM_ASM build under qemu
+        run: |
+          INC="-Ilibretro/libretro-common/include -Itests"
+          ARM="platform=unix ARM_ASM=1"
+          make -j"$(nproc)" $ARM CC="arm-linux-gnueabihf-gcc -marm" DEBUG=1
+          mv snes9x2002_libretro.so core_O0.so
+          make clean $ARM
+          make -j"$(nproc)" $ARM CC="arm-linux-gnueabihf-gcc -marm"
+          arm-linux-gnueabihf-gcc -marm -std=gnu99 -O1 $INC \
+            tests/render_test.c -o render_test -ldl
+          qemu-arm -L /usr/arm-linux-gnueabihf \
+            ./render_test ./core_O0.so ./snes9x2002_libretro.so
+          arm-linux-gnueabihf-gcc -marm -std=gnu99 -O1 $INC \
+            tests/runahead_test.c -o runahead_test -ldl
+          qemu-arm -L /usr/arm-linux-gnueabihf \
+            ./runahead_test ./snes9x2002_libretro.so
+          arm-linux-gnueabihf-gcc -marm -std=gnu89 -O1 $INC \
+            tests/rom_detect_test.c -o rom_detect_test -ldl
+          qemu-arm -L /usr/arm-linux-gnueabihf \
+            ./rom_detect_test ./snes9x2002_libretro.so
+          arm-linux-gnueabihf-gcc -marm -std=c89 -O1 $INC \
+            tests/dsp1_test.c -o dsp1_test -ldl
+          qemu-arm -L /usr/arm-linux-gnueabihf \
+            ./dsp1_test ./snes9x2002_libretro.so
+          for v in "" "-DCOUNT_ALLOCS -rdynamic"; do
+            arm-linux-gnueabihf-gcc -marm -std=gnu89 -O1 $v $INC \
+              tests/savestate_test.c -o savestate_test -ldl
+            qemu-arm -L /usr/arm-linux-gnueabihf \
+              ./savestate_test ./snes9x2002_libretro.so
+          done
+
+      # States are portable: this build must trace like the host build and
+      # carry on identically from its states, and the other way round.
+      - name: States match the host build
+        run: |
+          INC="-Ilibretro/libretro-common/include -Itests"
+          mv snes9x2002_libretro.so core_target.so
+          find . -name "*.o" -delete
+          make -j"$(nproc)"
+          gcc -std=gnu99 -O1 $INC tests/state_trace.c -o state_trace -ldl
+          arm-linux-gnueabihf-gcc -marm -std=gnu99 -O1 $INC tests/state_trace.c \
+            -o state_trace_target -ldl
+          mkdir -p host_states target_states
+          ./state_trace ./snes9x2002_libretro.so save host_states > host.txt
+          qemu-arm -L /usr/arm-linux-gnueabihf ./state_trace_target ./core_target.so \
+            save target_states > target.txt
+          diff host.txt target.txt
+          qemu-arm -L /usr/arm-linux-gnueabihf ./state_trace_target ./core_target.so \
+            load host_states > target_loaded.txt
+          diff host.txt target_loaded.txt
+          ./state_trace ./snes9x2002_libretro.so load target_states > host_loaded.txt
+          diff host.txt host_loaded.txt
+
+  big-endian:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchain and qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-powerpc-linux-gnu qemu-user
+
+      - name: MSB_FIRST build under qemu
+        run: |
+          make -j"$(nproc)" platform=unix \
+            CC="powerpc-linux-gnu-gcc -DMSB_FIRST -DBLARGG_BIG_ENDIAN=1 -D__ppc__"
+          INC="-Ilibretro/libretro-common/include -Itests"
+          powerpc-linux-gnu-gcc -std=gnu89 -O1 $INC tests/savestate_test.c \
+            -o savestate_test -ldl
+          powerpc-linux-gnu-gcc -std=gnu99 -O1 $INC tests/runahead_test.c \
+            -o runahead_test -ldl
+          qemu-ppc -L /usr/powerpc-linux-gnu ./savestate_test ./snes9x2002_libretro.so
+          qemu-ppc -L /usr/powerpc-linux-gnu ./runahead_test ./snes9x2002_libretro.so
+          powerpc-linux-gnu-gcc -std=gnu89 -O1 $INC tests/rom_detect_test.c \
+            -o rom_detect_test -ldl
+          qemu-ppc -L /usr/powerpc-linux-gnu ./rom_detect_test ./snes9x2002_libretro.so
+          powerpc-linux-gnu-gcc -std=c89 -O1 $INC tests/dsp1_test.c \
+            -o dsp1_test -ldl
+          qemu-ppc -L /usr/powerpc-linux-gnu ./dsp1_test ./snes9x2002_libretro.so
+
+      # States are portable: this build must trace like the host build and
+      # carry on identically from its states, and the other way round.
+      - name: States match the host build
+        run: |
+          INC="-Ilibretro/libretro-common/include -Itests"
+          mv snes9x2002_libretro.so core_target.so
+          find . -name "*.o" -delete
+          make -j"$(nproc)"
+          gcc -std=gnu99 -O1 $INC tests/state_trace.c -o state_trace -ldl
+          powerpc-linux-gnu-gcc -std=gnu99 -O1 $INC tests/state_trace.c \
+            -o state_trace_target -ldl
+          mkdir -p host_states target_states
+          ./state_trace ./snes9x2002_libretro.so save host_states > host.txt
+          qemu-ppc -L /usr/powerpc-linux-gnu ./state_trace_target ./core_target.so \
+            save target_states > target.txt
+          diff host.txt target.txt
+          qemu-ppc -L /usr/powerpc-linux-gnu ./state_trace_target ./core_target.so \
+            load host_states > target_loaded.txt
+          diff host.txt target_loaded.txt
+          ./state_trace ./snes9x2002_libretro.so load target_states > host_loaded.txt
+          diff host.txt host_loaded.txt

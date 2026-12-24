@@ -920,6 +920,62 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  nintendo-3ds:
+    name: Build Nintendo 3DS release
+    needs: prepare
+    environment: release-signing
+    runs-on: [self-hosted, Linux, X64, rommulus-trusted-linux]
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ python3 curl unzip patch ca-certificates
+
+      - name: Set up devkitPro 3DS toolchain, mbedTLS DTLS-SRTP, makerom & bannertool
+        run: |
+          set -euo pipefail
+          chmod +x 3ds/scripts/setup-3ds-toolchain.sh 3ds/scripts/build-3ds.sh
+          flock -w 600 /tmp/rommulus-ci-dkp.lock sudo env DEVKITPRO=/opt/devkitpro TOOLS_DIR=/usr/local/bin \
+            ./3ds/scripts/setup-3ds-toolchain.sh
+
+      - name: Build Nintendo 3DS .cia and .3dsx release artifacts
+        env:
+          DEVKITPRO: /opt/devkitpro
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./3ds/scripts/build-3ds.sh
+          mkdir -p dist
+          cp 3ds/dist/RomMulus.cia "dist/rommulus-${VERSION}-3ds.cia"
+          cp 3ds/dist/RomMulus.3dsx "dist/rommulus-${VERSION}-3ds.3dsx"
+          (cd dist && sha256sum "rommulus-${VERSION}-3ds.cia" > "rommulus-${VERSION}-3ds.cia.sha256")
+          (cd dist && sha256sum "rommulus-${VERSION}-3ds.3dsx" > "rommulus-${VERSION}-3ds.3dsx.sha256")
+
+      - name: Upload Nintendo 3DS release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nintendo-3ds-release
+          path: |
+            dist/*-3ds.cia
+            dist/*-3ds.cia.sha256
+            dist/*-3ds.3dsx
+            dist/*-3ds.3dsx.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
@@ -931,6 +987,7 @@ jobs:
       - ios-arm64
       - tvos-arm64
       - watchos-arm64
+      - nintendo-3ds
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -1016,7 +1073,11 @@ jobs:
           tvos_ipa_sha="$tvos_ipa.sha256"
           watchos_ipa="release-artifacts/rommulus-$VERSION-watchos-arm64.ipa"
           watchos_ipa_sha="$watchos_ipa.sha256"
-          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha"; do
+          ds3_cia="release-artifacts/rommulus-$VERSION-3ds.cia"
+          ds3_cia_sha="$ds3_cia.sha256"
+          ds3_3dsx="release-artifacts/rommulus-$VERSION-3ds.3dsx"
+          ds3_3dsx_sha="$ds3_3dsx.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha" "$ds3_cia" "$ds3_cia_sha" "$ds3_3dsx" "$ds3_3dsx_sha"; do
             [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
           done
           release_args=()
@@ -1040,6 +1101,10 @@ jobs:
             "$tvos_ipa_sha" \
             "$watchos_ipa" \
             "$watchos_ipa_sha" \
+            "$ds3_cia" \
+            "$ds3_cia_sha" \
+            "$ds3_3dsx" \
+            "$ds3_3dsx_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \

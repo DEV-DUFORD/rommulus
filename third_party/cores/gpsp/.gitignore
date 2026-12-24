@@ -1,0 +1,13 @@
+*.a
+*.o
+*.so
+*.u
+*.z
+gpsp.gpe
+tags
+cscope.out
+pandora/linux
+tools/generate_cc_lut
+tests/rtc_test
+tests/rtc_test.exe
+tests/rtc_test.gba
