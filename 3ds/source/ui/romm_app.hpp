@@ -60,6 +60,19 @@ struct TouchRect {
     }
 };
 
+// Shared 320x240 bottom-screen hit & render rects for the unpaused streaming L3/R3 deck
+namespace stream_deck {
+inline constexpr TouchRect kInfo   = {  8.0f,   6.0f, 188.0f,  46.0f};
+inline constexpr TouchRect kPause  = {202.0f,   6.0f,  60.0f,  46.0f};
+inline constexpr TouchRect kDim    = {268.0f,   6.0f,  44.0f,  46.0f};
+inline constexpr TouchRect kL3     = {  8.0f,  58.0f, 116.0f, 132.0f};
+inline constexpr TouchRect kL3R3   = {130.0f,  58.0f,  60.0f, 132.0f};
+inline constexpr TouchRect kR3     = {196.0f,  58.0f, 116.0f, 132.0f};
+inline constexpr TouchRect kLockL3 = {  8.0f, 196.0f, 116.0f,  38.0f};
+inline constexpr TouchRect kUnlock = {130.0f, 196.0f,  60.0f,  38.0f};
+inline constexpr TouchRect kLockR3 = {196.0f, 196.0f, 116.0f,  38.0f};
+} // namespace stream_deck
+
 class RommApp3DS {
 public:
     RommApp3DS();
@@ -123,7 +136,7 @@ private:
     // Remote Container Streaming actions (New 3DS H.264 mvdstd + Opus)
     void launchRemoteStream();
     void finishStreamingAndExit(bool saveAndExit);
-    void handleStreamingInput(u32 kDown, u32 kHeld, float tx, float ty, bool tap, const circlePosition& cpad, const circlePosition& cstick);
+    void handleStreamingInput(u32 kDown, u32 kHeld, float tx, float ty, bool tap, bool touchHeld, const circlePosition& cpad, const circlePosition& cstick);
     void renderBottomStreaming();
 
     // Input handling
@@ -180,6 +193,12 @@ private:
     // Active streaming UI state
     bool streamPaused_ = false;
     bool streamWaitForNeutralInput_ = false;
+    bool streamWaitForTouchRelease_ = false;
+    bool streamTouchL3_ = false;
+    bool streamTouchR3_ = false;
+    bool streamLockL3_ = false;
+    bool streamLockR3_ = false;
+    bool streamBottomDirty_ = false;
     int streamPauseSel_ = 0;
     int streamStateSlot_ = 1;
     int streamBitrateIdx_ = 3; // 0=750, 1=1000, 2=1250, 3=1500, 4=1750, 5=2000 kbps (2.0 Mbps safe Wi-Fi cap)

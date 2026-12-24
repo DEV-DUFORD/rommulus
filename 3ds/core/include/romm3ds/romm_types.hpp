@@ -286,9 +286,10 @@ struct ControllerMapping {
     int mapStart = 3;   // RETRO_DEVICE_ID_JOYPAD_START
 };
 
-// Per-platform remote streaming button mapping (maps each 3DS physical button to W3C Gamepad index 0..9, or -1=Unbound):
+// Per-platform remote streaming button mapping (maps each 3DS physical button to W3C Gamepad index 0..11, or -1=Unbound):
 //   0=South (Xbox A / GC A), 1=East (Xbox B / GC X), 2=West (Xbox X / GC B), 3=North (Xbox Y / GC Y),
-//   4=LB, 5=RB (GC Z), 6=LT (GC L), 7=RT (GC R), 8=Back/Select, 9=Start
+//   4=LB, 5=RB (GC Z), 6=LT (GC L), 7=RT (GC R), 8=Back/Select, 9=Start,
+//   10=L3 (Left Stick Click), 11=R3 (Right Stick Click)
 struct StreamButtonMapping {
     int mapA = 1;       // East
     int mapB = 0;       // South

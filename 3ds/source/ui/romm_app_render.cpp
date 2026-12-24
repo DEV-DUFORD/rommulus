@@ -65,6 +65,8 @@ const char* streamTargetName(int idx, bool isGameCube) {
             case 7: return "GC R (RT)";
             case 8: return "Back / Select";
             case 9: return "Start";
+            case 10: return "L3 (Stick L)";
+            case 11: return "R3 (Stick R)";
             default: return "Unbound";
         }
     }
@@ -79,6 +81,8 @@ const char* streamTargetName(int idx, bool isGameCube) {
         case 7: return "RT / R2";
         case 8: return "Back / Select";
         case 9: return "Start";
+        case 10: return "L3 (Left Stick)";
+        case 11: return "R3 (Right Stick)";
         default: return "Unbound";
     }
 }
@@ -130,6 +134,40 @@ void drawTextSingleLineFit(C2D_TextBuf buf, float x, float y, float z, float sca
         s = scale * (maxWidth / w);
     }
     C2D_DrawText(&t, C2D_WithColor, x, y, z, s, s, color.toC2D());
+}
+
+void drawTextCenteredFit(C2D_TextBuf buf, float cx, float y, float z, float scale, float maxWidth,
+                         ColorRGBA color, const std::string& text) {
+    if (text.empty() || !buf) return;
+    C2D_Text t{};
+    C2D_TextParse(&t, buf, text.c_str());
+    C2D_TextOptimize(&t);
+    float w = 0.0f, h = 0.0f;
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    float s = scale;
+    if (maxWidth > 0.0f && w > maxWidth) {
+        s = scale * (maxWidth / w);
+    }
+    C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, cx, y, z, s, s, color.toC2D());
+}
+
+void drawTextCenteredInRect(C2D_TextBuf buf, const TouchRect& r, float z, float scale, float padX,
+                            ColorRGBA color, const std::string& text) {
+    if (text.empty() || !buf) return;
+    C2D_Text t{};
+    C2D_TextParse(&t, buf, text.c_str());
+    C2D_TextOptimize(&t);
+    float w = 0.0f, h = 0.0f;
+    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+    float maxWidth = std::max(4.0f, r.w - padX * 2.0f);
+    float s = scale;
+    if (w > maxWidth) {
+        float ratio = maxWidth / w;
+        s = scale * ratio;
+        h *= ratio;
+    }
+    float y = r.y + (r.h - h) * 0.5f;
+    C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, r.x + r.w * 0.5f, y, z, s, s, color.toC2D());
 }
 
 } // namespace
@@ -283,9 +321,10 @@ void RommApp3DS::renderFrame(bool nonBlocking) {
     static int sEmuBottomSkip = 0;
     bool inActivePlay = (screen_ == AppScreen::Emulating && !emuPaused_) ||
                         (screen_ == AppScreen::Streaming && !streamPaused_);
-    bool drawBottom = !inActivePlay || (modal_ != ActiveModal::None) || (++sEmuBottomSkip >= 30);
+    bool drawBottom = !inActivePlay || (modal_ != ActiveModal::None) || streamBottomDirty_ || (++sEmuBottomSkip >= 30);
     if (drawBottom) {
         sEmuBottomSkip = 0;
+        streamBottomDirty_ = false;
         renderBottomScreen();
     }
     if (sFrameLogCount == 0) logFrame("9:f1_bot_ok");
@@ -1411,25 +1450,129 @@ void RommApp3DS::renderBottomStreaming() {
             }
             return;
         }
-        C2D_DrawRectSolid(10, 10, 0.3f, 300, 72, pal.cardSurface().toC2D());
-        drawTextSingleLineFit(textBuf_, 18, 16, 0.5f, 0.46f, 284.0f, pal.textPrimary,
-                              truncateText(stream_.params().romTitle, 36));
+        // Compact top strip: Telemetry card + PAUSE + DIM (keeps Exit buttons safely inside Pause Menu)
+        auto drawPanel = [&](const TouchRect& r, ColorRGBA bg, ColorRGBA border, bool thickBorder = false) {
+            float b = thickBorder ? 1.5f : 1.0f;
+            C2D_DrawRectSolid(r.x - b, r.y - b, 0.30f, r.w + b * 2.0f, r.h + b * 2.0f, border.toC2D());
+            C2D_DrawRectSolid(r.x, r.y, 0.35f, r.w, r.h, bg.toC2D());
+        };
+
+        ColorRGBA idleAccent = pal.isLight ? pal.romm500 : pal.romm300;
+        drawPanel(stream_deck::kInfo, pal.cardSurface(), pal.cardBorder());
+        const float infoPadX = 6.0f;
+        const float infoMaxW = stream_deck::kInfo.w - infoPadX * 2.0f;
+        drawTextSingleLineFit(textBuf_, stream_deck::kInfo.x + infoPadX, stream_deck::kInfo.y + 4.0f,
+                              0.5f, 0.42f, infoMaxW, pal.textPrimary,
+                              truncateText(stream_.params().romTitle, 28));
         char stats[112];
-        std::snprintf(stats, sizeof(stats), "%s | %s | %.1f FPS | %s",
+        std::snprintf(stats, sizeof(stats), "%s | %.1f FPS | %s",
                       shortCoreHudName(stream_.params().emulatorLabel).c_str(),
-                      stream_.usingHardwareH264() ? "H.264 HW" : "JPEG",
                       stream_.currentFps(),
                       stream_.audioReady() ? "Opus" : "No DSP");
-        drawTextSingleLineFit(textBuf_, 18, 38, 0.5f, 0.36f, 284.0f, pal.romm300, stats);
-        char resInfo[96];
-        std::snprintf(resInfo, sizeof(resInfo), "%s | Pause: L+R+START",
-                      stream_.statusLine().c_str());
-        drawTextSingleLineFit(textBuf_, 18, 56, 0.5f, 0.34f, 284.0f, pal.textSecondary, resInfo);
+        drawTextSingleLineFit(textBuf_, stream_deck::kInfo.x + infoPadX, stream_deck::kInfo.y + 19.0f,
+                              0.5f, 0.31f, infoMaxW, idleAccent, stats);
+        drawTextSingleLineFit(textBuf_, stream_deck::kInfo.x + infoPadX, stream_deck::kInfo.y + 32.0f,
+                              0.5f, 0.28f, infoMaxW, pal.textSecondary, stream_.statusLine());
 
-        drawButton({16,  92, 288, 44}, "Stream Pause Menu", true, pal.romm500, ColorRGBA(255, 255, 255));
-        drawButton({16, 144, 288, 38}, "Dim Bottom LCD", false, pal.cardSurface(), pal.textSecondary);
-        drawButton({16,  190, 140, 36}, "Save & Exit", false, pal.badgeSuccess(), ColorRGBA(255, 255, 255));
-        drawButton({164, 190, 140, 36}, "Exit No Save", false, pal.badgeDanger(), ColorRGBA(255, 255, 255));
+        drawPanel(stream_deck::kPause, pal.romm500, pal.romm200);
+        drawTextCenteredFit(textBuf_, stream_deck::kPause.x + stream_deck::kPause.w * 0.5f,
+                            stream_deck::kPause.y + 8.0f, 0.5f, 0.40f, stream_deck::kPause.w - 8.0f,
+                            ColorRGBA(255, 255, 255), "PAUSE");
+        drawTextCenteredFit(textBuf_, stream_deck::kPause.x + stream_deck::kPause.w * 0.5f,
+                            stream_deck::kPause.y + 25.0f, 0.5f, 0.30f, stream_deck::kPause.w - 8.0f,
+                            pal.romm200, "Menu");
+
+        drawPanel(stream_deck::kDim, pal.cardSurface(), pal.cardBorder());
+        drawTextCenteredFit(textBuf_, stream_deck::kDim.x + stream_deck::kDim.w * 0.5f,
+                            stream_deck::kDim.y + 8.0f, 0.5f, 0.40f, stream_deck::kDim.w - 6.0f,
+                            pal.textPrimary, "DIM");
+        drawTextCenteredFit(textBuf_, stream_deck::kDim.x + stream_deck::kDim.w * 0.5f,
+                            stream_deck::kDim.y + 25.0f, 0.5f, 0.30f, stream_deck::kDim.w - 6.0f,
+                            pal.textSecondary, "LCD");
+
+        // Tactile Stick-Click Touch Deck: L3 | L3+R3 (single-touch bridge) | R3
+        const bool bothTouch = streamTouchL3_ && streamTouchR3_;
+
+        auto drawStickPad = [&](const TouchRect& r, const char* label, const char* subtitle,
+                                bool pressed, bool locked) {
+            const bool active = pressed || locked;
+            ColorRGBA bg = pressed ? pal.romm500 : (locked ? pal.romm600 : pal.cardSurface());
+            ColorRGBA border = pressed ? pal.romm200 : (locked ? pal.badgeSuccess() : pal.cardBorder());
+            drawPanel(r, bg, border, active);
+
+            float cx = r.x + r.w * 0.5f;
+            float capCy = r.y + 52.0f;
+            ColorRGBA ringCol = pressed ? ColorRGBA(255, 255, 255) : (locked ? pal.badgeSuccess() : pal.romm400);
+            ColorRGBA capCol = active ? pal.ink : (pal.isLight ? pal.nightLo : pal.nightHi);
+            C2D_DrawCircleSolid(cx, capCy, 0.40f, 29.0f, ringCol.toC2D());
+            C2D_DrawCircleSolid(cx, capCy, 0.42f, 26.5f, capCol.toC2D());
+
+            ColorRGBA capTxt = active ? ColorRGBA(255, 255, 255) : pal.textPrimary;
+            TouchRect capRect = {cx - 24.0f, capCy - 18.0f, 48.0f, 36.0f};
+            drawTextCenteredInRect(textBuf_, capRect, 0.50f, 0.76f, 2.0f, capTxt, label);
+
+            const char* stateLbl = pressed ? "PRESSED" : (locked ? "LOCKED" : "HOLD / TAP");
+            ColorRGBA stateCol = pressed ? ColorRGBA(255, 255, 255)
+                                         : (locked ? pal.badgeSuccess() : idleAccent);
+            drawTextCenteredFit(textBuf_, cx, r.y + 92.0f, 0.50f, 0.36f, r.w - 12.0f, stateCol, stateLbl);
+            drawTextCenteredFit(textBuf_, cx, r.y + 109.0f, 0.50f, 0.30f, r.w - 12.0f,
+                                active ? ColorRGBA(235, 242, 245) : pal.textSecondary, subtitle);
+        };
+
+        drawStickPad(stream_deck::kL3, "L3", "Left Stick Click", streamTouchL3_, streamLockL3_);
+
+        // Center L3+R3 bridge pad (lets one thumb press both on 3DS single-touch resistive screen!)
+        {
+            const TouchRect& r = stream_deck::kL3R3;
+            const bool active = bothTouch || (streamLockL3_ && streamLockR3_);
+            ColorRGBA bg = bothTouch ? pal.romm500 : (active ? pal.romm600 : pal.cardSurface());
+            ColorRGBA border = bothTouch ? pal.romm200 : (active ? pal.badgeSuccess() : pal.cardBorder());
+            drawPanel(r, bg, border, active);
+
+            float cx = r.x + r.w * 0.5f;
+            float maxW = r.w - 8.0f;
+            ColorRGBA mainCol = active ? ColorRGBA(255, 255, 255) : pal.textPrimary;
+            ColorRGBA subCol = active ? ColorRGBA(235, 242, 245) : idleAccent;
+            drawTextCenteredFit(textBuf_, cx, r.y + 28.0f, 0.50f, 0.46f, maxW, mainCol, "L3");
+            drawTextCenteredFit(textBuf_, cx, r.y + 49.0f, 0.50f, 0.50f, maxW, subCol, "+");
+            drawTextCenteredFit(textBuf_, cx, r.y + 72.0f, 0.50f, 0.46f, maxW, mainCol, "R3");
+            drawTextCenteredFit(textBuf_, cx, r.y + 104.0f, 0.50f, 0.30f, maxW,
+                                bothTouch ? ColorRGBA(255, 255, 255) : pal.textSecondary,
+                                bothTouch ? "ACTIVE" : "BOTH");
+        }
+
+        drawStickPad(stream_deck::kR3, "R3", "Right Stick Click", streamTouchR3_, streamLockR3_);
+
+        // Bottom Lock/Latch Row (solves Hold-to-Sprint / Steady-Aim while steering sticks!)
+        {
+            ColorRGBA lBg = streamLockL3_ ? pal.badgeSuccess() : pal.cardSurface();
+            ColorRGBA lBorder = streamLockL3_ ? ColorRGBA(255, 255, 255) : pal.cardBorder();
+            drawPanel(stream_deck::kLockL3, lBg, lBorder, streamLockL3_);
+            drawTextCenteredInRect(textBuf_, stream_deck::kLockL3, 0.50f, 0.38f, 6.0f,
+                                   streamLockL3_ ? ColorRGBA(255, 255, 255) : pal.textSecondary,
+                                   streamLockL3_ ? "L3 LOCK: ON" : "L3 LOCK: OFF");
+
+            const bool anyLock = streamLockL3_ || streamLockR3_;
+            if (anyLock) {
+                drawPanel(stream_deck::kUnlock, pal.badgeWarning(), ColorRGBA(255, 255, 255), true);
+                drawTextCenteredInRect(textBuf_, stream_deck::kUnlock, 0.50f, 0.34f, 4.0f,
+                                       ColorRGBA(255, 255, 255), "UNLOCK");
+            } else {
+                drawPanel(stream_deck::kUnlock, pal.cardSurface(), pal.cardBorder());
+                float ucx = stream_deck::kUnlock.x + stream_deck::kUnlock.w * 0.5f;
+                drawTextCenteredFit(textBuf_, ucx, stream_deck::kUnlock.y + 6.0f, 0.50f, 0.28f,
+                                    stream_deck::kUnlock.w - 6.0f, pal.textSecondary, "L+R+ST");
+                drawTextCenteredFit(textBuf_, ucx, stream_deck::kUnlock.y + 19.0f, 0.50f, 0.28f,
+                                    stream_deck::kUnlock.w - 6.0f, idleAccent, "Pause");
+            }
+
+            ColorRGBA rBg = streamLockR3_ ? pal.badgeSuccess() : pal.cardSurface();
+            ColorRGBA rBorder = streamLockR3_ ? ColorRGBA(255, 255, 255) : pal.cardBorder();
+            drawPanel(stream_deck::kLockR3, rBg, rBorder, streamLockR3_);
+            drawTextCenteredInRect(textBuf_, stream_deck::kLockR3, 0.50f, 0.38f, 6.0f,
+                                   streamLockR3_ ? ColorRGBA(255, 255, 255) : pal.textSecondary,
+                                   streamLockR3_ ? "R3 LOCK: ON" : "R3 LOCK: OFF");
+        }
         return;
     }
 
@@ -1643,12 +1786,16 @@ void RommApp3DS::renderBottomModal() {
             float y = 34.0f + i * 23.0f;
             C2D_DrawRectSolid(8, y, 0.3f, 304, 20, (sel ? pal.romm500 : pal.cardSurface()).toC2D());
             if (r == 0) {
-                drawText(14, y + 3, 0.5f, 0.37f, sel ? ColorRGBA(255, 255, 255) : pal.romm200,
-                         "Preset:  < Xbox / Nintendo / GameCube >");
+                drawTextSingleLineFit(textBuf_, 14, y + 3, 0.5f, 0.37f, 292.0f,
+                                      sel ? ColorRGBA(255, 255, 255) : pal.romm200,
+                                      "Preset:  < Xbox / Nintendo / GameCube >");
             } else {
-                drawText(14, y + 3, 0.5f, 0.37f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, k3dsBtns[r - 1]);
-                drawText(104, y + 3, 0.5f, 0.34f, sel ? ColorRGBA(255, 240, 170) : pal.romm300,
-                         std::string("-> < ") + streamTargetName(curVals[r - 1], isGc) + " >");
+                drawTextSingleLineFit(textBuf_, 14, y + 3, 0.5f, 0.37f, 86.0f,
+                                      sel ? ColorRGBA(255, 255, 255) : pal.textPrimary,
+                                      k3dsBtns[r - 1]);
+                drawTextSingleLineFit(textBuf_, 104, y + 3, 0.5f, 0.34f, 202.0f,
+                                      sel ? ColorRGBA(255, 240, 170) : pal.romm300,
+                                      std::string("-> < ") + streamTargetName(curVals[r - 1], isGc) + " >");
             }
         }
         return;

@@ -51,7 +51,7 @@ Native Nintendo 3DS / 2DS (`Old 3DS / 2DS` & `New 3DS / New 2DS XL`) client for 
 | **Library / Tabs** | `D-Pad` / Touch: Navigate · `A`: Select · `B`: Back · `L`/`R`: Switch Tabs (or paginate Platform ROMs) · `X`: Cycle Home shelf / Clear Cache · `Y`: Search · `START`: Exit |
 | **Game Detail (3D Box)** | `Circle Pad` / `C-Stick` / Touch drag: Spin 3D game box 360° · `X`: Zoom (or next screenshot) · `Y`: Toggle auto-spin / screenshots · `D-Pad` + `A` or Touch: Trigger action |
 | **In-Game Emulation** | `ZL` / `ZR` / `L+R+START` / Touch bottom screen: Open Bottom-Screen Pause Menu |
-| **Remote Streaming (N3DS)** | Full dual-stick + `ZL`/`ZR` W3C gamepad · `L+R+START` / Touch bottom screen: Open Stream Pause Menu |
+| **Remote Streaming (N3DS)** | Full dual-stick + `ZL`/`ZR` W3C gamepad · Bottom Screen `L3` / `L3+R3` / `R3` touch deck (hold or lock) + per-button `L3`/`R3` remap · `L+R+START` / tap `PAUSE`: Open Stream Pause Menu |
 
 ## Building from Source
 

@@ -2142,6 +2142,13 @@ void RommApp3DS::launchRemoteStream() {
     }
 
     streamPaused_ = false;
+    streamWaitForNeutralInput_ = false;
+    streamWaitForTouchRelease_ = true;
+    streamTouchL3_ = false;
+    streamTouchR3_ = false;
+    streamLockL3_ = false;
+    streamLockR3_ = false;
+    streamBottomDirty_ = true;
     streamPauseSel_ = 0;
     streamStateSlot_ = 1;
     setTopScreenWideMode(true); // 800x240 native physical pixels = 2x sharper text while streaming!
@@ -2155,6 +2162,12 @@ void RommApp3DS::launchRemoteStream() {
 }
 
 void RommApp3DS::finishStreamingAndExit(bool saveAndExit) {
+    streamTouchL3_ = false;
+    streamTouchR3_ = false;
+    streamLockL3_ = false;
+    streamLockR3_ = false;
+    streamWaitForTouchRelease_ = false;
+    streamBottomDirty_ = false;
     Platform3DS::setBottomBacklight(true);
     setTopScreenWideMode(false); // Restore stereoscopic 3D Top Screen for 3D game boxes!
     StreamLaunchParams p = stream_.params();
@@ -2301,7 +2314,10 @@ void RommApp3DS::run() {
                             streamWaitForNeutralInput_ = false;
                         }
                     } else {
-                        stream_.pushInput(kHeld, cpad, cstick, activeStreamMapping());
+                        uint32_t extraButtonsMask = 0;
+                        if (streamTouchL3_ || streamLockL3_) extraButtonsMask |= (1u << 10);
+                        if (streamTouchR3_ || streamLockR3_) extraButtonsMask |= (1u << 11);
+                        stream_.pushInput(kHeld, cpad, cstick, activeStreamMapping(), extraButtonsMask);
                     }
                 }
             }
@@ -2351,7 +2367,7 @@ void RommApp3DS::handleInput(
             handleEmulatingInput(kDown, kHeld, tx, ty, touchPressed, cpad);
             break;
         case AppScreen::Streaming:
-            handleStreamingInput(kDown, kHeld, tx, ty, touchPressed, cpad, cstick);
+            handleStreamingInput(kDown, kHeld, tx, ty, touchPressed, touchHeld, cpad, cstick);
             break;
     }
 }
@@ -3206,41 +3222,91 @@ void RommApp3DS::handleStreamingInput(
     float tx,
     float ty,
     bool tap,
+    bool touchHeld,
     const circlePosition& /*cpad*/,
     const circlePosition& /*cstick*/
 ) {
     // Pause shortcut: L+R+START or tapping Bottom Screen Pause (keeps ZL/ZR free for LT/RT triggers!)
     bool pauseChord = ((kHeld & KEY_L) && (kHeld & KEY_R) && (kDown & KEY_START));
 
+    auto enterStreamPause = [&]() {
+        streamPaused_ = true;
+        streamPauseSel_ = 0;
+        streamTouchL3_ = false;
+        streamTouchR3_ = false;
+        streamLockL3_ = false;
+        streamLockR3_ = false;
+        streamBottomDirty_ = true;
+        stream_.releaseAllInputs();
+        Platform3DS::setBottomBacklight(true);
+    };
+
     if (!streamPaused_) {
         if (pauseChord) {
-            streamPaused_ = true;
-            streamPauseSel_ = 0;
-            stream_.releaseAllInputs();
-            Platform3DS::setBottomBacklight(true);
+            enterStreamPause();
             return;
         }
-        if (tap) {
-            if (Platform3DS::isBottomDimmed()) {
+        if (Platform3DS::isBottomDimmed()) {
+            if (streamTouchL3_ || streamTouchR3_) {
+                streamTouchL3_ = false;
+                streamTouchR3_ = false;
+            }
+            if (tap) {
                 Platform3DS::setBottomBacklight(true);
+                streamWaitForTouchRelease_ = true;
+                streamBottomDirty_ = true;
+            }
+            return;
+        }
+        if (streamWaitForTouchRelease_) {
+            if (!touchHeld) {
+                streamWaitForTouchRelease_ = false;
+            } else {
                 return;
             }
-            const TouchRect rPause    = {16,  92, 288, 44};
-            const TouchRect rDim      = {16, 144, 288, 38};
-            const TouchRect rSaveExit = {16, 190, 140, 36};
-            const TouchRect rNoSave   = {164, 190, 140, 36};
-
-            if (rPause.contains(tx, ty)) {
-                streamPaused_ = true;
-                streamPauseSel_ = 0;
-                stream_.releaseAllInputs();
-            } else if (rDim.contains(tx, ty)) {
+        }
+        if (tap) {
+            if (stream_deck::kPause.contains(tx, ty)) {
+                enterStreamPause();
+                return;
+            } else if (stream_deck::kDim.contains(tx, ty)) {
+                streamTouchL3_ = false;
+                streamTouchR3_ = false;
+                streamBottomDirty_ = true;
                 Platform3DS::setBottomBacklight(false);
-            } else if (rSaveExit.contains(tx, ty)) {
-                finishStreamingAndExit(true);
-            } else if (rNoSave.contains(tx, ty)) {
-                finishStreamingAndExit(false);
+                return;
+            } else if (stream_deck::kLockL3.contains(tx, ty)) {
+                streamLockL3_ = !streamLockL3_;
+                streamBottomDirty_ = true;
+                return;
+            } else if (stream_deck::kLockR3.contains(tx, ty)) {
+                streamLockR3_ = !streamLockR3_;
+                streamBottomDirty_ = true;
+                return;
+            } else if ((streamLockL3_ || streamLockR3_) && stream_deck::kUnlock.contains(tx, ty)) {
+                streamLockL3_ = false;
+                streamLockR3_ = false;
+                streamBottomDirty_ = true;
+                return;
             }
+        }
+
+        bool nextL3 = false;
+        bool nextR3 = false;
+        if (touchHeld) {
+            if (stream_deck::kL3.contains(tx, ty)) {
+                nextL3 = true;
+            } else if (stream_deck::kL3R3.contains(tx, ty)) {
+                nextL3 = true;
+                nextR3 = true;
+            } else if (stream_deck::kR3.contains(tx, ty)) {
+                nextR3 = true;
+            }
+        }
+        if (nextL3 != streamTouchL3_ || nextR3 != streamTouchR3_) {
+            streamTouchL3_ = nextL3;
+            streamTouchR3_ = nextR3;
+            streamBottomDirty_ = true;
         }
         return;
     }
@@ -3248,6 +3314,8 @@ void RommApp3DS::handleStreamingInput(
     auto resumeStreamCleanly = [&]() {
         streamPaused_ = false;
         streamWaitForNeutralInput_ = true; // Never leak the A/B button press used to resume into the game!
+        streamWaitForTouchRelease_ = true; // Never leak the touch used to tap Resume onto L3/R3 pads!
+        streamBottomDirty_ = true;
     };
 
     if ((kDown & KEY_B) || pauseChord) {
@@ -3585,7 +3653,7 @@ void RommApp3DS::handleModalInput(u32 kDown, float tx, float ty, bool tap) {
                         showToast("Preset: GameCube Layout");
                     }
                 } else {
-                    static const int kW3cTargets[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -1};
+                    static const int kW3cTargets[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1};
                     constexpr int kNumW = static_cast<int>(sizeof(kW3cTargets) / sizeof(kW3cTargets[0]));
                     int* fields[10] = {
                         &sm.mapA, &sm.mapB, &sm.mapX, &sm.mapY, &sm.mapL,
