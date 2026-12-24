@@ -178,10 +178,10 @@ if ! grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" < <("${NM_BIN}" "$
         -DENABLE_TESTING=OFF
     cmake --build "${TMP_MBED}/build" -j"$(nproc)"
     cmake --install "${TMP_MBED}/build"
-    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" | grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" || {
+    grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" < <("${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a") || {
         echo "ERROR: libmbedtls.a missing DTLS-SRTP symbols!" >&2; exit 1;
     }
-    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a" | grep -q "mbedtls_hardware_poll" || {
+    grep -q "mbedtls_hardware_poll" < <("${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a") || {
         echo "ERROR: libmbedcrypto.a missing mbedtls_hardware_poll!" >&2; exit 1;
     }
     rm -rf "${TMP_MBED}"
