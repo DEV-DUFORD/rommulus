@@ -501,6 +501,11 @@ void RommApp3DS::refreshLocalLibrary(bool /*forceRescanTitles*/) {
     });
 
     localRoms_ = std::move(valid);
+    localRomIds_.clear();
+    localRomIds_.reserve(localRoms_.size());
+    for (const auto& rec : localRoms_) {
+        localRomIds_.insert(rec.romId);
+    }
     if (localRoms_.empty()) {
         localSel_ = 0;
         localScroll_ = 0;
@@ -1147,6 +1152,300 @@ void RommApp3DS::openSavePicker() {
     modal_ = ActiveModal::SavePicker;
 }
 
+bool RommApp3DS::downloadRetroRomToCache(
+    const RomDetail& rom,
+    const std::string& progressPrefix,
+    std::string& outRomPath,
+    std::string& errorOut,
+    bool& outCancelled
+) {
+    outCancelled = false;
+    const auto* core = CoreManifest::coreForPlatformSlug(rom.platformSlug);
+    if (!core) {
+        errorOut = "No built-in 3DS core for " + rom.platformDisplayName;
+        return false;
+    }
+
+    auto cached = storage_.findCachedRom(rom.id);
+    if (cached && StorageManager::fileExists(cached->localPath)) {
+        outRomPath = cached->localPath;
+        return true;
+    }
+
+    std::string fileName = rom.fsName;
+    if (fileName.empty() && !rom.files.empty()) fileName = rom.files[0].fileName;
+    if (fileName.empty()) {
+        errorOut = "No downloadable file on RomM";
+        return false;
+    }
+
+    std::string cacheDir = storage_.romCacheDir(rom.id);
+    StorageManager::mkdirRecursive(cacheDir);
+    std::string dlPath = cacheDir + "/" + StorageManager::sanitizeFileName(fileName);
+
+    std::string dlStage = progressPrefix.empty() ? "Downloading ROM..." : (progressPrefix + " Downloading...");
+    u64 dlStartMs = osGetTime();
+    auto dlResp = api_.downloadRomFile(rom.id, fileName, dlPath, [&](int64_t dl, int64_t tot) -> bool {
+        int64_t denom = tot > 0 ? tot : rom.fileSizeBytes;
+        float p = denom > 0 ? static_cast<float>(dl) / static_cast<float>(denom) : 0.0f;
+        u64 elapsedMs = std::max<u64>(1, osGetTime() - dlStartMs);
+        double kbps = (static_cast<double>(dl) / 1024.0) / (static_cast<double>(elapsedMs) / 1000.0);
+        char spd[64];
+        if (kbps >= 1024.0) std::snprintf(spd, sizeof(spd), "%.2f MB/s  |  %.1f MB (B: cancel)", kbps / 1024.0, dl / (1024.0 * 1024.0));
+        else std::snprintf(spd, sizeof(spd), "%.0f KB/s  |  %.1f MB (B: cancel)", kbps, dl / (1024.0 * 1024.0));
+        drawProgressOverlayFrame(rom.title, dlStage, p, spd, false);
+        hidScanInput();
+        return !(hidKeysDown() & KEY_B);
+    });
+    if (!dlResp.ok()) {
+        StorageManager::removeDirectoryRecursive(cacheDir);
+        outCancelled = dlResp.cancelled;
+        errorOut = dlResp.cancelled ? "Download cancelled" : dlResp.errorMessage;
+        return false;
+    }
+
+    std::string romPath = dlPath;
+    if (isArchiveExtension(dlPath)) {
+        // Free HTTP TLS buffers and GPU covers so libarchive 7z/LZMA2 gets max contiguous heap on Old 2DS!
+        texCache_.setPaused(true);
+        texCache_.clearPending();
+        texCache_.clearGpuCache();
+        http_.closePersistentHandle();
+        std::string extStage = progressPrefix.empty() ? "Extracting archive..." : (progressPrefix + " Extracting...");
+        drawProgressOverlayFrame(rom.title, extStage, 0.85f, fileName);
+        auto ext = extractArchive(dlPath, cacheDir + "/extracted", core->supportedExtensions);
+        StorageManager::removeFile(dlPath);
+        texCache_.setPaused(false);
+        if (!ext.success || ext.primaryRomPath.empty()) {
+            StorageManager::removeDirectoryRecursive(cacheDir);
+            errorOut = "Extract failed: " + ext.errorMessage;
+            return false;
+        }
+        romPath = ext.primaryRomPath;
+    }
+
+    CachedRomRecord rec;
+    rec.romId = rom.id;
+    rec.title = rom.title;
+    rec.fsName = rom.fsName;
+    rec.platformSlug = rom.platformSlug;
+    rec.platformDisplayName = rom.platformDisplayName;
+    rec.localPath = romPath;
+    rec.coverPath = rom.boxArt.bestFrontUrl();
+    rec.fileSizeBytes = std::max<int64_t>(StorageManager::fileSize(romPath), rom.fileSizeBytes);
+    rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+    storage_.upsertCachedRom(rec);
+
+    outRomPath = romPath;
+    return true;
+}
+
+void RommApp3DS::downloadRetroGame() {
+    std::string romPath;
+    std::string err;
+    bool cancelled = false;
+    if (!downloadRetroRomToCache(detail_, "", romPath, err, cancelled)) {
+        showToast(cancelled ? "Download cancelled" : ("Download failed: " + err), 240);
+        return;
+    }
+
+    detailRetroCached_ = true;
+    refreshLocalLibrary();
+
+    // If auto-sync is enabled and there is no local save yet, pre-pull the latest cloud save
+    // so the game is immediately ready for offline play with your current progress!
+    bool pulledSave = false;
+    const auto* core = CoreManifest::coreForPlatformSlug(detail_.platformSlug);
+    if (core && settings_.autoSyncSaves && !settings_.deviceId.empty()) {
+        std::string localSavePath = storage_.savePath(detail_.id, kDefaultSaveSlot);
+        if (!StorageManager::fileExists(localSavePath)) {
+            drawProgressOverlayFrame(detail_.title, "Syncing cloud save...", 0.95f, "Preparing offline save...");
+            auto outcome = saveSync_.syncSaveFile(
+                settings_.deviceId,
+                detail_.id,
+                detail_.title,
+                kDefaultSaveSlot,
+                core->coreId,
+                localSavePath,
+                StorageManager::sanitizeFileName(detail_.title) + ".srm"
+            );
+            pulledSave = (outcome.status == SaveSyncOutcomeStatus::DownloadedFromServer);
+        }
+    }
+
+    showToast(pulledSave ? "Downloaded + cloud save ready!" : "Downloaded for offline play!", 220);
+}
+
+void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
+    std::vector<LibraryRom> queue;
+    for (const auto& r : sourceList) {
+        if (batchSelectedRomIds_.count(r.id) > 0) {
+            queue.push_back(r);
+        }
+    }
+    batchSelectMode_ = false;
+    batchSelectedRomIds_.clear();
+
+    if (queue.empty()) {
+        showToast("No games selected");
+        return;
+    }
+
+    int completed = 0;
+    int skipped = 0;
+    int failed = 0;
+    bool cancelled = false;
+    const int total = static_cast<int>(queue.size());
+
+    texCache_.setPaused(true);
+    texCache_.clearPending();
+    texCache_.clearGpuCache();
+    http_.closePersistentHandle();
+
+    for (int i = 0; i < total; ++i) {
+        const auto& item = queue[i];
+        std::string prefix = "[" + std::to_string(i + 1) + "/" + std::to_string(total) + "]";
+
+        if (localRomIds_.count(item.id) > 0) {
+            ++skipped;
+            continue;
+        }
+
+        drawProgressOverlayFrame(item.title, prefix + " Loading metadata...", 0.05f, "(B: stop queue)");
+        hidScanInput();
+        if (hidKeysDown() & KEY_B) {
+            cancelled = true;
+            break;
+        }
+
+        auto detRes = api_.fetchRomDetail(item.id);
+        if (!detRes.success) {
+            ++failed;
+            continue;
+        }
+        const RomDetail& rom = detRes.value;
+        SystemKind kind = CoreManifest::classifySystem(rom.platformSlug);
+
+        if (kind == SystemKind::NativeRetro) {
+            std::string romPath, err;
+            bool itemCancelled = false;
+            if (downloadRetroRomToCache(rom, prefix, romPath, err, itemCancelled)) {
+                ++completed;
+                // Pre-pull cloud save if none exists locally yet
+                const auto* core = CoreManifest::coreForPlatformSlug(rom.platformSlug);
+                if (core && settings_.autoSyncSaves && !settings_.deviceId.empty()) {
+                    std::string savPath = storage_.savePath(rom.id, kDefaultSaveSlot);
+                    if (!StorageManager::fileExists(savPath)) {
+                        saveSync_.syncSaveFile(
+                            settings_.deviceId, rom.id, rom.title, kDefaultSaveSlot,
+                            core->coreId, savPath, StorageManager::sanitizeFileName(rom.title) + ".srm"
+                        );
+                    }
+                }
+            } else if (itemCancelled) {
+                cancelled = true;
+                break;
+            } else {
+                ++failed;
+            }
+        } else if (kind == SystemKind::NintendoDS) {
+            std::string installedPath, err;
+            bool itemCancelled = false;
+            bool ok = Platform3DS::installNdsGameFromRomm(
+                api_, storage_, settings_, rom,
+                [&](const std::string& stage, float frac, const std::string& det) -> bool {
+                    drawProgressOverlayFrame(rom.title, prefix + " " + stage, frac, det, false);
+                    hidScanInput();
+                    if (hidKeysDown() & KEY_B) { itemCancelled = true; return false; }
+                    return true;
+                },
+                installedPath, err
+            );
+            if (ok) {
+                CachedRomRecord rec;
+                rec.romId = rom.id;
+                rec.title = rom.title;
+                rec.fsName = rom.fsName;
+                rec.platformSlug = rom.platformSlug;
+                rec.platformDisplayName = rom.platformDisplayName;
+                rec.localPath = installedPath;
+                rec.coverPath = rom.boxArt.bestFrontUrl();
+                rec.fileSizeBytes = std::max<int64_t>(StorageManager::fileSize(installedPath), rom.fileSizeBytes);
+                rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+                rec.isInstalledNds = true;
+                storage_.upsertCachedRom(rec);
+                ++completed;
+            } else if (itemCancelled) {
+                cancelled = true;
+                break;
+            } else {
+                ++failed;
+            }
+        } else if (kind == SystemKind::Nintendo3DS) {
+            uint64_t installedTid = 0;
+            std::string err;
+            bool itemCancelled = false;
+            u64 lastDrawMs = 0;
+            std::string lastStage;
+            bool ok = Platform3DS::install3dsGameFromRomm(
+                api_, storage_, rom,
+                [&](const std::string& stage, float frac, const std::string& det) -> bool {
+                    u64 nowMs = osGetTime();
+                    if (stage != lastStage || (nowMs - lastDrawMs) >= 90) {
+                        lastStage = stage;
+                        lastDrawMs = nowMs;
+                        drawProgressOverlayFrame(rom.title, prefix + " " + stage, frac, det, false);
+                    }
+                    hidScanInput();
+                    if (hidKeysDown() & KEY_B) { itemCancelled = true; return false; }
+                    return true;
+                },
+                err, &installedTid
+            );
+            if (ok) {
+                Platform3DS::scanInstalled3dsTitles(true);
+                CachedRomRecord rec;
+                rec.romId = rom.id;
+                rec.title = rom.title;
+                rec.fsName = rom.fsName;
+                rec.platformSlug = rom.platformSlug;
+                rec.platformDisplayName = rom.platformDisplayName;
+                rec.coverPath = rom.boxArt.bestFrontUrl();
+                rec.fileSizeBytes = rom.fileSizeBytes;
+                rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+                rec.isInstalled3ds = true;
+                rec.titleId = installedTid != 0 ? uint64ToHex16(installedTid) : rom.titleId;
+                storage_.upsertCachedRom(rec);
+                ++completed;
+            } else if (itemCancelled) {
+                cancelled = true;
+                break;
+            } else {
+                ++failed;
+            }
+        } else {
+            ++skipped;
+        }
+    }
+
+    texCache_.setPaused(false);
+    refreshLocalLibrary();
+
+    std::string summary;
+    if (cancelled) {
+        summary = "Queue stopped (" + std::to_string(completed) + " downloaded)";
+    } else if (failed > 0) {
+        summary = "Downloaded " + std::to_string(completed) + " (" + std::to_string(failed) + " failed)";
+    } else if (completed > 0) {
+        summary = "Downloaded " + std::to_string(completed) + (completed == 1 ? " game!" : " games!");
+    } else if (skipped > 0) {
+        summary = "Selected games already on SD";
+    } else {
+        summary = "Nothing downloaded";
+    }
+    showToast(summary, 240);
+}
+
 void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, int64_t specificServerSaveId) {
     const auto* core = CoreManifest::coreForPlatformSlug(detail_.platformSlug);
     if (!core) {
@@ -1161,68 +1460,18 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
         return;
     }
 
-    // Locate or download + extract ROM
+    // Locate or download + extract ROM via shared helper
     std::string romPath;
     auto cached = storage_.findCachedRom(detail_.id);
     if (cached && StorageManager::fileExists(cached->localPath)) {
         romPath = cached->localPath;
     } else {
-        std::string fileName = detail_.fsName;
-        if (fileName.empty() && !detail_.files.empty()) fileName = detail_.files[0].fileName;
-        if (fileName.empty()) {
-            showToast("No downloadable file on RomM");
+        std::string dlErr;
+        bool cancelled = false;
+        if (!downloadRetroRomToCache(detail_, "", romPath, dlErr, cancelled)) {
+            showToast(cancelled ? "Download cancelled" : ("Download failed: " + dlErr));
             return;
         }
-
-        std::string cacheDir = storage_.romCacheDir(detail_.id);
-        StorageManager::mkdirRecursive(cacheDir);
-        std::string dlPath = cacheDir + "/" + StorageManager::sanitizeFileName(fileName);
-
-        u64 dlStartMs = osGetTime();
-        auto dlResp = api_.downloadRomFile(detail_.id, fileName, dlPath, [&](int64_t dl, int64_t tot) -> bool {
-            int64_t denom = tot > 0 ? tot : detail_.fileSizeBytes;
-            float p = denom > 0 ? static_cast<float>(dl) / static_cast<float>(denom) : 0.0f;
-            u64 elapsedMs = std::max<u64>(1, osGetTime() - dlStartMs);
-            double kbps = (static_cast<double>(dl) / 1024.0) / (static_cast<double>(elapsedMs) / 1000.0);
-            char spd[64];
-            if (kbps >= 1024.0) std::snprintf(spd, sizeof(spd), "%.2f MB/s  |  %.1f MB", kbps / 1024.0, dl / (1024.0 * 1024.0));
-            else std::snprintf(spd, sizeof(spd), "%.0f KB/s  |  %.1f MB", kbps, dl / (1024.0 * 1024.0));
-            drawProgressOverlayFrame(detail_.title, "Downloading ROM...", p, spd, false);
-            hidScanInput();
-            return !(hidKeysDown() & KEY_B);
-        });
-        if (!dlResp.ok()) {
-            showToast(dlResp.cancelled ? "Download cancelled" : ("Download failed: " + dlResp.errorMessage));
-            return;
-        }
-
-        romPath = dlPath;
-        if (isArchiveExtension(dlPath)) {
-            // Free HTTP TLS buffers and pause cover worker so libarchive 7z/LZMA2 gets max contiguous heap on Old 2DS!
-            texCache_.setPaused(true);
-            http_.closePersistentHandle();
-            drawProgressOverlayFrame(detail_.title, "Extracting archive...", 0.85f, fileName);
-            auto ext = extractArchive(dlPath, cacheDir + "/extracted", core->supportedExtensions);
-            StorageManager::removeFile(dlPath);
-            texCache_.setPaused(false);
-            if (!ext.success || ext.primaryRomPath.empty()) {
-                StorageManager::removeDirectoryRecursive(cacheDir);
-                showToast("Extract failed: " + ext.errorMessage);
-                return;
-            }
-            romPath = ext.primaryRomPath;
-        }
-
-        CachedRomRecord rec;
-        rec.romId = detail_.id;
-        rec.title = detail_.title;
-        rec.platformSlug = detail_.platformSlug;
-        rec.platformDisplayName = detail_.platformDisplayName;
-        rec.localPath = romPath;
-        rec.coverPath = detail_.boxArt.bestFrontUrl();
-        rec.fileSizeBytes = std::max<int64_t>(StorageManager::fileSize(romPath), detail_.fileSizeBytes);
-        rec.cachedAtEpoch = static_cast<int64_t>(std::time(nullptr));
-        storage_.upsertCachedRom(rec);
         detailRetroCached_ = true;
         refreshLocalLibrary();
     }
@@ -2115,6 +2364,8 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
     }
 
     auto onTabChanged = [&]() {
+        batchSelectMode_ = false;
+        batchSelectedRomIds_.clear();
         if (activeTab_ == MainTab::Local) {
             refreshLocalLibrary(true);
         }
@@ -2145,58 +2396,171 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
         }
     }
 
-    // Sub-screen: Platform ROMs list
+    // Sub-screen: Platform ROMs list (with X / Select batch download mode!)
     if (screen_ == AppScreen::PlatformRoms) {
-        if (kDown & KEY_B) { screen_ = AppScreen::Library; return; }
+        auto toggleBatchItem = [&](const LibraryRom& r) {
+            if (CoreManifest::classifySystem(r.platformSlug) == SystemKind::Unsupported) {
+                showToast("Browse-only system cannot be downloaded to 3DS");
+                return;
+            }
+            if (localRomIds_.count(r.id) > 0) {
+                showToast("Already downloaded on SD");
+                return;
+            }
+            if (batchSelectedRomIds_.count(r.id) > 0) batchSelectedRomIds_.erase(r.id);
+            else batchSelectedRomIds_.insert(r.id);
+        };
+
+        if (kDown & KEY_B) {
+            if (batchSelectMode_) {
+                batchSelectMode_ = false;
+                batchSelectedRomIds_.clear();
+                return;
+            }
+            screen_ = AppScreen::Library;
+            return;
+        }
+        if (kDown & KEY_X) {
+            batchSelectMode_ = !batchSelectMode_;
+            if (!batchSelectMode_) batchSelectedRomIds_.clear();
+            return;
+        }
+        if (batchSelectMode_ && (kDown & KEY_Y)) {
+            runBatchDownload(platformRoms_);
+            return;
+        }
         int count = static_cast<int>(platformRoms_.size());
         if (kDown & KEY_DUP && platRomSel_ > 0) --platRomSel_;
         if (kDown & KEY_DDOWN && platRomSel_ + 1 < count) ++platRomSel_;
-        if ((kDown & KEY_L) && platformRomsOffset_ >= kPageSize) {
+        if (!batchSelectMode_ && (kDown & KEY_L) && platformRomsOffset_ >= kPageSize) {
             loadPlatformRoms(currentPlatformId_, currentPlatformName_, platformRomsOffset_ - kPageSize);
             return;
         }
-        if ((kDown & KEY_R) && platformRomsOffset_ + kPageSize < platformRomsTotal_) {
+        if (!batchSelectMode_ && (kDown & KEY_R) && platformRomsOffset_ + kPageSize < platformRomsTotal_) {
             loadPlatformRoms(currentPlatformId_, currentPlatformName_, platformRomsOffset_ + kPageSize);
             return;
         }
         if (tap) {
-            if (ty < 28.0f && tx < 64.0f) { screen_ = AppScreen::Library; return; }
-            if (ty < 28.0f && tx > 240.0f && platformRomsOffset_ + kPageSize < platformRomsTotal_) {
-                loadPlatformRoms(currentPlatformId_, currentPlatformName_, platformRomsOffset_ + kPageSize);
+            if (ty < 28.0f && tx < 64.0f) {
+                if (batchSelectMode_) {
+                    batchSelectMode_ = false;
+                    batchSelectedRomIds_.clear();
+                } else {
+                    screen_ = AppScreen::Library;
+                }
                 return;
+            }
+            if (batchSelectMode_) {
+                if (ty < 28.0f && tx >= 200.0f) {
+                    runBatchDownload(platformRoms_);
+                    return;
+                }
+            } else {
+                bool hasNext = (platformRomsOffset_ + kPageSize < platformRomsTotal_);
+                if (ty < 28.0f && hasNext && tx >= 254.0f) {
+                    loadPlatformRoms(currentPlatformId_, currentPlatformName_, platformRomsOffset_ + kPageSize);
+                    return;
+                }
+                if (ty < 28.0f && ((hasNext && tx >= 194.0f && tx < 252.0f) || (!hasNext && tx >= 252.0f))) {
+                    batchSelectMode_ = true;
+                    batchSelectedRomIds_.clear();
+                    return;
+                }
             }
             if (ty >= 30.0f && ty < 204.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + platRomScroll_;
                 if (row >= 0 && row < count) {
-                    if (row == platRomSel_) openGameDetail(platformRoms_[row]);
-                    else platRomSel_ = row;
+                    if (batchSelectMode_) {
+                        platRomSel_ = row;
+                        toggleBatchItem(platformRoms_[row]);
+                    } else if (row == platRomSel_) {
+                        openGameDetail(platformRoms_[row]);
+                    } else {
+                        platRomSel_ = row;
+                    }
                 }
             }
         }
         if ((kDown & KEY_A) && platRomSel_ >= 0 && platRomSel_ < count) {
-            openGameDetail(platformRoms_[platRomSel_]);
+            if (batchSelectMode_) toggleBatchItem(platformRoms_[platRomSel_]);
+            else openGameDetail(platformRoms_[platRomSel_]);
         }
         return;
     }
 
-    // Sub-screen: Collection ROMs list
+    // Sub-screen: Collection ROMs list (with X / Select batch download mode!)
     if (screen_ == AppScreen::CollectionRoms) {
-        if (kDown & KEY_B) { screen_ = AppScreen::Library; return; }
+        auto toggleBatchItem = [&](const LibraryRom& r) {
+            if (CoreManifest::classifySystem(r.platformSlug) == SystemKind::Unsupported) {
+                showToast("Browse-only system cannot be downloaded to 3DS");
+                return;
+            }
+            if (localRomIds_.count(r.id) > 0) {
+                showToast("Already downloaded on SD");
+                return;
+            }
+            if (batchSelectedRomIds_.count(r.id) > 0) batchSelectedRomIds_.erase(r.id);
+            else batchSelectedRomIds_.insert(r.id);
+        };
+
+        if (kDown & KEY_B) {
+            if (batchSelectMode_) {
+                batchSelectMode_ = false;
+                batchSelectedRomIds_.clear();
+                return;
+            }
+            screen_ = AppScreen::Library;
+            return;
+        }
+        if (kDown & KEY_X) {
+            batchSelectMode_ = !batchSelectMode_;
+            if (!batchSelectMode_) batchSelectedRomIds_.clear();
+            return;
+        }
+        if (batchSelectMode_ && (kDown & KEY_Y)) {
+            runBatchDownload(collectionRoms_);
+            return;
+        }
         int count = static_cast<int>(collectionRoms_.size());
         if (kDown & KEY_DUP && colRomSel_ > 0) --colRomSel_;
         if (kDown & KEY_DDOWN && colRomSel_ + 1 < count) ++colRomSel_;
         if (tap) {
-            if (ty < 28.0f && tx < 64.0f) { screen_ = AppScreen::Library; return; }
+            if (ty < 28.0f && tx < 64.0f) {
+                if (batchSelectMode_) {
+                    batchSelectMode_ = false;
+                    batchSelectedRomIds_.clear();
+                } else {
+                    screen_ = AppScreen::Library;
+                }
+                return;
+            }
+            if (batchSelectMode_) {
+                if (ty < 28.0f && tx >= 200.0f) {
+                    runBatchDownload(collectionRoms_);
+                    return;
+                }
+            } else if (ty < 28.0f && tx >= 252.0f) {
+                batchSelectMode_ = true;
+                batchSelectedRomIds_.clear();
+                return;
+            }
             if (ty >= 30.0f && ty < 204.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + colRomScroll_;
                 if (row >= 0 && row < count) {
-                    if (row == colRomSel_) openGameDetail(collectionRoms_[row]);
-                    else colRomSel_ = row;
+                    if (batchSelectMode_) {
+                        colRomSel_ = row;
+                        toggleBatchItem(collectionRoms_[row]);
+                    } else if (row == colRomSel_) {
+                        openGameDetail(collectionRoms_[row]);
+                    } else {
+                        colRomSel_ = row;
+                    }
                 }
             }
         }
         if ((kDown & KEY_A) && colRomSel_ >= 0 && colRomSel_ < count) {
-            openGameDetail(collectionRoms_[colRomSel_]);
+            if (batchSelectMode_) toggleBatchItem(collectionRoms_[colRomSel_]);
+            else openGameDetail(collectionRoms_[colRomSel_]);
         }
         return;
     }
@@ -2512,6 +2876,14 @@ void RommApp3DS::handleGameDetailInput(
         }
     }
 
+    if (kDown & KEY_SELECT) {
+        boxRotY_ = 0.35f;
+        boxRotX_ = 0.08f;
+        boxZoom_ = 1.0f;
+        boxAutoSpin_ = true;
+        showToast("Reset 3D Box View");
+    }
+
     // Touch drag on top-half summary box also spins the 3D box smoothly
     if (touchHeld && ty >= 28.0f && ty <= 130.0f) {
         if (touchDraggingBox_) {
@@ -2609,11 +2981,15 @@ void RommApp3DS::handleGameDetailInput(
             detailNdsPath_.clear();
             refreshLocalLibrary();
             showToast("Removed DS ROM (save preserved)");
-        } else if (kind == SystemKind::NativeRetro && detailRetroCached_) {
-            storage_.removeCachedRom(detail_.id);
-            detailRetroCached_ = false;
-            refreshLocalLibrary();
-            showToast("Removed cached ROM (saves preserved)");
+        } else if (kind == SystemKind::NativeRetro) {
+            if (detailRetroCached_) {
+                storage_.removeCachedRom(detail_.id);
+                detailRetroCached_ = false;
+                refreshLocalLibrary();
+                showToast("Removed downloaded ROM (saves preserved)");
+            } else {
+                downloadRetroGame();
+            }
         } else {
             boxRotY_ = 0.35f;
             boxRotX_ = 0.08f;

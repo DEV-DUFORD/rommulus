@@ -18,6 +18,7 @@
 #include <citro3d.h>
 #include <citro2d.h>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace romm3ds {
@@ -92,7 +93,16 @@ private:
     void performPasswordLogin();
     void performLogout();
 
-    // Game Actions (Retro Play, 3DS Install/Launch/SaveSync, DS Install/Launch/SaveSync)
+    // Game Actions (Retro Play/Download, 3DS Install/Launch/SaveSync, DS Install/Launch/SaveSync)
+    bool downloadRetroRomToCache(
+        const RomDetail& rom,
+        const std::string& progressPrefix,
+        std::string& outRomPath,
+        std::string& errorOut,
+        bool& outCancelled
+    );
+    void downloadRetroGame();
+    void runBatchDownload(const std::vector<LibraryRom>& sourceList);
     void launchRetroGame(const std::string& saveSlot, bool startFresh, int64_t specificServerSaveId = 0);
     void install3dsGame();
     void launchInstalled3dsGame();
@@ -229,6 +239,11 @@ private:
     int searchTotal_ = 0;
 
     std::vector<CachedRomRecord> localRoms_;
+    std::unordered_set<int64_t> localRomIds_;
+
+    // Multi-select batch download state (Platform & Collection ROM lists)
+    bool batchSelectMode_ = false;
+    std::unordered_set<int64_t> batchSelectedRomIds_;
 
     // Selection & scroll indices
     int homeShelf_ = 0; // 0 = Continue Playing, 1 = Recently Added, 2 = Local Installed

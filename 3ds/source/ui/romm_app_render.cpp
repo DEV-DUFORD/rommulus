@@ -851,7 +851,7 @@ void RommApp3DS::renderTopGameDetail3D(C3D_RenderTarget* target, float iod) {
     } else if (detailNdsInstalled_) {
         drawText(px, y, 0.5f, 0.38f, pal.badgeSuccess(), "Installed (TWiLight++)");
     } else if (detailRetroCached_) {
-        drawText(px, y, 0.5f, 0.38f, pal.badgeSuccess(), "Cached on SD");
+        drawText(px, y, 0.5f, 0.38f, pal.badgeSuccess(), "Downloaded on SD");
     }
 
     drawText(px, 188, 0.5f, 0.32f, pal.romm300, "CirclePad: Spin | X: Zoom | Y: Spin/Shots", 164.0f);
@@ -1057,8 +1057,12 @@ void RommApp3DS::renderBottomHome() {
         float y = 54.0f + i * 28.0f;
         C2D_DrawRectSolid(8, y, 0.3f, 304, 25, (sel ? pal.romm600 : pal.cardSurface()).toC2D());
         const auto& r = list[idx];
+        bool isLocal = (localRomIds_.count(r.id) > 0);
         drawText(14, y + 5, 0.5f, 0.41f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary,
-                 formatListTitle(r.title, 29, sel, animTime_));
+                 formatListTitle(r.title, isLocal ? 26 : 29, sel, animTime_));
+        if (isLocal) {
+            drawText(224, y + 6, 0.5f, 0.33f, pal.badgeSuccess(), "SD");
+        }
         drawText(246, y + 6, 0.5f, 0.34f, pal.romm200, truncateText(r.platformSlug, 8));
     }
     if (count == 0) {
@@ -1095,10 +1099,28 @@ void RommApp3DS::renderBottomRomList(
     bool canPaginate
 ) {
     auto pal = paletteForTheme(settings_.theme);
-    drawButton({4, 2, 54, 22}, "< Back", false, pal.cardSurface(), pal.romm200);
-    drawText(64, 5, 0.5f, 0.44f, pal.textPrimary, truncateText(header, 19) + " (" + std::to_string(total) + ")");
-    if (canPaginate && platformRomsOffset_ + kPageSize < total) {
-        drawButton({254, 2, 62, 22}, "Next >", false, pal.romm600, ColorRGBA(255, 255, 255));
+    const bool hasNext = canPaginate && (platformRomsOffset_ + kPageSize < total);
+
+    if (batchSelectMode_) {
+        drawButton({4, 2, 58, 22}, "Cancel", false, pal.cardSurface(), pal.romm200);
+        size_t selCnt = batchSelectedRomIds_.size();
+        drawText(68, 5, 0.5f, 0.38f, pal.textSecondary,
+                 selCnt == 0 ? "Tap / A to pick" : (std::to_string(selCnt) + " selected"));
+        drawButton({200, 2, 116, 22},
+                   "Download (" + std::to_string(selCnt) + ")",
+                   selCnt > 0,
+                   selCnt > 0 ? pal.badgeSuccess() : pal.cardSurface(),
+                   ColorRGBA(255, 255, 255));
+    } else {
+        drawButton({4, 2, 54, 22}, "< Back", false, pal.cardSurface(), pal.romm200);
+        drawText(62, 5, 0.5f, 0.42f, pal.textPrimary,
+                 truncateText(header, hasNext ? 13 : 19) + " (" + std::to_string(total) + ")");
+        if (hasNext) {
+            drawButton({196, 2, 54, 22}, "Select", false, pal.cardSurface(), pal.romm200);
+            drawButton({254, 2, 62, 22}, "Next >", false, pal.romm600, ColorRGBA(255, 255, 255));
+        } else {
+            drawButton({254, 2, 62, 22}, "Select", false, pal.cardSurface(), pal.romm200);
+        }
     }
 
     constexpr int kVisible = 6;
@@ -1110,9 +1132,26 @@ void RommApp3DS::renderBottomRomList(
         int idx = scrollIdx + i;
         bool sel = (idx == selectedIdx);
         float y = 30.0f + i * 28.0f;
-        C2D_DrawRectSolid(8, y, 0.3f, 304, 25, (sel ? pal.romm600 : pal.cardSurface()).toC2D());
-        drawText(14, y + 5, 0.5f, 0.41f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary,
-                 formatListTitle(roms[idx].title, 37, sel, animTime_));
+        const auto& r = roms[idx];
+        bool isLocal = (localRomIds_.count(r.id) > 0);
+        bool isPicked = batchSelectMode_ && (batchSelectedRomIds_.count(r.id) > 0);
+        ColorRGBA rowBg = isPicked ? pal.romm500 : (sel ? pal.romm600 : pal.cardSurface());
+        C2D_DrawRectSolid(8, y, 0.3f, 304, 25, rowBg.toC2D());
+
+        if (batchSelectMode_) {
+            const char* box = isLocal ? "[SD]" : (isPicked ? "[x]" : "[ ]");
+            ColorRGBA boxCol = isLocal ? pal.badgeSuccess()
+                             : (isPicked ? ColorRGBA(255, 255, 255) : pal.romm200);
+            drawText(14, y + 5, 0.5f, 0.39f, boxCol, box);
+            drawText(44, y + 5, 0.5f, 0.40f, (sel || isPicked) ? ColorRGBA(255, 255, 255) : pal.textPrimary,
+                     formatListTitle(r.title, 33, sel, animTime_));
+        } else {
+            drawText(14, y + 5, 0.5f, 0.41f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary,
+                     formatListTitle(r.title, isLocal ? 33 : 37, sel, animTime_));
+            if (isLocal) {
+                drawText(286, y + 6, 0.5f, 0.35f, pal.badgeSuccess(), "SD");
+            }
+        }
     }
     if (count == 0) drawTextCentered(160, 110, 0.5f, 0.44f, pal.textSecondary, "No games found");
 }
@@ -1155,8 +1194,12 @@ void RommApp3DS::renderBottomSearch() {
         float y = 58.0f + i * 28.0f;
         C2D_DrawRectSolid(8, y, 0.3f, 304, 25, (sel ? pal.romm600 : pal.cardSurface()).toC2D());
         const auto& r = searchResults_[idx];
+        bool isLocal = (localRomIds_.count(r.id) > 0);
         drawText(14, y + 5, 0.5f, 0.41f, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary,
-                 formatListTitle(r.title, 29, sel, animTime_));
+                 formatListTitle(r.title, isLocal ? 26 : 29, sel, animTime_));
+        if (isLocal) {
+            drawText(224, y + 6, 0.5f, 0.33f, pal.badgeSuccess(), "SD");
+        }
         drawText(246, y + 6, 0.5f, 0.34f, pal.romm200, truncateText(r.platformSlug, 8));
     }
 }
@@ -1270,7 +1313,7 @@ void RommApp3DS::renderBottomGameDetail() {
     } else if (kind == SystemKind::NativeRetro) {
         btn0 = "Play";
         btn1 = "Choose Save";
-        btn3 = detailRetroCached_ ? "Clear Cache" : "Reset 3D View";
+        btn3 = detailRetroCached_ ? "Remove ROM" : "Download";
     } else if (telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(detail_.platformSlug)) {
         btn0 = "Stream";
         btn0Col = pal.romm500;
@@ -1283,11 +1326,13 @@ void RommApp3DS::renderBottomGameDetail() {
         btn3 = "Reset 3D View";
     }
     btn2 = detailIsFavorite_ ? "Unfavorite" : "Favorite";
+    ColorRGBA btn3Col = (kind == SystemKind::NativeRetro && !detailRetroCached_) ? pal.romm600 : pal.cardSurface();
+    ColorRGBA btn3Fg  = (kind == SystemKind::NativeRetro && !detailRetroCached_) ? ColorRGBA(255, 255, 255) : pal.textPrimary;
 
     drawButton({10,  144, 146, 38}, btn0, detailActionSel_ == 0, btn0Col, ColorRGBA(255, 255, 255));
     drawButton({164, 144, 146, 38}, btn1, detailActionSel_ == 1, btn1Col, ColorRGBA(255, 255, 255));
     drawButton({10,  190, 146, 34}, btn2, detailActionSel_ == 2, pal.cardSurface(), pal.textPrimary);
-    drawButton({164, 190, 146, 34}, btn3, detailActionSel_ == 3, pal.cardSurface(), pal.textPrimary);
+    drawButton({164, 190, 146, 34}, btn3, detailActionSel_ == 3, btn3Col, btn3Fg);
 }
 
 void RommApp3DS::renderBottomEmulating() {
