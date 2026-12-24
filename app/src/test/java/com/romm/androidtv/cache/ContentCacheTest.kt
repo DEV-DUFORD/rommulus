@@ -297,6 +297,32 @@ class ContentCacheTest {
     }
 
     @Test
+    fun `removeDownloadedRom deletes only the targeted ROM and its extracted archive`() {
+        val romDir = cache.contentDir(CacheEntryKind.ROM).apply { mkdirs() }
+        val fwDir = cache.contentDir(CacheEntryKind.FIRMWARE).apply { mkdirs() }
+
+        val rom1 = File(romDir, "game1.zip").apply { writeBytes(ByteArray(128)) }
+        val extracted1 = File(romDir, "extracted/hash1").apply { mkdirs() }
+        val extractedFile1 = File(extracted1, "game1.sfc").apply { writeBytes(ByteArray(256)) }
+        val rom2 = File(romDir, "game2.sfc").apply { writeBytes(ByteArray(64)) }
+        val fwFile = File(fwDir, "bios.bin").apply { writeBytes(ByteArray(32)) }
+
+        cache.record(cache.key(CacheEntryKind.ROM, "s", "u", 1), CacheEntryKind.ROM, "s", "u", 1, "", "hash1", rom1)
+        cache.record(cache.key(CacheEntryKind.ROM, "s", "u", 2), CacheEntryKind.ROM, "s", "u", 2, "", "hash2", rom2)
+        cache.record(cache.key(CacheEntryKind.FIRMWARE, "s", "u", 9), CacheEntryKind.FIRMWARE, "s", "u", 9, "", "hfw", fwFile)
+
+        assertThat(cache.downloadedRomIds()).containsExactlyInAnyOrder(1L, 2L)
+
+        assertThat(cache.removeDownloadedRom(1L)).isTrue()
+        assertThat(rom1).doesNotExist()
+        assertThat(extractedFile1).doesNotExist()
+        assertThat(rom2).exists()
+        assertThat(fwFile).exists()
+        assertThat(cache.downloadedRomIds()).containsExactly(2L)
+        assertThat(cache.removeDownloadedRom(999L)).isFalse()
+    }
+
+    @Test
     fun `sweeps orphaned temp files left by a killed download at construction time`() {
         val dir = cache.contentDir(CacheEntryKind.ROM).apply { mkdirs() }
         File(dir, "orphan.bin${AtomicFileStore.TEMP_SUFFIX}").writeText("stale")

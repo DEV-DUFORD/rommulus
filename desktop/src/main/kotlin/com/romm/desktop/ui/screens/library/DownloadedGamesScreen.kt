@@ -1,6 +1,7 @@
 package com.romm.desktop.ui.screens.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -16,11 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +39,13 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.romm.androidtv.library.RomDownloadItem
+import com.romm.androidtv.library.RomDownloadQueueSnapshot
+import com.romm.androidtv.library.RomDownloadRequest
+import com.romm.androidtv.library.RomDownloadStatus
 import com.romm.desktop.DesktopAppCoordinator
 import com.romm.desktop.Screen
 import com.romm.desktop.ui.components.LocalRommulusColors
@@ -59,8 +69,12 @@ fun DownloadedGamesScreen(coordinator: DesktopAppCoordinator) {
     var showClearConfirm by remember { mutableStateOf(false) }
     var clearError by remember { mutableStateOf<String?>(null) }
 
-    val roms = remember(cacheVersion) { coordinator.downloadedGames() }
-    val cacheSizeBytes = remember(cacheVersion) { coordinator.downloadedGamesCacheSizeBytes() }
+    val downloadQueueState by coordinator.downloadQueue.state.collectAsState()
+    val roms = remember(cacheVersion, downloadQueueState.completedVersion) { coordinator.downloadedGames() }
+    val cacheSizeBytes = remember(cacheVersion, downloadQueueState.completedVersion) {
+        coordinator.downloadedGamesCacheSizeBytes()
+    }
+    val downloadedRomIds = remember(roms) { roms.mapTo(mutableSetOf()) { it.id } }
     val hasCachedData = roms.isNotEmpty() || cacheSizeBytes > 0L
 
     val initialScroll = remember { coordinator.libraryScrollPosition("downloads") }
@@ -103,7 +117,7 @@ fun DownloadedGamesScreen(coordinator: DesktopAppCoordinator) {
                     ""
                 }
                 Text(
-                    text = "$countText$sizeSegment — most recently played first",
+                    text = "$countText$sizeSegment — ready for offline play",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -135,17 +149,28 @@ fun DownloadedGamesScreen(coordinator: DesktopAppCoordinator) {
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
-        if (roms.isEmpty()) {
+        if (downloadQueueState.items.isNotEmpty()) {
+            DesktopActiveDownloadQueuePanel(
+                queue = downloadQueueState,
+                onCancel = { id -> coordinator.downloadQueue.cancel(id) },
+                onCancelAll = { coordinator.downloadQueue.cancelAll() },
+                onRetry = { req -> coordinator.downloadQueue.enqueue(req) },
+                modifier = Modifier.padding(bottom = 16.dp),
+            )
+        }
+        if (roms.isEmpty() && downloadQueueState.items.isEmpty()) {
             Text(
-                text = "Games you play will appear here after they are downloaded.",
+                text = "Games you download or play will appear here for offline play.",
                 color = colors.textSecondary,
             )
-        } else {
+        } else if (roms.isNotEmpty()) {
             PositionalRomGrid(
                 navigator = navigator,
                 gridState = gridState,
                 roms = roms,
                 cardKeyPrefix = "downloads:",
+                downloadedRomIds = downloadedRomIds,
+                downloadQueue = downloadQueueState,
                 onOpen = { coordinator.openGameDetail(it, Screen.DOWNLOADED) },
                 modifier = Modifier.fillMaxSize(),
                 isLoadingMore = false,
@@ -245,6 +270,148 @@ fun DownloadedGamesScreen(coordinator: DesktopAppCoordinator) {
             }
         }
     }
+    }
+}
+
+@Composable
+private fun DesktopActiveDownloadQueuePanel(
+    queue: RomDownloadQueueSnapshot,
+    onCancel: (Long) -> Unit,
+    onCancelAll: () -> Unit,
+    onRetry: (RomDownloadRequest) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.nightLo)
+            .border(1.dp, colors.romm500.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val activeCount = queue.activeCount
+            val heading = if (activeCount > 0) {
+                "Active Downloads ($activeCount)"
+            } else {
+                "Download Issues (${queue.items.size})"
+            }
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.romm200,
+            )
+            if (activeCount > 0) {
+                TextButton(onClick = onCancelAll) {
+                    Text("Cancel All", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        queue.items.forEach { item ->
+            DesktopDownloadQueueRow(
+                item = item,
+                onCancel = { onCancel(item.request.romId) },
+                onRetry = { onRetry(item.request) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopDownloadQueueRow(
+    item: RomDownloadItem,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = LocalRommulusColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = item.request.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val statusText = when (val st = item.status) {
+                    RomDownloadStatus.Queued -> "${item.request.platformDisplayName} • Queued"
+                    is RomDownloadStatus.Downloading -> buildString {
+                        append(item.request.platformDisplayName)
+                        append(" • ")
+                        append(formatDesktopCachedBytes(st.bytesDownloaded))
+                        st.totalBytes?.let { total ->
+                            append(" / ")
+                            append(formatDesktopCachedBytes(total))
+                        }
+                        st.percent?.let { pct -> append(" ($pct%)") }
+                    }
+                    is RomDownloadStatus.Failed -> "Failed: ${st.message}"
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (item.status is RomDownloadStatus.Failed) MaterialTheme.colorScheme.error else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (item.status is RomDownloadStatus.Failed) {
+                    TextButton(onClick = onRetry) {
+                        Text("Retry", color = colors.romm300)
+                    }
+                }
+                TextButton(onClick = onCancel) {
+                    Text(
+                        text = when (item.status) {
+                            is RomDownloadStatus.Downloading -> "Cancel"
+                            RomDownloadStatus.Queued -> "Remove"
+                            is RomDownloadStatus.Failed -> "Dismiss"
+                        },
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+        }
+        val downloading = item.status as? RomDownloadStatus.Downloading
+        if (downloading != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            val fraction = downloading.fraction
+            if (fraction != null) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = colors.romm500,
+                    trackColor = colors.nightHi,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = colors.romm500,
+                    trackColor = colors.nightHi,
+                )
+            }
+        }
     }
 }
 

@@ -431,6 +431,36 @@ class RomContentStagerTest {
     }
 
     @Test
+    fun `stageWithProgress reports streaming progress and honors cooperative cancellation`(@TempDir dir: Path) {
+        val bytes = ByteArray(2048) { (it % 251).toByte() }
+        val http = StubHttp { req -> StubHttp.response(req.url.toString(), body = bytes) }
+
+        val progress = mutableListOf<Pair<Long, Long?>>()
+        val staged = stager(http, dir).stageWithProgress(
+            romId = 42L,
+            fileName = "tetris.gb",
+            expectedSizeBytes = bytes.size.toLong(),
+            supportedExtensions = setOf(".gb"),
+            onProgress = { copied, total -> progress += copied to total },
+        )
+        assertThat(Files.isRegularFile(staged.path)).isTrue()
+        assertThat(progress.last()).isEqualTo(bytes.size.toLong() to bytes.size.toLong())
+
+        assertThatThrownBy {
+            stager(http, dir).stageWithProgress(
+                romId = 43L,
+                fileName = "cancelled.gb",
+                expectedSizeBytes = bytes.size.toLong(),
+                supportedExtensions = setOf(".gb"),
+                isCancelled = { true },
+            )
+        }
+            .isInstanceOf(RomContentStagingException::class.java)
+            .matches { it is RomContentStagingException && it.failure == RomContentStagingFailure.Cancelled }
+        assertThat(Files.exists(romDir(dir, 43L).resolve("cancelled.gb"))).isFalse()
+    }
+
+    @Test
     fun `stage rejects a ZIP entry with a path traversal name and writes no file outside the cache`(@TempDir dir: Path) {
         val archivePath = dir.resolve("fixture.zip")
         ZipOutputStream(Files.newOutputStream(archivePath)).use { archive ->

@@ -1,5 +1,7 @@
 import XCTest
 import Darwin
+import SwiftUI
+import UIKit
 @testable import RomMulus
 import RomMulusCore
 
@@ -48,6 +50,42 @@ final class RomMulusAppTests: XCTestCase {
         XCTAssertEqual(palettes.count, 6)
         XCTAssertTrue(RommPalette.forTheme(.light).isLight)
         XCTAssertFalse(RommPalette.forTheme(.romMulus).isLight)
+    }
+
+    @MainActor
+    func testDownloadCardAndQueueViewsRenderInSimulator() {
+        let container = AppContainer(tokenStore: InMemoryTokenStore())
+        let navigator = AppGamepadNavigator()
+        let watchHost = WatchControllerHost(hostName: "Sim", hostPlatform: "iOS")
+
+        let cardStates: [GameCardView] = [
+            GameCardView(title: "Chrono Trigger", subtitle: "SNES", coverUrl: nil),
+            GameCardView(title: "Golden Sun", subtitle: "GBA", coverUrl: nil, isDownloaded: true),
+            GameCardView(title: "FF IX", subtitle: "PSX", coverUrl: nil, downloadStatus: .queued),
+            GameCardView(title: "Wind Waker", subtitle: "GC", coverUrl: nil, downloadStatus: .downloading(progress: 0.64)),
+            GameCardView(title: "Ocarina", subtitle: "N64", coverUrl: nil, selectionMode: true, isSelected: true, isSelectable: true),
+            GameCardView(title: "Stream Only", subtitle: "Switch", coverUrl: nil, isStreamOnly: true, selectionMode: true, isSelected: false, isSelectable: false),
+        ]
+
+        let root = VStack {
+            HStack {
+                ForEach(Array(cardStates.enumerated()), id: \.offset) { _, card in
+                    card.frame(width: 110)
+                }
+            }
+            DownloadedGamesView(container: container)
+            RomGridView(container: container, title: "Game Boy", query: .byPlatform(1))
+        }
+        .environmentObject(container)
+        .environmentObject(navigator)
+        .environmentObject(watchHost)
+        .environment(\.rommPalette, RommPalette.forTheme(.romMulus))
+
+        let host = UIHostingController(rootView: root)
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(host.view.bounds.width, 393)
     }
 
     func testLiveRomDownloadAndNativeEmulationProducesRealVideoFrames() async throws {

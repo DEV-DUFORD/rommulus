@@ -28,6 +28,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import com.romm.androidtv.library.LibraryRom
+import com.romm.androidtv.library.RomDownloadQueueSnapshot
 import com.romm.desktop.ui.components.GameCard
 import com.romm.desktop.ui.components.LocalRommulusColors
 import com.romm.desktop.ui.navigation.FocusNavigator
@@ -64,6 +65,12 @@ internal fun PositionalRomGrid(
     modifier: Modifier = Modifier,
     isLoadingMore: Boolean = false,
     contentPaddingTop: androidx.compose.ui.unit.Dp = 0.dp,
+    downloadedRomIds: Set<Long> = emptySet(),
+    downloadQueue: RomDownloadQueueSnapshot = RomDownloadQueueSnapshot(),
+    selectionMode: Boolean = false,
+    selectedIds: Set<Long> = emptySet(),
+    isRomSelectable: (LibraryRom) -> Boolean = { true },
+    onLongClickRom: ((LibraryRom) -> Unit)? = null,
 ) {
     val colors = LocalRommulusColors.current
     // Per-card requesters so a positional move can focus the target even when it is not the
@@ -127,8 +134,19 @@ internal fun PositionalRomGrid(
                 },
         ) {
             items(roms, key = { it.id }) { rom ->
+                val selectable = isRomSelectable(rom)
                 GameCard(
                     rom = rom,
+                    isDownloaded = rom.id in downloadedRomIds,
+                    downloadStatus = downloadQueue.statusFor(rom.id),
+                    selectionMode = selectionMode,
+                    isSelected = rom.id in selectedIds,
+                    isSelectable = selectable,
+                    onLongClick = if (onLongClickRom != null && selectable) {
+                        { onLongClickRom(rom) }
+                    } else {
+                        null
+                    },
                     onClick = { onOpen(rom.id) },
                     modifier = Modifier
                         .focusRequester(cardFocusRequesters.getOrPut(rom.id) { FocusRequester() })

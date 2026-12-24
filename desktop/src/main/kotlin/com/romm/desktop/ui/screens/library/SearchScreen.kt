@@ -1,10 +1,13 @@
 package com.romm.desktop.ui.screens.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -14,12 +17,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
+import com.romm.androidtv.library.LibraryRom
 import com.romm.androidtv.romm.RommApiError
 import com.romm.desktop.DesktopAppCoordinator
 import com.romm.desktop.Screen
@@ -27,6 +33,7 @@ import com.romm.desktop.ui.components.DesktopTextField
 import com.romm.desktop.ui.components.ErrorBanner
 import com.romm.desktop.ui.components.LocalRommulusColors
 import com.romm.desktop.ui.components.LoadingIndicator
+import com.romm.desktop.ui.components.TvOutlinedButton
 import com.romm.desktop.ui.input.openSteamVirtualKeyboard
 import com.romm.desktop.ui.navigation.LocalFocusNavigator
 import com.romm.desktop.ui.navigation.focusableItem
@@ -49,6 +56,8 @@ fun SearchScreen(
 ) {
     val presenter = remember { coordinator.searchPresenter() }
     val uiState by presenter.uiState.collectAsState()
+    val downloadQueueState by coordinator.downloadQueue.state.collectAsState()
+    val downloadedRomIds = remember(downloadQueueState.completedVersion) { coordinator.downloadedRomIds() }
     val initialScroll = remember { coordinator.libraryScrollPosition("search") }
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = initialScroll.index,
@@ -58,6 +67,21 @@ fun SearchScreen(
     val queryFocusRequester = remember { FocusRequester() }
     // Shell-provided shared navigator (controller D-pad / left-stick navigation).
     val navigator = LocalFocusNavigator.current
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    fun isRomSelectable(rom: LibraryRom): Boolean =
+        coordinator.serverReachable &&
+            coordinator.isPlatformPlayable(rom.platformSlug) &&
+            rom.id !in downloadedRomIds &&
+            !downloadQueueState.isQueuedOrDownloading(rom.id)
+
+    fun toggleSelection(rom: LibraryRom) {
+        if (!isRomSelectable(rom)) return
+        selectedIds = if (rom.id in selectedIds) selectedIds - rom.id else selectedIds + rom.id
+    }
+
+    val canBatchDownload = uiState.roms.any(::isRomSelectable)
     DisposableEffect(gridState) {
         onDispose {
             coordinator.rememberLibraryScrollPosition(
@@ -73,7 +97,14 @@ fun SearchScreen(
             .fillMaxSize()
             .background(colors.nightHi)
             .keyboardShortcuts(
-                onBack = { coordinator.onBack() },
+                onBack = {
+                    if (selectionMode) {
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    } else {
+                        coordinator.onBack()
+                    }
+                },
                 onSearch = { /* already on the search screen */ },
                 onQuit = { /* window close is owned by the desktop shell */ },
             )
@@ -102,11 +133,50 @@ fun SearchScreen(
         // Uses the presenter's snapshotted hide-unsupported flag: toggle ON → visible
         // count; toggle OFF → server total (mirrors the Android label rule).
         if (uiState.roms.isNotEmpty()) {
-            Text(
-                text = resultCountLabel(searchResultCount(uiState)),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(top = 8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = resultCountLabel(searchResultCount(uiState)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                if (canBatchDownload && !selectionMode) {
+                    TvOutlinedButton(
+                        onClick = {
+                            selectionMode = true
+                            selectedIds = emptySet()
+                        },
+                        modifier = Modifier.focusableItem("search:select", navigator) {
+                            selectionMode = true
+                            selectedIds = emptySet()
+                        },
+                    ) {
+                        Text("Select")
+                    }
+                }
+            }
+        }
+
+        if (selectionMode) {
+            Spacer(modifier = Modifier.height(10.dp))
+            DesktopBatchDownloadSelectionBar(
+                navigator = navigator,
+                selectedCount = selectedIds.size,
+                onDownload = {
+                    val toDownload = uiState.roms.filter { it.id in selectedIds && isRomSelectable(it) }
+                    if (toDownload.isNotEmpty()) {
+                        coordinator.enqueueDownloads(toDownload)
+                    }
+                    selectionMode = false
+                    selectedIds = emptySet()
+                },
+                onCancel = {
+                    selectionMode = false
+                    selectedIds = emptySet()
+                },
             )
         }
 
@@ -168,7 +238,24 @@ fun SearchScreen(
                     gridState = gridState,
                     roms = uiState.roms,
                     cardKeyPrefix = "search:",
-                    onOpen = { id -> coordinator.openGameDetail(id, Screen.SEARCH) },
+                    downloadedRomIds = downloadedRomIds,
+                    downloadQueue = downloadQueueState,
+                    selectionMode = selectionMode,
+                    selectedIds = selectedIds,
+                    isRomSelectable = ::isRomSelectable,
+                    onLongClickRom = { rom ->
+                        if (isRomSelectable(rom)) {
+                            selectionMode = true
+                            toggleSelection(rom)
+                        }
+                    },
+                    onOpen = { id ->
+                        if (selectionMode) {
+                            uiState.roms.firstOrNull { it.id == id }?.let(::toggleSelection)
+                        } else {
+                            coordinator.openGameDetail(id, Screen.SEARCH)
+                        }
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }

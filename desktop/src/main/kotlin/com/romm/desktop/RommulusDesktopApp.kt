@@ -282,11 +282,14 @@ fun RommulusDesktopApp(
                 when (coordinator.appMode) {
                     AppMode.ONBOARDING -> OnboardingScreen(coordinator)
 
-                    AppMode.MAIN -> DesktopLibraryScaffold(
-                        currentScreen = coordinator.currentScreen,
-                        gameDetailParent = coordinator.gameDetailParent,
-                        onNavigate = coordinator::navigate,
-                    ) {
+                    AppMode.MAIN -> {
+                        val downloadQueueState by coordinator.downloadQueue.state.collectAsState()
+                        DesktopLibraryScaffold(
+                            currentScreen = coordinator.currentScreen,
+                            gameDetailParent = coordinator.gameDetailParent,
+                            activeDownloadCount = downloadQueueState.activeCount,
+                            onNavigate = coordinator::navigate,
+                        ) {
                         when (coordinator.currentScreen) {
                             Screen.HOME -> HomeScreen(coordinator)
 
@@ -359,6 +362,7 @@ fun RommulusDesktopApp(
                             Screen.ONBOARDING -> OnboardingScreen(coordinator)
                         }
                     }
+                        }
                     }
                     }
                     DesktopStreamOverlay(manager = coordinator.streamSessionManager)

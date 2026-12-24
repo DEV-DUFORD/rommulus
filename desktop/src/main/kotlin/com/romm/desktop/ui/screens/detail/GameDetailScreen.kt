@@ -10,6 +10,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,11 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,6 +77,7 @@ import com.romm.androidtv.library.FavoriteOperation
 import com.romm.androidtv.library.FavoriteUiState
 import com.romm.androidtv.library.GameDetailAlert
 import com.romm.androidtv.library.RomDetail
+import com.romm.androidtv.library.RomDownloadStatus
 import com.romm.androidtv.library.SiblingRomInfo
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.romm.SaveListResult
@@ -294,6 +301,11 @@ private fun GameDetailContent(
     // and "Session expired" + Log in. Scoped by romId so a stale state for another ROM never
     // applies when a sibling version is opened.
     val launchUiState by coordinator.gameLaunchState.collectAsState()
+    val downloadQueueState by coordinator.downloadQueue.state.collectAsState()
+    val downloadStatus = downloadQueueState.statusFor(romId)
+    LaunchedEffect(romId, downloadQueueState.completedVersion) {
+        isDownloaded = coordinator.isRomDownloaded(romId)
+    }
     val isStaging = launchUiState?.let { it.matchesScope(romId) && it.isStaging } ?: false
     val isAuthExpired = launchUiState?.let { it.matchesScope(romId) && it.isAuthExpired } ?: false
 
@@ -454,6 +466,9 @@ private fun GameDetailContent(
                         }
                     },
                     isStaging = isStaging,
+                    downloadStatus = downloadStatus,
+                    onDownloadClick = { coordinator.enqueueDownload(section.data) },
+                    onCancelDownloadClick = { coordinator.downloadQueue.cancel(romId) },
                     isAuthExpired = isAuthExpired,
                     biosState = biosState,
                     onLogin = { coordinator.openLogin() },
@@ -696,6 +711,9 @@ private fun GameDetailContent(
  * then the required-BIOS-unavailable state (SEGA CD / PlayStation), else the normal
  * Play / Choose Save / Choose File row (Play shows "Preparing…" and is disabled while staging).
  */
+private val DesktopDetailActionButtonWidth = 172.dp
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GameDetailBody(
     rom: RomDetail,
@@ -708,6 +726,9 @@ private fun GameDetailBody(
     onWatchVideoClick: () -> Unit,
     onPlayClick: () -> Unit,
     isStaging: Boolean,
+    downloadStatus: RomDownloadStatus?,
+    onDownloadClick: () -> Unit,
+    onCancelDownloadClick: () -> Unit,
     isAuthExpired: Boolean,
     biosState: RequiredBiosState,
     onLogin: () -> Unit,
@@ -808,12 +829,15 @@ private fun GameDetailBody(
                         // has no local core, offer Stream + Choose Save if a remote container is available.
                         !playEnabled -> if (canStream && streamingContainer != null) {
                             Column {
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
                                     DesktopStreamButton(
                                         onClick = { onStreamClick(streamingContainer) },
                                         focusRequester = playFocusRequester,
                                         upFocusRequester = playUpFocusRequester,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                     )
                                     ChooseSaveButton(
                                         onClick = onChooseSaveClick,
@@ -821,7 +845,7 @@ private fun GameDetailBody(
                                         focusRequester = chooseSaveFocusRequester,
                                         leftFocusRequester = playFocusRequester,
                                         upFocusRequester = playUpFocusRequester,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                     )
                                     if (shouldShowChooseFileButton(rom)) {
                                         ChooseFileButton(
@@ -830,7 +854,7 @@ private fun GameDetailBody(
                                             focusRequester = chooseFileFocusRequester,
                                             leftFocusRequester = chooseSaveFocusRequester,
                                             upFocusRequester = playUpFocusRequester,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                         )
                                     }
                                     if (hasVideoPreview) {
@@ -838,7 +862,7 @@ private fun GameDetailBody(
                                             onClick = onWatchVideoClick,
                                             enabled = true,
                                             upFocusRequester = playUpFocusRequester,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                         )
                                     }
                                 }
@@ -894,22 +918,35 @@ private fun GameDetailBody(
                         }
 
                         else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
                                 PlayButton(
                                     enabled = playEnabled,
                                     isStaging = isStaging,
-                                    status = playStatus,
+                                    status = null,
                                     onPlayClick = onPlayClick,
                                     focusRequester = playFocusRequester,
                                     upFocusRequester = playUpFocusRequester,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                 )
                                 if (canStream && streamingContainer != null) {
                                     DesktopStreamButton(
                                         onClick = { onStreamClick(streamingContainer) },
                                         enabled = !isStaging,
                                         upFocusRequester = playUpFocusRequester,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.width(DesktopDetailActionButtonWidth),
+                                    )
+                                }
+                                if (!isOffline && !isAvailableOffline) {
+                                    DesktopDownloadButton(
+                                        status = downloadStatus,
+                                        enabled = !isStaging,
+                                        onDownload = onDownloadClick,
+                                        onCancel = onCancelDownloadClick,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                     )
                                 }
                                 // "Choose Save" (Android parity): opens the save picker overlay listing
@@ -921,7 +958,7 @@ private fun GameDetailBody(
                                     focusRequester = chooseSaveFocusRequester,
                                     leftFocusRequester = playFocusRequester,
                                     upFocusRequester = playUpFocusRequester,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                 )
                                 // "Choose File" (Android parity): only when the ROM has sibling versions.
                                 if (shouldShowChooseFileButton(rom)) {
@@ -931,17 +968,98 @@ private fun GameDetailBody(
                                         focusRequester = chooseFileFocusRequester,
                                         leftFocusRequester = chooseSaveFocusRequester,
                                         upFocusRequester = playUpFocusRequester,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                     )
                                 }
-                            }
-                            if (hasVideoPreview) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (hasVideoPreview) {
                                     DesktopVideoPreviewButton(
                                         onClick = onWatchVideoClick,
                                         enabled = !isStaging,
-                                        upFocusRequester = playFocusRequester,
+                                        upFocusRequester = playUpFocusRequester,
+                                        modifier = Modifier.width(DesktopDetailActionButtonWidth),
                                     )
+                                }
+                            }
+                            if (playStatus != null) {
+                                when (playStatus) {
+                                    is PlayerLaunchResult.Started -> Text(
+                                        text = "Launching player…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary,
+                                    )
+                                    is PlayerLaunchResult.Failed -> Text(
+                                        text = playStatus.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = PlayButtonErrorColor,
+                                    )
+                                }
+                            }
+                            if (isAvailableOffline) {
+                                Text(
+                                    text = "✓ Downloaded — ready for offline play",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.romm300,
+                                )
+                            } else if (downloadStatus is RomDownloadStatus.Downloading) {
+                                val progressText = buildString {
+                                    append("Downloading… ")
+                                    append(formatDetailDownloadBytes(downloadStatus.bytesDownloaded))
+                                    downloadStatus.totalBytes?.let { total ->
+                                        append(" / ")
+                                        append(formatDetailDownloadBytes(total))
+                                    }
+                                    downloadStatus.percent?.let { pct -> append(" ($pct%)") }
+                                }
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = progressText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.romm300,
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val fraction = downloadStatus.fraction
+                                    if (fraction != null) {
+                                        LinearProgressIndicator(
+                                            progress = { fraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            color = colors.romm500,
+                                            trackColor = colors.nightLo,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            color = colors.romm500,
+                                            trackColor = colors.nightLo,
+                                        )
+                                    }
+                                }
+                            } else if (downloadStatus is RomDownloadStatus.Queued) {
+                                Text(
+                                    text = "Queued for download…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.romm300,
+                                )
+                            } else if (downloadStatus is RomDownloadStatus.Failed) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Download failed: ${downloadStatus.message}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    )
+                                    TextButton(onClick = onCancelDownloadClick) {
+                                        Text("Dismiss", color = colors.romm300)
+                                    }
                                 }
                             }
                         }
@@ -1082,13 +1200,15 @@ private fun PlayButton(
                     enabled = active,
                     onClick = onPlayClick,
                 )
-                .padding(horizontal = 28.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = if (isStaging) "Preparing…" else "▶  Play",
                 style = MaterialTheme.typography.titleMedium,
                 color = if (active) Color.White else Color.White.copy(alpha = 0.4f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (status != null) {
@@ -1251,13 +1371,15 @@ private fun ChooseFileButton(
                 if (enabled) Modifier.focusableItem("detail:choose-file", navigator, onClick) else Modifier,
             )
             .clickable(interactionSource = interactionSource, indication = null, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Choose File",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) colors.textPrimary else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1268,6 +1390,94 @@ private fun ChooseFileButton(
  * newest autosave checked as the default). Picking a row records the choice for the upcoming
  * launch — the user then presses Play.
  */
+@Composable
+private fun DesktopDownloadButton(
+    status: RomDownloadStatus?,
+    enabled: Boolean,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    upFocusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalRommulusColors.current
+    val navigator = LocalFocusNavigator.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isActive = status is RomDownloadStatus.Queued || status is RomDownloadStatus.Downloading
+    val label = when (status) {
+        is RomDownloadStatus.Downloading -> status.percent?.let { "Cancel ($it%)" } ?: "Cancel"
+        RomDownloadStatus.Queued -> "Cancel Queue"
+        else -> "Download"
+    }
+    val action: () -> Unit = if (isActive) onCancel else onDownload
+    val contentColor = when {
+        !enabled -> colors.textSecondary
+        isActive -> Color(0xFFFFCDD2)
+        else -> colors.textPrimary
+    }
+    val borderColor = when {
+        !enabled -> colors.textSecondary.copy(alpha = 0.4f)
+        isActive && isFocused -> Color(0xFFE57373)
+        isActive -> Color(0xFFE57373).copy(alpha = 0.7f)
+        isFocused -> colors.romm300
+        else -> colors.textSecondary.copy(alpha = 0.4f)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    !enabled -> colors.nightLo
+                    isFocused && isActive -> Color(0xFF5D2B2B)
+                    else -> colors.nightLo
+                },
+            )
+            .border(
+                width = if (isFocused && enabled) 2.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .focusProperties { up = upFocusRequester }
+            .then(
+                if (enabled) Modifier.focusableItem("detail:download", navigator, action) else Modifier,
+            )
+            .clickable(interactionSource = interactionSource, indication = null, enabled = enabled, onClick = action)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isActive) Icons.Filled.Close else Icons.Filled.Download,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun formatDetailDownloadBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f GB", gb)
+}
+
 @Composable
 private fun ChooseSaveButton(
     onClick: () -> Unit,
@@ -1302,13 +1512,15 @@ private fun ChooseSaveButton(
                 if (enabled) Modifier.focusableItem("detail:choose-save", navigator, onClick) else Modifier,
             )
             .clickable(interactionSource = interactionSource, indication = null, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Choose Save",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) colors.textPrimary else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1943,13 +2155,15 @@ private fun DesktopStreamButton(
                     Modifier
                 },
             )
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "▶  Stream",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) Color.White else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1986,13 +2200,15 @@ private fun DesktopVideoPreviewButton(
                     Modifier
                 },
             )
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "Video Preview",
             style = MaterialTheme.typography.titleMedium,
             color = if (enabled) colors.textPrimary else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

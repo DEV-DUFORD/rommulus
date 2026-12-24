@@ -55,6 +55,9 @@ enum class RomContentStagingFailure {
 
     /** Configuration problem (blank file name, missing server origin, core without extensions). */
     Misconfigured,
+
+    /** Download was cancelled by the user before completion. */
+    Cancelled,
 }
 
 /** Fail-closed ROM staging failure: HTTP error, empty body, size mismatch, or write failure. */
@@ -110,6 +113,20 @@ interface RomContentStager {
         expectedSizeBytes: Long,
         supportedExtensions: Set<String> = emptySet(),
     ): StagedContent
+
+    /**
+     * Stages the ROM while streaming byte progress and honoring cooperative cancellation.
+     * Defaults to delegating to [stage] so test doubles remain source-compatible.
+     */
+    fun stageWithProgress(
+        romId: Long,
+        fileName: String,
+        expectedSizeBytes: Long,
+        supportedExtensions: Set<String> = emptySet(),
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+        onCallCreated: ((okhttp3.Call) -> Unit)? = null,
+    ): StagedContent = stage(romId, fileName, expectedSizeBytes, supportedExtensions)
 }
 
 /**
@@ -167,7 +184,25 @@ class OkHttpRomContentStager(
         fileName: String,
         expectedSizeBytes: Long,
         supportedExtensions: Set<String>,
+    ): StagedContent = stageWithProgress(
+        romId = romId,
+        fileName = fileName,
+        expectedSizeBytes = expectedSizeBytes,
+        supportedExtensions = supportedExtensions,
+    )
+
+    override fun stageWithProgress(
+        romId: Long,
+        fileName: String,
+        expectedSizeBytes: Long,
+        supportedExtensions: Set<String>,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+        isCancelled: () -> Boolean,
+        onCallCreated: ((okhttp3.Call) -> Unit)?,
     ): StagedContent {
+        if (isCancelled()) {
+            throw RomContentStagingException("Download cancelled", failure = RomContentStagingFailure.Cancelled)
+        }
         if (fileName.isBlank()) {
             throw RomContentStagingException(
                 "ROM file name is blank; cannot stage content for rom $romId",
@@ -206,6 +241,7 @@ class OkHttpRomContentStager(
         if (!Files.isSymbolicLink(destination) && Files.isRegularFile(destination)) {
             val existingSize = runCatching { Files.size(destination) }.getOrNull()
             if (existingSize != null && (expectedSizeBytes <= 0 || existingSize == expectedSizeBytes)) {
+                onProgress?.invoke(existingSize, existingSize)
                 // Hash from disk every time: correctness first. Caching the hash persistently is a
                 // later optimization for large cores — GB-class ROMs make re-hashing expensive.
                 return prepareOrDiscard(destination, safeName, contentDir, supportedExtensions)
@@ -213,10 +249,21 @@ class OkHttpRomContentStager(
         }
 
         val part = contentDir.resolve("$safeName.part")
+        var activeCall: okhttp3.Call? = null
         try {
             val url = RommApi.romContentUrl(origin, romId, fileName)
             val request = Request.Builder().url(url).get().build()
-            downloadClient.newCall(request).execute().use { response ->
+            val call = downloadClient.newCall(request)
+            activeCall = call
+            onCallCreated?.invoke(call)
+            if (isCancelled()) {
+                call.cancel()
+                throw RomContentStagingException("Download cancelled", failure = RomContentStagingFailure.Cancelled)
+            }
+            call.execute().use { response ->
+                if (isCancelled() || call.isCanceled()) {
+                    throw RomContentStagingException("Download cancelled", failure = RomContentStagingFailure.Cancelled)
+                }
                 when {
                     !response.isSuccessful ->
                         throw RomContentStagingException(
@@ -228,9 +275,31 @@ class OkHttpRomContentStager(
                             "no response body for '$fileName'",
                             failure = RomContentStagingFailure.DownloadFailed,
                         )
-                    else -> response.body!!.byteStream().use { input ->
-                        Files.newOutputStream(part, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
-                            .use { output -> input.copyTo(output) }
+                    else -> {
+                        val body = response.body!!
+                        val declaredLength = body.contentLength().takeIf { it > 0L }
+                        val totalEstimate = declaredLength ?: expectedSizeBytes.takeIf { it > 0L }
+                        onProgress?.invoke(0L, totalEstimate)
+                        var copied = 0L
+                        val buffer = ByteArray(64 * 1024)
+                        body.byteStream().use { input ->
+                            Files.newOutputStream(part, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
+                                .use { output ->
+                                    while (true) {
+                                        if (isCancelled() || call.isCanceled()) {
+                                            throw RomContentStagingException(
+                                                "Download cancelled",
+                                                failure = RomContentStagingFailure.Cancelled,
+                                            )
+                                        }
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        copied += read
+                                        onProgress?.invoke(copied, totalEstimate)
+                                    }
+                                }
+                        }
                     }
                 }
             }
@@ -239,6 +308,9 @@ class OkHttpRomContentStager(
             throw e
         } catch (e: IOException) {
             dropPart(part)
+            if (isCancelled() || activeCall?.isCanceled() == true) {
+                throw RomContentStagingException("Download cancelled", e, failure = RomContentStagingFailure.Cancelled)
+            }
             throw RomContentStagingException(
                 "${e.message ?: "network error"} while downloading '$fileName'",
                 e,

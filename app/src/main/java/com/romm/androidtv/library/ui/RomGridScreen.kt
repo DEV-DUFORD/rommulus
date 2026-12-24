@@ -1,5 +1,6 @@
 package com.romm.androidtv.library.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,8 +40,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -59,8 +63,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.romm.androidtv.library.LibraryRom
+import com.romm.androidtv.library.RomDownloadQueueSnapshot
 import com.romm.androidtv.library.RomGridViewModel
 import com.romm.androidtv.library.SectionState
+import com.romm.androidtv.library.isPlatformNativelySupported
 import com.romm.androidtv.platform.currentDeviceProfile
 import kotlinx.coroutines.launch
 
@@ -95,6 +101,10 @@ fun RomGridScreen(
     onBack: (() -> Unit)? = null,
     restoreFocusRomId: Long? = null,
     onFocusRestored: () -> Unit = {},
+    downloadedRomIds: Set<Long> = emptySet(),
+    downloadQueue: RomDownloadQueueSnapshot = RomDownloadQueueSnapshot(),
+    isOnline: Boolean = true,
+    onDownloadRoms: ((List<LibraryRom>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -102,6 +112,30 @@ fun RomGridScreen(
     val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    val loadedRoms = (uiState.section as? SectionState.Loaded)?.data.orEmpty()
+    val canBatchDownload = isOnline && onDownloadRoms != null && loadedRoms.any {
+        isPlatformNativelySupported(it.platformSlug) &&
+            it.id !in downloadedRomIds &&
+            !downloadQueue.isQueuedOrDownloading(it.id)
+    }
+
+    fun isRomSelectable(rom: LibraryRom): Boolean =
+        isPlatformNativelySupported(rom.platformSlug) &&
+            rom.id !in downloadedRomIds &&
+            !downloadQueue.isQueuedOrDownloading(rom.id)
+
+    fun toggleSelection(rom: LibraryRom) {
+        if (!isRomSelectable(rom)) return
+        selectedIds = if (rom.id in selectedIds) selectedIds - rom.id else selectedIds + rom.id
+    }
 
     Column(
         modifier = modifier
@@ -113,21 +147,66 @@ fun RomGridScreen(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (onBack != null) {
-                RomGridBackButton(onClick = onBack)
-                Spacer(modifier = Modifier.width(12.dp))
-            }
-            Column {
-                Text(text = title, style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
-                if (uiState.total > 0) {
-                    Text(
-                        text = "${uiState.total} games",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RommTvColors.TextSecondary,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (onBack != null) {
+                    RomGridBackButton(
+                        onClick = {
+                            if (selectionMode) {
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            } else {
+                                onBack()
+                            }
+                        },
                     )
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+                Column {
+                    Text(text = title, style = MaterialTheme.typography.headlineSmall, color = RommTvColors.TextPrimary)
+                    if (uiState.total > 0) {
+                        Text(
+                            text = "${uiState.total} games",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RommTvColors.TextSecondary,
+                        )
+                    }
                 }
             }
+
+            if (canBatchDownload && !selectionMode) {
+                TvOutlinedButton(
+                    onClick = {
+                        selectionMode = true
+                        selectedIds = emptySet()
+                    },
+                ) {
+                    Text("Select")
+                }
+            }
+        }
+
+        if (selectionMode && onDownloadRoms != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            BatchDownloadSelectionBar(
+                selectedCount = selectedIds.size,
+                onDownload = {
+                    val toDownload = loadedRoms.filter { it.id in selectedIds && isRomSelectable(it) }
+                    if (toDownload.isNotEmpty()) {
+                        onDownloadRoms(toDownload)
+                    }
+                    selectionMode = false
+                    selectedIds = emptySet()
+                },
+                onCancel = {
+                    selectionMode = false
+                    selectedIds = emptySet()
+                },
+            )
         }
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -190,10 +269,24 @@ fun RomGridScreen(
                             items(section.data, key = { it.id }) { rom: LibraryRom ->
                                 val itemIndex = section.data.indexOf(rom)
                                 val focusRequester = cardFocusRequesters.getOrPut(rom.id) { FocusRequester() }
+                                val romSelectable = isRomSelectable(rom)
                                 GameCard(
                                     title = rom.title,
                                     subtitle = rom.platformDisplayName,
                                     coverUrl = rom.coverUrl,
+                                    isDownloaded = rom.id in downloadedRomIds,
+                                    downloadStatus = downloadQueue.statusFor(rom.id),
+                                    selectionMode = selectionMode,
+                                    isSelected = rom.id in selectedIds,
+                                    isSelectable = romSelectable,
+                                    onLongClick = if (isOnline && onDownloadRoms != null && romSelectable) {
+                                        {
+                                            selectionMode = true
+                                            toggleSelection(rom)
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier
                                         .focusRequester(focusRequester)
                                         .onPreviewKeyEvent { event ->
@@ -224,7 +317,13 @@ fun RomGridScreen(
                                             }
                                             true
                                         },
-                                    onClick = { onOpenGameDetail(rom.id) },
+                                    onClick = {
+                                        if (selectionMode) {
+                                            toggleSelection(rom)
+                                        } else {
+                                            onOpenGameDetail(rom.id)
+                                        }
+                                    },
                                 )
                             }
                             if (uiState.isLoadingMore) {
@@ -237,6 +336,65 @@ fun RomGridScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BatchDownloadSelectionBar(
+    selectedCount: Int,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(RommTvColors.StageLo)
+            .border(1.dp, RommTvColors.Romm500, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = if (selectedCount == 0) {
+                    "Select games to download"
+                } else if (selectedCount == 1) {
+                    "1 game selected"
+                } else {
+                    "$selectedCount games selected"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = "Tap or press Select on cards to toggle • Back to exit",
+                style = MaterialTheme.typography.bodySmall,
+                color = RommTvColors.Romm200,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TvButton(
+                onClick = onDownload,
+                enabled = selectedCount > 0,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(if (selectedCount > 0) "Download ($selectedCount)" else "Download")
+                }
+            }
+            TvOutlinedButton(onClick = onCancel) {
+                Text("Cancel")
             }
         }
     }

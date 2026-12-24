@@ -5,6 +5,7 @@ public enum RomDownloadError: Error, Equatable, Sendable {
     case unsupportedPlatform(String)
     case extractionFailed(String)
     case ioError(String)
+    case cancelled
 }
 
 public struct StagedRom: Equatable, Sendable {
@@ -133,7 +134,16 @@ public final class ContentCache: @unchecked Sendable {
 
         let downloadedURL: URL
         do {
+            if Task.isCancelled {
+                try? fm.removeItem(at: romDir)
+                return .failure(.cancelled)
+            }
             let (tmpURL, response) = try await client.session.download(for: req)
+            if Task.isCancelled {
+                try? fm.removeItem(at: tmpURL)
+                try? fm.removeItem(at: romDir)
+                return .failure(.cancelled)
+            }
             guard let http = response as? HTTPURLResponse else {
                 return .failure(.apiError(.networkError))
             }
@@ -145,6 +155,12 @@ public final class ContentCache: @unchecked Sendable {
             try? fm.removeItem(at: destFile)
             try fm.moveItem(at: tmpURL, to: destFile)
             downloadedURL = destFile
+        } catch is CancellationError {
+            try? fm.removeItem(at: romDir)
+            return .failure(.cancelled)
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            try? fm.removeItem(at: romDir)
+            return .failure(.cancelled)
         } catch {
             try? fm.removeItem(at: romDir)
             return .failure(.apiError(RommHttpClient.classifyTransportError(error)))

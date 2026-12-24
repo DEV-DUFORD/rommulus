@@ -203,9 +203,22 @@ struct TvGameDetailView: View {
                                     }
 
                                     if vm.nativeCore != nil {
+                                        let queueStatus = container.downloadQueue.status(for: detail.id)
                                         if vm.isCachedLocally {
                                             Button(role: .destructive) { vm.deleteCachedRom() } label: {
                                                 Label("Remove Cache", systemImage: "trash")
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                            .buttonStyle(TvActionButtonStyle(variant: .destructive))
+                                        } else if case .downloading(let progress) = queueStatus {
+                                            Button(role: .destructive) { vm.cancelDownload() } label: {
+                                                Label("Cancel (\(Int((min(max(progress, 0), 1) * 100).rounded()))%)", systemImage: "xmark.circle")
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                            .buttonStyle(TvActionButtonStyle(variant: .destructive))
+                                        } else if case .queued = queueStatus {
+                                            Button(role: .destructive) { vm.cancelDownload() } label: {
+                                                Label("Cancel Queue", systemImage: "clock.fill")
                                                     .frame(maxWidth: .infinity, alignment: .leading)
                                             }
                                             .buttonStyle(TvActionButtonStyle(variant: .destructive))
@@ -222,6 +235,18 @@ struct TvGameDetailView: View {
                                 if let progress = vm.downloadProgress {
                                     ProgressView(value: progress)
                                         .frame(maxWidth: 480)
+                                } else if case .downloading(let queueProgress) = container.downloadQueue.status(for: detail.id) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("Downloading… \(Int((min(max(queueProgress, 0), 1) * 100).rounded()))%")
+                                            .font(.callout)
+                                            .foregroundStyle(palette.romm300)
+                                        ProgressView(value: min(max(queueProgress, 0.0), 1.0))
+                                            .frame(maxWidth: 480)
+                                    }
+                                } else if case .failed(let message) = container.downloadQueue.status(for: detail.id) {
+                                    Text("Download failed: \(message)")
+                                        .font(.callout)
+                                        .foregroundStyle(.red)
                                 } else if let status = vm.statusMessage {
                                     HStack(spacing: 12) {
                                         if vm.isWorking { ProgressView() }
@@ -267,6 +292,9 @@ struct TvGameDetailView: View {
         }
         .task {
             if vm.detail == nil { await vm.load() }
+        }
+        .onChange(of: container.downloadQueue.completedVersion) { _ in
+            vm.refreshCachedStatus()
         }
         .sheet(isPresented: $showSavePicker) { TvSavePickerSheet(vm: vm) }
         .sheet(isPresented: $showVersionPicker) { TvVersionPickerSheet(vm: vm) }

@@ -254,6 +254,7 @@ struct RootNavigationView: View {
                         .navigationDestination(for: AppNavRoute.self) { destinationView(for: $0) }
                 }
                 .tabItem { Label(AppTab.downloaded.rawValue, systemImage: AppTab.downloaded.iconName) }
+                .badge(container.downloadQueue.activeCount)
                 .tag(AppTab.downloaded)
 
                 NavigationStack(path: pathBinding(for: .search)) {
@@ -281,6 +282,15 @@ struct RootNavigationView: View {
                             .font(.body.weight(isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                         Spacer(minLength: 0)
+                        if tab == .downloaded && container.downloadQueue.activeCount > 0 {
+                            Text("\(container.downloadQueue.activeCount)")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(palette.romm500)
+                                .clipShape(Capsule())
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)

@@ -92,6 +92,9 @@ struct GameDetailView: View {
         .task {
             if vm.detail == nil { await vm.load() }
         }
+        .onChange(of: container.downloadQueue.completedVersion) { _ in
+            vm.refreshCachedStatus()
+        }
         .sheet(isPresented: $showSavePicker) {
             SavePickerSheet(vm: vm)
         }
@@ -295,6 +298,7 @@ struct GameDetailView: View {
                 }
 
                 if vm.nativeCore != nil {
+                    let queueStatus = container.downloadQueue.status(for: detail.id)
                     if vm.isCachedLocally {
                         secondaryActionButton(
                             title: "Remove Cache",
@@ -303,6 +307,24 @@ struct GameDetailView: View {
                             accent: .red
                         ) {
                             vm.deleteCachedRom()
+                        }
+                    } else if case .downloading(let progress) = queueStatus {
+                        secondaryActionButton(
+                            title: "Downloading · \(Int((min(max(progress, 0), 1) * 100).rounded()))%",
+                            subtitle: "Tap to cancel",
+                            icon: "xmark.circle.fill",
+                            accent: .orange
+                        ) {
+                            vm.cancelDownload()
+                        }
+                    } else if case .queued = queueStatus {
+                        secondaryActionButton(
+                            title: "Queued",
+                            subtitle: "Tap to cancel",
+                            icon: "clock.fill",
+                            accent: palette.romm300
+                        ) {
+                            vm.cancelDownload()
                         }
                     } else {
                         secondaryActionButton(

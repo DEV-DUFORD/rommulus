@@ -101,6 +101,7 @@ fun LibraryScaffold(
     current: NavDestination,
     onNavigate: (NavDestination) -> Unit,
     modifier: Modifier = Modifier,
+    activeDownloadCount: Int = 0,
     content: @Composable () -> Unit,
 ) {
     val deviceProfile = currentDeviceProfile()
@@ -122,6 +123,7 @@ fun LibraryScaffold(
                 selected = current,
                 onSelect = onNavigate,
                 icons = navIcons,
+                activeDownloadCount = activeDownloadCount,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -157,6 +159,7 @@ fun LibraryScaffold(
             expanded = railHasFocus,
             width = railWidth,
             onExpandedChange = { railHasFocus = it },
+            activeDownloadCount = activeDownloadCount,
         )
     }
 }
@@ -166,6 +169,7 @@ private fun BottomNavBar(
     selected: NavDestination,
     onSelect: (NavDestination) -> Unit,
     icons: Map<NavDestination, ImageVector>,
+    activeDownloadCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -219,12 +223,30 @@ private fun BottomNavBar(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Icon(
-                    imageVector = icons.getValue(destination),
-                    contentDescription = destination.label,
-                    tint = if (isSelected) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
-                    modifier = Modifier.size(22.dp),
-                )
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(
+                        imageVector = icons.getValue(destination),
+                        contentDescription = destination.label,
+                        tint = if (isSelected) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    if (destination == NavDestination.DOWNLOADED && activeDownloadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 8.dp, y = (-4).dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(RommTvColors.Romm500)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = activeDownloadCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = destination.label,
                     style = MaterialTheme.typography.labelSmall,
@@ -253,6 +275,7 @@ fun NavRail(
     width: androidx.compose.ui.unit.Dp,
     onExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    activeDownloadCount: Int = 0,
 ) {
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
@@ -298,6 +321,7 @@ fun NavRail(
                 icon = icons.getValue(destination),
                 labelAlpha = labelAlpha,
                 isSelected = destination == selected,
+                badgeCount = if (destination == NavDestination.DOWNLOADED) activeDownloadCount else 0,
                 onClick = {
                     onSelect(destination)
                     if (destination != NavDestination.SETTINGS) {
@@ -320,6 +344,7 @@ private fun NavRailItem(
     icon: ImageVector,
     labelAlpha: Float,
     isSelected: Boolean,
+    badgeCount: Int = 0,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -346,11 +371,29 @@ private fun NavRailItem(
             )
             .padding(10.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = destination.label,
-            tint = if (accent) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
-        )
+        Box(contentAlignment = Alignment.TopEnd) {
+            Icon(
+                imageVector = icon,
+                contentDescription = destination.label,
+                tint = if (accent) RommTvColors.TextPrimary else RommTvColors.TextSecondary,
+            )
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = 8.dp, y = (-6).dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isFocused) RommTvColors.NightHi else RommTvColors.Romm500)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
         Text(
             text = destination.label,
             style = MaterialTheme.typography.bodyMedium,

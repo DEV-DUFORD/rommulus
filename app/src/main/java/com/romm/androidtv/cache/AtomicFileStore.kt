@@ -49,6 +49,7 @@ object AtomicFileStore {
         data class HashMismatch(val algorithm: String, val expectedHash: String, val actualHash: String) : DownloadOutcome
         data class HttpError(val code: Int) : DownloadOutcome
         data class NetworkError(val message: String) : DownloadOutcome
+        data object Cancelled : DownloadOutcome
     }
 
     data class DownloadRequest(
@@ -65,6 +66,12 @@ object AtomicFileStore {
         val expectedDigests: Map<String, String> = emptyMap(),
         /** Which digests to compute even if not being verified (e.g. SHA-256 is always our identity hash). */
         val digestsToCompute: Set<String> = setOf(SHA256),
+        /** Optional streaming progress callback invoked with bytes written so far and best-known total size. */
+        val onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)? = null,
+        /** Cooperative cancellation check polled before and during download. */
+        val isCancelled: () -> Boolean = { false },
+        /** Optional hook receiving the underlying OkHttp [okhttp3.Call] so callers can abort in-flight I/O immediately. */
+        val onCallCreated: ((okhttp3.Call) -> Unit)? = null,
     )
 
     /**
@@ -76,6 +83,7 @@ object AtomicFileStore {
      * final name.
      */
     fun download(request: DownloadRequest): DownloadOutcome {
+        if (request.isCancelled()) return DownloadOutcome.Cancelled
         request.destinationDir.mkdirs()
         val tempFile = try {
             Files.createTempFile(
@@ -88,9 +96,19 @@ object AtomicFileStore {
         }
 
         val httpRequest = Request.Builder().url(request.url).get().build()
+        val call = request.client.newCall(httpRequest)
+        request.onCallCreated?.invoke(call)
+        if (request.isCancelled()) {
+            call.cancel()
+            tempFile.delete()
+            return DownloadOutcome.Cancelled
+        }
 
         return try {
-            request.client.newCall(httpRequest).execute().use { response ->
+            call.execute().use { response ->
+                if (request.isCancelled() || call.isCanceled()) {
+                    return DownloadOutcome.Cancelled
+                }
                 if (!response.isSuccessful) {
                     return DownloadOutcome.HttpError(response.code)
                 }
@@ -112,11 +130,17 @@ object AtomicFileStore {
                     .plus(request.expectedDigests.keys)
                     .associateWith { MessageDigest.getInstance(it) }
 
+                val totalEstimate = (declaredLength ?: request.expectedSizeBytes)?.takeIf { it > 0L }
+                request.onProgress?.invoke(0L, totalEstimate)
+
                 var totalBytes = 0L
                 val buffer = ByteArray(64 * 1024)
                 FileOutputStream(tempFile).use { out ->
                     body.byteStream().use { input ->
                         while (true) {
+                            if (request.isCancelled() || call.isCanceled()) {
+                                return DownloadOutcome.Cancelled
+                            }
                             val read = input.read(buffer)
                             if (read == -1) break
                             totalBytes += read
@@ -126,9 +150,14 @@ object AtomicFileStore {
                             }
                             out.write(buffer, 0, read)
                             for (digester in digesters.values) digester.update(buffer, 0, read)
+                            request.onProgress?.invoke(totalBytes, totalEstimate)
                         }
                     }
                     out.fd.sync()
+                }
+
+                if (request.isCancelled() || call.isCanceled()) {
+                    return DownloadOutcome.Cancelled
                 }
 
                 if (request.expectedSizeBytes != null && totalBytes != request.expectedSizeBytes) {
@@ -155,7 +184,11 @@ object AtomicFileStore {
                 DownloadOutcome.Success(finalFile, totalBytes, digests)
             }
         } catch (e: IOException) {
-            DownloadOutcome.NetworkError(e.message ?: e.javaClass.simpleName)
+            if (request.isCancelled() || call.isCanceled()) {
+                DownloadOutcome.Cancelled
+            } else {
+                DownloadOutcome.NetworkError(e.message ?: e.javaClass.simpleName)
+            }
         } finally {
             // Whatever happened, a leftover temp file must never remain reachable as "the" file.
             tempFile.delete()

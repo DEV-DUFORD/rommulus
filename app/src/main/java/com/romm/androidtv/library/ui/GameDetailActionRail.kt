@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -137,6 +138,8 @@ fun GameDetailActionRail(
     onAddClick: () -> Unit,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showRemoveDownload: Boolean = false,
+    onRemoveDownloadClick: () -> Unit = {},
     favoriteFocusRequester: FocusRequester? = null,
     addFocusRequester: FocusRequester? = null,
     downFocusTarget: FocusRequester? = null,
@@ -210,6 +213,21 @@ fun GameDetailActionRail(
                     },
                 ),
         )
+
+        if (showRemoveDownload) {
+            GameDetailIconButton(
+                icon = Icons.Filled.Delete,
+                contentDescription = "Remove downloaded game",
+                onClick = onRemoveDownloadClick,
+                modifier = Modifier.then(
+                    if (downFocusTarget != null) {
+                        Modifier.focusProperties { down = downFocusTarget }
+                    } else {
+                        Modifier
+                    },
+                ),
+            )
+        }
 
         GameDetailIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,

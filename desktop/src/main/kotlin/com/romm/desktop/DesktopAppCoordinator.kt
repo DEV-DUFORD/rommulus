@@ -364,6 +364,7 @@ internal fun romContentLaunchFailureReason(
     RomContentStagingFailure.DownloadFailed -> "Could not download the ROM content: ${e.message}."
     RomContentStagingFailure.WriteFailed -> "Could not save the ROM content to disk: ${e.message}."
     RomContentStagingFailure.Misconfigured -> "The ROM content for this game is not available: ${e.message}."
+    RomContentStagingFailure.Cancelled -> "Download cancelled."
 }
 
 class DesktopAppCoordinator(
@@ -909,6 +910,128 @@ class DesktopAppCoordinator(
      */
     val gameLaunchState = MutableStateFlow<GameLaunchUiState?>(null)
 
+    /** App-scoped background download queue shared by Game Detail, Library grids, and Downloads screen. */
+    val downloadQueue: com.romm.androidtv.library.RomDownloadQueue by lazy {
+        com.romm.androidtv.library.RomDownloadQueue(
+            scope = scope,
+            downloader = { romId, onProgress ->
+                downloadRomForOffline(romId, onProgress)
+            },
+        )
+    }
+
+    fun enqueueDownload(detail: RomDetail): Boolean =
+        downloadQueue.enqueue(
+            com.romm.androidtv.library.RomDownloadRequest(
+                romId = detail.id,
+                title = detail.title,
+                platformDisplayName = detail.platformDisplayName,
+                platformSlug = detail.platformSlug,
+                coverUrl = detail.coverUrl,
+            ),
+        )
+
+    fun enqueueDownloads(roms: Collection<LibraryRom>): Int =
+        downloadQueue.enqueueAll(
+            roms.map { rom ->
+                com.romm.androidtv.library.RomDownloadRequest(
+                    romId = rom.id,
+                    title = rom.title,
+                    platformDisplayName = rom.platformDisplayName,
+                    platformSlug = rom.platformSlug,
+                    coverUrl = rom.coverUrl,
+                )
+            },
+        )
+
+    private suspend fun downloadRomForOffline(
+        romId: Long,
+        onProgress: (bytesDownloaded: Long, totalBytes: Long?) -> Unit,
+    ): com.romm.androidtv.library.RomDownloadOutcome = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive.let { it == true }) {
+            return@withContext com.romm.androidtv.library.RomDownloadOutcome.Cancelled
+        }
+        val detail = detailLookup(romId) ?: when (val fetched = network.libraryRepository.fetchRomDetail(romId)) {
+            is com.romm.androidtv.library.LibraryResult.Success -> fetched.data
+            is com.romm.androidtv.library.LibraryResult.Failure ->
+                return@withContext com.romm.androidtv.library.RomDownloadOutcome.Failed(
+                    "Could not load game metadata (${fetched.error.name.lowercase().replace('_', ' ')}).",
+                )
+        }
+
+        val core = resolveLaunchCore(detail.platformSlug)
+            ?: return@withContext com.romm.androidtv.library.RomDownloadOutcome.Failed(
+                "Console is not supported for local download on desktop.",
+            )
+
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val handle = job?.invokeOnCompletion { cause ->
+            if (cause != null) activeCall.get()?.cancel()
+        }
+
+        val staged = try {
+            cachedStagedContent(romId, detail.fileName)?.also { existing ->
+                val size = runCatching { Files.size(existing.path) }.getOrDefault(0L)
+                onProgress(size, size.takeIf { it > 0L })
+            } ?: romContentStager.stageWithProgress(
+                romId = romId,
+                fileName = detail.fileName,
+                expectedSizeBytes = detail.fileSizeBytes,
+                supportedExtensions = core.supportedExtensions.toSet(),
+                onProgress = onProgress,
+                isCancelled = { job?.isActive == false },
+                onCallCreated = { call ->
+                    activeCall.set(call)
+                    if (job?.isActive == false) call.cancel()
+                },
+            )
+        } catch (e: RomContentStagingException) {
+            if (e.failure == RomContentStagingFailure.Cancelled) {
+                return@withContext com.romm.androidtv.library.RomDownloadOutcome.Cancelled
+            }
+            return@withContext com.romm.androidtv.library.RomDownloadOutcome.Failed(
+                romContentLaunchFailureReason(e, detail.fileName),
+            )
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            return@withContext com.romm.androidtv.library.RomDownloadOutcome.Cancelled
+        } catch (e: Exception) {
+            return@withContext com.romm.androidtv.library.RomDownloadOutcome.Failed(
+                e.message ?: "Download failed.",
+            )
+        } finally {
+            handle?.dispose()
+        }
+
+        val (cacheServerKey, cacheUserKey) = activeCacheScope()
+        contentIndexStore.upsert(
+            ContentIndexRecord(
+                key = "ROM:$cacheServerKey:$cacheUserKey:$romId:",
+                kind = ContentIndexKind.ROM,
+                serverKey = cacheServerKey,
+                userKey = cacheUserKey,
+                remoteId = romId,
+                fileIdsKey = "",
+                contentHash = staged.sha256,
+                absolutePath = staged.path.toAbsolutePath().normalize().toString(),
+                sizeBytes = Files.size(staged.path),
+                lastAccessedEpochMs = System.currentTimeMillis(),
+                title = detail.title,
+                platformDisplayName = detail.platformDisplayName,
+                platformSlug = detail.platformSlug,
+                coverUrl = detail.coverUrl,
+                fileName = detail.fileName,
+                lastModifiedEpochMs = Files.getLastModifiedTime(staged.path).toMillis(),
+            ),
+        ).getOrElse {
+            return@withContext com.romm.androidtv.library.RomDownloadOutcome.Failed(
+                "Could not record downloaded game: ${it.message}",
+            )
+        }
+
+        com.romm.androidtv.library.RomDownloadOutcome.Downloaded
+    }
+
     /**
      * Begin a launch for [romId] (Android `nativeLibraryOnPlay` parity): publishes the staging
      * state so the detail screen shows a disabled "Preparing…" Play button. Duplicate-entry guard:
@@ -1417,6 +1540,8 @@ class DesktopAppCoordinator(
 
         val core = resolveLaunchCore(detail.platformSlug)
             ?: return PlayerLaunchResult.Failed("console is not supported on desktop")
+
+        runBlocking { downloadQueue.awaitIfDownloadingOrCancelQueued(romId) }
 
         val staged: StagedContent = try {
             cachedStagedContent(romId, detail.fileName, core.supportedExtensions.toSet())
@@ -2097,6 +2222,9 @@ class DesktopAppCoordinator(
             }
     }
 
+    fun downloadedRomIds(): Set<Long> =
+        downloadedGames().mapTo(mutableSetOf()) { it.id }
+
     fun downloadedGames(): List<LibraryRom> {
         val (serverKey, userKey) = activeCacheScope()
         return contentIndexStore.allRecords()
@@ -2614,6 +2742,7 @@ class DesktopAppCoordinator(
 
     /** Releases native resources (background sync scheduler, SQLite connection). Idempotent. */
     fun close() {
+        runCatching { downloadQueue.cancelAll() }
         runCatching { scheduler.shutdown() }
         runCatching { database.close() }
     }
