@@ -852,6 +852,10 @@ void testUnslottedAzaharAndConflictTimestamps() {
         s.preferGpspOnNew3ds = false;
         s.preferSnes9x2002OnNew3ds = false;
         s.streamMappings["ngc"] = StreamButtonMapping::presetGameCube();
+        StreamButtonMapping ps2Map = StreamButtonMapping::presetXbox();
+        ps2Map.mapSelect = 10; // L3
+        ps2Map.mapZR = 11;     // R3
+        s.streamMappings["ps2"] = ps2Map;
         CHECK(storage.saveSettings(s));
         CHECK(storage.saveSettings(s));
         CHECK(StorageManager::writeFileAtomic(storage.configPath(), "{corrupt_partial_write"));
@@ -864,6 +868,9 @@ void testUnslottedAzaharAndConflictTimestamps() {
         CHECK(recovered.streamMappings["ngc"].mapA == 0);
         CHECK(recovered.streamMappings["ngc"].mapB == 2);
         CHECK(recovered.streamMappings["ngc"].mapZR == 5);
+        CHECK(recovered.streamMappings.count("ps2") == 1);
+        CHECK(recovered.streamMappings["ps2"].mapSelect == 10);
+        CHECK(recovered.streamMappings["ps2"].mapZR == 11);
     }
 
     StorageManager::removeDirectoryRecursive(tmpBase);

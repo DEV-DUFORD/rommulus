@@ -481,7 +481,8 @@ void StreamSession3DS::releaseAllInputs() {
     }
 }
 
-void StreamSession3DS::pushInput(u32 keysHeld, const circlePosition& cpad, const circlePosition& cstick, const StreamButtonMapping& map) {
+void StreamSession3DS::pushInput(u32 keysHeld, const circlePosition& cpad, const circlePosition& cstick,
+                                 const StreamButtonMapping& map, uint32_t extraButtonsMask) {
     if (!active_) return;
     if (useWebRtc_) {
         if (!rtc_.isDataChannelOpen()) return;
@@ -514,6 +515,11 @@ void StreamSession3DS::pushInput(u32 keysHeld, const circlePosition& cpad, const
     btns[13] = (keysHeld & KEY_DDOWN)  ? 1.0f : 0.0f;
     btns[14] = (keysHeld & KEY_DLEFT)  ? 1.0f : 0.0f;
     btns[15] = (keysHeld & KEY_DRIGHT) ? 1.0f : 0.0f;
+    for (int i = 0; i < 16; ++i) {
+        if (extraButtonsMask & (1u << i)) {
+            btns[i] = 1.0f;
+        }
+    }
 
     auto normAxis = [](s16 raw, float scale) -> float {
         float v = std::clamp(static_cast<float>(raw) / scale, -1.0f, 1.0f);

@@ -59,7 +59,8 @@ public:
 
     void updateQuality(int width, int height, int bitrateKbps, int targetFps = 60);
     void requestKeyframe();
-    void pushInput(u32 keysHeld, const circlePosition& cpad, const circlePosition& cstick, const StreamButtonMapping& map);
+    void pushInput(u32 keysHeld, const circlePosition& cpad, const circlePosition& cstick,
+                   const StreamButtonMapping& map, uint32_t extraButtonsMask = 0);
     void releaseAllInputs();
     void renderTopScreen(bool stretchFull);
     void tickHeartbeat(RommApiClient& api);
