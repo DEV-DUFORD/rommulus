@@ -114,6 +114,9 @@ void RommApp3DS::onAptHook(APT_HookType hook) {
             break;
         case APTHOOK_ONWAKEUP:
         case APTHOOK_ONRESTORE:
+            Platform3DS::ensureWifiConnectedAsync();
+            http_.tryClosePersistentHandle();
+            texCache_.resetHttpHandle();
             texCache_.setPaused(false);
             if (emu_.isRunning() && !emuPaused_) {
                 emu_.setAudioPaused(false);
@@ -2126,10 +2129,11 @@ void RommApp3DS::launchRemoteStream() {
         hidScanInput();
         return !(hidKeysDown() & KEY_B);
     };
-    // Pause cover worker & free GPU cover textures before allocating MVD's 14MB linear heap
-    texCache_.setPaused(true);
+    // Wait for any in-flight cover download to stop & flush stale sockets before WebRTC ICE/DTLS + MVD!
+    texCache_.waitUntilIdle();
     texCache_.clearPending();
     texCache_.clearGpuCache();
+    http_.tryClosePersistentHandle();
     if (!stream_.start(api_, lp, err, onStreamProgress)) {
         texCache_.setPaused(false);
         api_.releaseStreamSession(claim.platform, false, claim.container, claim.claimedAt);
@@ -2227,7 +2231,15 @@ void RommApp3DS::run() {
         // Refresh system telemetry every 2 seconds (skip during active emulation so IPC doesn't jitter frame pacing)
         if (screen_ != AppScreen::Emulating && ++telemetryFrameCounter_ >= 120) {
             telemetryFrameCounter_ = 0;
+            bool wasConnected = telemetry_.wifiConnected;
             telemetry_ = Platform3DS::getTelemetry();
+            if (!telemetry_.wifiConnected) {
+                Platform3DS::ensureWifiConnectedAsync();
+            } else if (!wasConnected) {
+                // Wi-Fi just re-associated: flush stale keep-alive sockets & DNS cache
+                http_.tryClosePersistentHandle();
+                texCache_.resetHttpHandle();
+            }
         }
 
         if (toastFrames_ > 0) --toastFrames_;

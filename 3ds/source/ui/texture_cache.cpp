@@ -589,6 +589,10 @@ void TextureCache3DS::waitUntilIdle() {
     }
 }
 
+void TextureCache3DS::resetHttpHandle() {
+    workerHttp_.tryClosePersistentHandle();
+}
+
 void TextureCache3DS::clearPending() {
     LightLock_Lock(&queueLock_);
     pendingUrls_.clear();

@@ -42,6 +42,7 @@ public:
     void requestStop();
     void setPaused(bool paused);
     void waitUntilIdle();
+    void resetHttpHandle();
     void clearPending();
     void beginFrame();
     void flushDeferredDeletes();

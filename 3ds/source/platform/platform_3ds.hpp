@@ -44,6 +44,7 @@ public:
     static void exitServices();
 
     static SystemTelemetry getTelemetry();
+    static void ensureWifiConnectedAsync();
     static void setBottomBacklight(bool enabled);
     static bool isBottomDimmed();
     static bool isOld2ds();

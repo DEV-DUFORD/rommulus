@@ -28,6 +28,8 @@ bool gHas3dScreen = true;
 bool gSocInitialized = false;
 u32* gSocBuffer = nullptr;
 bool gIsNew3ds = false;
+Handle gAcReconnectEvent = 0;
+u64 gLastAcReconnectMs = 0;
 
 std::string toLowerExt(const std::string& name) {
     size_t dot = name.rfind('.');
@@ -485,6 +487,10 @@ void Platform3DS::exitServices() {
     }
     if (gSslcInitialized) { sslcExit(); gSslcInitialized = false; }
     if (gAmInitialized) { amExit(); gAmInitialized = false; }
+    if (gAcReconnectEvent) {
+        svcCloseHandle(gAcReconnectEvent);
+        gAcReconnectEvent = 0;
+    }
     if (gAcInitialized) { acExit(); gAcInitialized = false; }
     if (gPtmuInitialized) { ptmuExit(); gPtmuInitialized = false; }
     if (gSocInitialized) {
@@ -510,13 +516,50 @@ SystemTelemetry Platform3DS::getTelemetry() {
         if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&chg))) t.charging = (chg != 0);
     }
     if (gAcInitialized) {
-        u32 status = 0;
-        if (R_SUCCEEDED(ACU_GetWifiStatus(&status))) {
-            t.wifiConnected = (status != 0);
-            t.wifiStrength = static_cast<u8>(status > 3 ? 3 : status);
+        u32 connStatus = 0;
+        u32 apType = 0;
+        bool hasConn = (R_SUCCEEDED(ACU_GetStatus(&connStatus)) && connStatus == 3);
+        bool hasAp   = (R_SUCCEEDED(ACU_GetWifiStatus(&apType)) && apType != 0);
+        t.wifiConnected = hasConn || hasAp;
+        if (t.wifiConnected) {
+            u8 bars = osGetWifiStrength();
+            t.wifiStrength = (bars > 3) ? 3 : (bars == 0 ? 1 : bars);
+        } else {
+            t.wifiStrength = 0;
         }
     }
     return t;
+}
+
+void Platform3DS::ensureWifiConnectedAsync() {
+    if (!gAcInitialized) return;
+    u32 connStatus = 0;
+    if (R_SUCCEEDED(ACU_GetStatus(&connStatus)) && connStatus != 1) {
+        // 2 = already connecting, 3 = already connected
+        return;
+    }
+    u64 nowMs = osGetTime();
+    if (gLastAcReconnectMs != 0 && (nowMs - gLastAcReconnectMs) < 8000ULL) {
+        return;
+    }
+    gLastAcReconnectMs = nowMs;
+
+    if (!gAcReconnectEvent) {
+        if (R_FAILED(svcCreateEvent(&gAcReconnectEvent, RESET_ONESHOT))) {
+            gAcReconnectEvent = 0;
+            return;
+        }
+    } else {
+        svcClearEvent(gAcReconnectEvent);
+    }
+
+    acuConfig cfg{};
+    if (R_SUCCEEDED(ACU_CreateDefaultConfig(&cfg))) {
+        ACU_SetNetworkArea(&cfg, 2);
+        ACU_SetAllowApType(&cfg, static_cast<u8>(AC_AP_TYPE_SLOT1 | AC_AP_TYPE_SLOT2 | AC_AP_TYPE_SLOT3));
+        ACU_SetRequestEulaVersion(&cfg);
+        ACU_ConnectAsync(&cfg, gAcReconnectEvent);
+    }
 }
 
 bool Platform3DS::isBottomDimmed() {

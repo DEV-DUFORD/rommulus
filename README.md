@@ -5,7 +5,7 @@
 <h1 align="center">RomMulus</h1>
 
 <p align="center">
-  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
+  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Nintendo 3DS &amp; 2DS, Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
 </p>
 
 <p align="center">
@@ -40,21 +40,25 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 > [!NOTE]
 > RomMulus supports **iPhone &amp; iPad** (`iOS 16+` / `iPadOS 16+` Universal `arm64`, with an
 > optional **Apple Watch** `watchOS 10+` companion controller), **Apple TV** (`tvOS 17+`, `arm64`),
-> ARM-based **Android TV** devices and **Android phones/tablets/foldables** (`armeabi-v7a` and
-> `arm64-v8a`), **macOS Apple Silicon (`arm64`)** (self-contained `.dmg` / `RomMulus.app`),
-> **Windows x86_64** (self-contained installer `.exe` and portable `.zip`), and **Linux x86_64 /
-> Steam Deck** (Desktop Mode and Steam Game Mode via a self-contained AppImage). See
-> [`ios/README.md`](ios/README.md) for Apple platform details and
+> **Nintendo 3DS &amp; 2DS** (modded Old 3DS, Old 2DS, New 3DS, and New 2DS XL via a single
+> universal `.cia` / `.3dsx`), ARM-based **Android TV** devices and **Android
+> phones/tablets/foldables** (`armeabi-v7a` and `arm64-v8a`), **macOS Apple Silicon (`arm64`)**
+> (self-contained `.dmg` / `RomMulus.app`), **Windows x86_64** (self-contained installer `.exe` and
+> portable `.zip`), and **Linux x86_64 / Steam Deck** (Desktop Mode and Steam Game Mode via a
+> self-contained AppImage). See [`ios/README.md`](ios/README.md) for Apple platform details,
+> [`3ds/README.md`](3ds/README.md) for Nintendo 3DS/2DS details, and
 > [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution and GPU
 > notes.
 
 > [!IMPORTANT]
-> **Apple builds (`iPhone`, `iPad`, `Apple TV`, and `Apple Watch`) are currently in Preview**:
-> Because these platforms run on a brand-new native Swift/Metal codebase, initial `.ipa` preview
-> builds are published under the
-> [**`v0.5.2-beta-1` beta pre-release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)
-> rather than `Latest` while we gather testing feedback. Please grab the Apple `.ipa` artifacts from
-> that beta release and report any issues you hit!
+> **Apple (`iPhone`, `iPad`, `Apple TV`, `Apple Watch`) and Nintendo 3DS / 2DS builds are currently
+> in Preview**:
+> Because these platforms run on brand-new native codebases (Swift/Metal for Apple and C++17 /
+> PICA200 `citro3d` for Nintendo 3DS), preview builds are published under the
+> [**`v0.5.2-beta-3` beta pre-release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)
+> rather than `Latest` while we gather testing feedback ahead of graduating them out of preview in
+> `v0.6.0`. Please grab the Apple `.ipa` and Nintendo 3DS `.cia` / `.3dsx` artifacts from that beta
+> release and report any issues you hit!
 
 ## Screenshots
 
@@ -83,6 +87,12 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
     <td colspan="2" align="center">
       <img src="docs/images/watch-controller.webp" alt="Apple Watch Companion Controller — Connect, 90-degree Landscape Strap-Grip, and Floating D-Pad" /><br />
       <strong>Apple Watch Companion Controller</strong> — Optional standalone Bluetooth LE remote controller for iPhone &amp; iPad with 90° strap-grip layouts, Floating D-Pad, and live Player 1–4 port selection
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/nintendo-3ds.webp" alt="Nintendo 3DS and 2DS Native Port — Stereoscopic 3D Carousel, Direct 3DS/DS Install, and Dual-Screen Pause Menu" /><br />
+      <strong>Nintendo 3DS &amp; 2DS Native Port (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, and dual-screen gameplay pause deck
     </td>
   </tr>
 </table>
@@ -142,6 +152,22 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 > Wrist Detection → OFF**) and set **Display &amp; Brightness → Wake Duration → 70 Seconds** so
 > watchOS does not auto-lock the screen while you play.
 
+### Nintendo 3DS &amp; 2DS Native Port (Preview)
+- **Built for Dual Screens &amp; Stereoscopic 3D**: Top screen renders a hardware PICA200
+  (`citro3d`) **3D box-art showcase** with real stereoscopic depth driven by the physical 3D slider
+  and authentic North American retail case styling, while the bottom touchscreen hosts library
+  navigation, search, multi-select batch downloads, and an in-game **Pause / Quick Save / Fast
+  Forward / Dim Bottom LCD** companion deck.
+- **First-Class 3DS &amp; DS Support**: Install `.cia` and decrypted `.3ds` (on-the-fly NCSD→CIA)
+  games directly to your 3DS HOME Menu with automatic `ARCHIVE_USER_SAVEDATA` cloud save sync
+  (including opt-in Azahar `.saves.zip` compatibility), and install &amp; one-shot direct-boot
+  Nintendo DS ROMs via **TWiLight Menu++ / `nds-bootstrap`** with automatic `.sav` cloud sync.
+- **13 Built-in ARM11 Cores + New 3DS Remote Streaming**: Plays classic handheld and 8/16-bit
+  consoles natively at full speed on both Old 2DS/3DS (`gpSP` ARM JIT &amp; `Snes9x 2002`) and New
+  3DS/2DS XL (with optional `mGBA` / `Snes9x` toggles), plus hardware-accelerated `mvd:STD` H.264
+  WebRTC container streaming on New 3DS / New 2DS XL. See [`3ds/README.md`](3ds/README.md) for full
+  details.
+
 ### Cloud Saves, Controllers &amp; Library Browsing
 - **RomM 5.4+ Save Slots, Stream States &amp; Sync**: Durable, retryable save and autosave sync
   back to your RomM server with RomM 5.4+ **Save Slots** (`All`, `autosave`, server slots,
@@ -172,24 +198,26 @@ each with its own `VENDORING.md` and license record in
 (and Linux enablement details in
 [`docs/linux-support-manifest.md`](docs/linux-support-manifest.md)):
 
-| System | Vendored Core | iOS, iPadOS &amp; Apple TV (`arm64`) | Android (`armeabi-v7a`, `arm64-v8a`) &amp; macOS (`arm64`) | Windows &amp; Linux x86_64 / Steam Deck |
-| :--- | :--- | :---: | :---: | :---: |
-| Atari 2600 | Stella | ✅ | ✅ | ✅ |
-| Atari 7800 | ProSystem | ✅ | ✅ | ✅ |
-| Atari Lynx | Handy | ✅ | ✅ | ✅ |
-| Game Boy / Game Boy Color | Gambatte | ✅ | ✅ | ✅ |
-| Game Boy Advance | mGBA | ✅ | ✅ | ✅ |
-| NES / Famicom | FCEUmm | ✅ | ✅ | ✅ |
-| Super Nintendo (SNES) | Snes9x | ✅ | ✅ | ✅ |
-| Nintendo 64 | Mupen64Plus-Next | Stream | ✅ | ✅ |
-| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX | ✅ | ✅ | ✅ |
-| PlayStation | PCSX-ReARMed | Stream | ✅ | ✅ |
-| TurboGrafx-16 / PC Engine | Beetle PCE Fast | ✅ | ✅ | ✅ |
-| Neo Geo Pocket / Color | Beetle NeoPop | ✅ | ✅ | ✅ |
-| WonderSwan / Color | Beetle WonderSwan | ✅ | ✅ | ✅ |
-| GameCube | Dolphin | Stream | Stream | ✅ (Native + Stream) |
-| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream | ✅ (Native + Stream) |
-| **Wii, Dreamcast, PSP, 3DS &amp; more** | **RomM Container Streaming** | **Stream** | **Stream** | **Stream** |
+| System | Vendored Core | iOS, iPadOS &amp; Apple TV (`arm64`) | Nintendo 3DS / 2DS (`ARM11`) | Android (`armeabi-v7a`, `arm64-v8a`) &amp; macOS (`arm64`) | Windows &amp; Linux x86_64 / Steam Deck |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| Atari 2600 | Stella | ✅ | ✅ | ✅ | ✅ |
+| Atari 7800 | ProSystem | ✅ | ✅ | ✅ | ✅ |
+| Atari Lynx | Handy | ✅ | ✅ | ✅ | ✅ |
+| Game Boy / Game Boy Color | Gambatte | ✅ | ✅ | ✅ | ✅ |
+| Game Boy Advance | mGBA *(+ gpSP on 3DS)* | ✅ | ✅ | ✅ | ✅ |
+| NES / Famicom | FCEUmm | ✅ | ✅ | ✅ | ✅ |
+| Super Nintendo (SNES) | Snes9x *(+ Snes9x 2002 on 3DS)* | ✅ | ✅ | ✅ | ✅ |
+| Nintendo 64 | Mupen64Plus-Next | Stream | Stream *(N3DS)* | ✅ | ✅ |
+| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX | ✅ | ✅ | ✅ | ✅ |
+| PlayStation | PCSX-ReARMed | Stream | Stream *(N3DS)* | ✅ | ✅ |
+| TurboGrafx-16 / PC Engine | Beetle PCE Fast | ✅ | ✅ | ✅ | ✅ |
+| Neo Geo Pocket / Color | Beetle NeoPop | ✅ | ✅ | ✅ | ✅ |
+| WonderSwan / Color | Beetle WonderSwan | ✅ | ✅ | ✅ | ✅ |
+| Nintendo DS | TWiLight Menu++ (`nds-bootstrap`) | Stream | Install + Sync | Stream | Stream |
+| Nintendo 3DS | Native HOME Menu (`AM` + Save Sync) | Stream | Install + Sync | Stream | Stream |
+| GameCube | Dolphin | Stream | Stream *(N3DS)* | Stream | ✅ (Native + Stream) |
+| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream *(N3DS)* | Stream | ✅ (Native + Stream) |
+| **Wii, Dreamcast, PSP &amp; more** | **RomM Container Streaming** | **Stream** | **Stream *(N3DS)*** | **Stream** | **Stream** |
 
 > [!TIP]
 > Any system configured for remote container streaming on your RomM 5.1+ / 5.4+ server can be
@@ -204,24 +232,30 @@ Pre-built binaries are published on
 
 - **iPhone &amp; iPad (`iOS 16+` / `iPadOS 16+`, Universal `arm64` — *Preview*)**: Download
   `rommulus-0.5.2-ios-arm64.ipa` from the
-  [**`v0.5.2-beta-1` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)
+  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)
   and sideload with AltStore, SideStore, Sideloadly, or Xcode (bundles all 11 App Store-compliant
   non-JIT libretro cores, Metal rendering, multi-touch chording controls, full-app controller
   navigation, and `WKWebView` container streaming).
 - **Apple TV (`tvOS 17+`, `arm64` — *Preview*)**: Download `rommulus-0.5.2-tvos-arm64.ipa` from the
-  [**`v0.5.2-beta-1` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)
+  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)
   and sideload with Sideloadly or Xcode (bundles all 11 tvOS libretro cores plus native
   hardware-accelerated Metal WebRTC remote container streaming).
 - **Apple Watch Companion Controller (`watchOS 10+`, `arm64` — *Preview*)**: Embedded automatically
   inside the iOS/iPadOS build (and also published standalone as `rommulus-0.5.2-watchos-arm64.ipa`
   on the
-  [**`v0.5.2-beta-1` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-1)).
+  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)).
   Connects directly to RomMulus on iPhone or iPad over Bluetooth Low Energy once **Settings → Apple
   Watch Controller** is enabled, displaying a 90°-rotated landscape console-specific controller when
   a game launches (designed to be held sideways by the watch straps). **Tip for the best off-wrist
   experience:** temporarily disable **Wrist Detection** (**Watch Settings → Passcode → Wrist
   Detection → OFF**) so watchOS doesn't auto-lock the Watch when you take it off your wrist; see
   [`ios/README.md`](ios/README.md) for setup details.
+- **Nintendo 3DS &amp; 2DS (Modded Luma3DS, Universal `ARM11` — *Preview*)**: Download
+  `rommulus-0.5.2-3ds.cia` (recommended — install via FBI for full HOME Menu &amp; `AM` 3DS
+  game installation support) or `rommulus-0.5.2-3ds.3dsx` (Homebrew Launcher) from the
+  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3).
+  Works on Old 3DS, Old 2DS, New 3DS, and New 2DS XL; see [`3ds/README.md`](3ds/README.md) for
+  TWiLight Menu++ DS setup and DSP audio notes.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
@@ -280,6 +314,12 @@ as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
   WebRTC streaming), generate the Xcode project with `cd ios && xcodegen generate`, and build/package
   with `xcodebuild` and `./ios/scripts/package-ipa.sh` (see [`ios/README.md`](ios/README.md) and
   [`.github/workflows/ios-tvos.yml`](.github/workflows/ios-tvos.yml)).
+- **Nintendo 3DS &amp; 2DS (`ARM11`)**: On Linux x86_64, bootstrap `devkitARM`, DTLS-SRTP
+  `3ds-mbedtls`, `libwebpdecoder`, `makerom`, and `bannertool` via
+  `sudo ./3ds/scripts/setup-3ds-toolchain.sh`, then run `./3ds/scripts/build-3ds.sh` to run the
+  `3ds/core` host unit tests and build `3ds/dist/RomMulus.3dsx` and `3ds/dist/RomMulus.cia` (see
+  [`3ds/README.md`](3ds/README.md) and
+  [`.github/workflows/3ds-arm11.yml`](.github/workflows/3ds-arm11.yml)).
 - **Android**: `./gradlew assembleRelease` (NDK r27.2.12479018, CMake 3.22.1; the libretro cores
   build as pinned shared libraries for `armeabi-v7a` and `arm64-v8a`).
 - **macOS Apple Silicon desktop**: Build static SDL3, `rommulus_player`, `RomMulus` launcher, and
@@ -309,12 +349,14 @@ Maintainers can run the **Release builds** workflow
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) from the repository's Actions tab
 with a new `X.Y.Z` version. The workflow validates the version, builds the signed Android APK/AAB,
 the self-contained Linux x86_64 AppImage, the Windows x86_64 installer &amp; portable zip, the macOS
-Apple Silicon `.dmg`, the Universal iOS/iPadOS `.ipa`, the Apple TV `.ipa`, and the Apple Watch
-`.ipa` (all with SHA-256 checksums), commits and tags `vX.Y.Z`, and publishes
-`rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
-`rommulus-X.Y.Z-windows-x86_64-setup.exe`, `rommulus-X.Y.Z-windows-x86_64.zip`,
-`rommulus-X.Y.Z-macos-arm64.dmg`, `rommulus-X.Y.Z-ios-arm64.ipa`, `rommulus-X.Y.Z-tvos-arm64.ipa`,
-`rommulus-X.Y.Z-watchos-arm64.ipa`, and their `.sha256` checksum files to GitHub Releases. Upload
+Apple Silicon `.dmg`, the Universal iOS/iPadOS `.ipa`, the Apple TV `.ipa`, the Apple Watch `.ipa`,
+and the Universal Nintendo 3DS `.cia` &amp; `.3dsx` (all with SHA-256 checksums), commits and tags
+`vX.Y.Z`, and publishes `rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`,
+`rommulus-X.Y.Z-linux-x86_64.AppImage`, `rommulus-X.Y.Z-windows-x86_64-setup.exe`,
+`rommulus-X.Y.Z-windows-x86_64.zip`, `rommulus-X.Y.Z-macos-arm64.dmg`,
+`rommulus-X.Y.Z-ios-arm64.ipa`, `rommulus-X.Y.Z-tvos-arm64.ipa`,
+`rommulus-X.Y.Z-watchos-arm64.ipa`, `rommulus-X.Y.Z-3ds.cia`,
+`rommulus-X.Y.Z-3ds.3dsx`, and their `.sha256` checksum files to GitHub Releases. Upload
 the AAB to Google Play and use the APK for direct Android installation.
 
 ## Permissions
