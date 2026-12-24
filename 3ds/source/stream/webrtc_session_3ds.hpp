@@ -121,6 +121,8 @@ private:
     bool dtlsReady_ = false;
     std::deque<std::vector<uint8_t>> dtlsRxQueue_;
     LightLock dtlsWriteLock_{};
+    LightLock sctpLock_{};
+    LightLock rtcpSendLock_{};
 
     // Exported DTLS-SRTP keying material
     bool srtpKeysExported_ = false;

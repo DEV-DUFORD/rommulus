@@ -83,6 +83,8 @@ std::string ipv4ToString(uint32_t addrNetOrder) {
 
 WebRtcTransport3DS::WebRtcTransport3DS() : udpBuf_(8192) {
     LightLock_Init(&dtlsWriteLock_);
+    LightLock_Init(&sctpLock_);
+    LightLock_Init(&rtcpSendLock_);
 }
 
 WebRtcTransport3DS::~WebRtcTransport3DS() {
@@ -724,21 +726,31 @@ void WebRtcTransport3DS::sendDtlsPacket(const std::vector<uint8_t>& pkt) {
 }
 
 bool WebRtcTransport3DS::sendDataChannelText(const std::string& text) {
-    if (!dtlsReady_ || !sctp_.isChannelOpen()) return false;
+    if (!dtlsReady_) return false;
+    LightLock_Lock(&sctpLock_);
+    if (!sctp_.isChannelOpen()) {
+        LightLock_Unlock(&sctpLock_);
+        return false;
+    }
     auto pkt = sctp_.buildSendText(text);
+    LightLock_Unlock(&sctpLock_);
     if (pkt.empty()) return false;
     sendDtlsPacket(pkt);
     return true;
 }
 
 void WebRtcTransport3DS::sendPliKeyframeRequest() {
-    if (!dtlsReady_ || !hasPeerAddr_ || !srtpSend_.isReady()) return;
-    uint32_t mediaSsrc = offer_.videoSsrc != 0 ? offer_.videoSsrc : 0;
-    auto pli = webrtc::buildRtcpPli(localRtcpSsrc_, mediaSsrc);
-    auto srtcp = srtpSend_.protectRtcp(pli.data(), pli.size());
-    if (!srtcp.empty()) {
-        sendUdpTo(srtcp.data(), srtcp.size(), peerAddr_);
+    if (!dtlsReady_ || !hasPeerAddr_) return;
+    LightLock_Lock(&rtcpSendLock_);
+    if (srtpSend_.isReady()) {
+        uint32_t mediaSsrc = offer_.videoSsrc != 0 ? offer_.videoSsrc : 0;
+        auto pli = webrtc::buildRtcpPli(localRtcpSsrc_, mediaSsrc);
+        auto srtcp = srtpSend_.protectRtcp(pli.data(), pli.size());
+        if (!srtcp.empty()) {
+            sendUdpTo(srtcp.data(), srtcp.size(), peerAddr_);
+        }
     }
+    LightLock_Unlock(&rtcpSendLock_);
     lastPliMs_ = osGetTime();
 }
 
@@ -753,17 +765,23 @@ void WebRtcTransport3DS::pumpDtlsApplicationData() {
 
         std::vector<std::vector<uint8_t>> replies;
         std::vector<std::string> texts;
+        bool chanOpen = false;
+        uint16_t chanStreamId = 0;
+        LightLock_Lock(&sctpLock_);
         sctp_.onIncomingPacket(plain, static_cast<size_t>(n), replies, texts);
+        chanOpen = sctp_.isChannelOpen();
+        chanStreamId = sctp_.channelStreamId();
+        LightLock_Unlock(&sctpLock_);
         for (const auto& rep : replies) {
             sendDtlsPacket(rep);
         }
 
         // Once DataChannel opens, request configured resolution + limited-range CBR settings (host only)
-        if (sctp_.isChannelOpen() && !sentInitialSettings_) {
+        if (chanOpen && !sentInitialSettings_) {
             sentInitialSettings_ = true;
             sentFollowupSettings_ = false;
             dcOpenedMs_ = osGetTime();
-            logRtc("WebRTC DataChannel OPEN (stream=" + std::to_string(sctp_.channelStreamId()) + ")");
+            logRtc("WebRTC DataChannel OPEN (stream=" + std::to_string(chanStreamId) + ")");
             if (!isJoiner_) {
                 sendDataChannelText(streaming::buildSettingsCommand(
                     targetW_, targetH_, targetFps_, targetBitrateKbps_, true
@@ -783,22 +801,29 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
     if (nowMs - lastStunCheckMs_ >= 3000) {
         sendStunChecks();
     }
-    if (!sctp_.isAssociated() && (nowMs - lastSctpInitMs_) >= 500) {
+    bool assoc = false, chOpen = false;
+    std::vector<uint8_t> ctrlPkt;
+    LightLock_Lock(&sctpLock_);
+    assoc = sctp_.isAssociated();
+    chOpen = sctp_.isChannelOpen();
+    if (!assoc && (nowMs - lastSctpInitMs_) >= 500) {
         lastSctpInitMs_ = nowMs;
-        auto initPkt = sctp_.buildInit();
-        sendDtlsPacket(initPkt);
-    } else if (sctp_.isAssociated() && !sctp_.isChannelOpen()) {
+        ctrlPkt = sctp_.buildInit();
+    } else if (assoc && !chOpen) {
         if (sctpAssociatedMs_ == 0) {
             sctpAssociatedMs_ = nowMs;
         } else if (nowMs - sctpAssociatedMs_ >= 1000) {
             sctpAssociatedMs_ = nowMs;
-            auto openPkt = sctp_.buildOpenChannel(0, "input");
-            sendDtlsPacket(openPkt);
+            ctrlPkt = sctp_.buildOpenChannel(0, "input");
         }
+    }
+    LightLock_Unlock(&sctpLock_);
+    if (!ctrlPkt.empty()) {
+        sendDtlsPacket(ctrlPkt);
     }
     // Re-send SETTINGS + RESIZE + PLI once ~1.5s after DataChannel open (host only) so Selkies
     // reliably applies limited-range color (`video_fullcolor: false`) + exact WxH/bitrate!
-    if (sentInitialSettings_ && !sentFollowupSettings_ && sctp_.isChannelOpen() &&
+    if (sentInitialSettings_ && !sentFollowupSettings_ && chOpen &&
         dcOpenedMs_ != 0 && (nowMs - dcOpenedMs_) >= 1500) {
         sentFollowupSettings_ = true;
         if (!isJoiner_) {
@@ -809,10 +834,14 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
         }
         sendPliKeyframeRequest();
     }
-    if (nowMs - lastRrMs_ >= 1000 && hasPeerAddr_ && srtpSend_.isReady()) {
-        auto rr = webrtc::buildRtcpReceiverReport(localRtcpSsrc_, offer_.videoSsrc, highestVideoSeq_);
-        auto srtcp = srtpSend_.protectRtcp(rr.data(), rr.size());
-        if (!srtcp.empty()) sendUdpTo(srtcp.data(), srtcp.size(), peerAddr_);
+    if (nowMs - lastRrMs_ >= 1000 && hasPeerAddr_) {
+        LightLock_Lock(&rtcpSendLock_);
+        if (srtpSend_.isReady()) {
+            auto rr = webrtc::buildRtcpReceiverReport(localRtcpSsrc_, offer_.videoSsrc, highestVideoSeq_);
+            auto srtcp = srtpSend_.protectRtcp(rr.data(), rr.size());
+            if (!srtcp.empty()) sendUdpTo(srtcp.data(), srtcp.size(), peerAddr_);
+        }
+        LightLock_Unlock(&rtcpSendLock_);
         if (roomWs_.isConnected()) {
             roomWs_.recvMessage(0);
         }

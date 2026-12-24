@@ -171,10 +171,22 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
         }
     }
     // If both a slotted op and an unslotted op (e.g. Azahar streaming save) exist,
-    // pick whichever has the newer server timestamp so cross-device saves always advance!
+    // only allow the unslotted op to override exactOp for the default autosave slot
+    // when exactOp is not an Upload/Conflict and the unslotted cloud save is strictly
+    // newer than both exactOp and our local save (and differs in content hash).
     const SyncOperation* chosenOp = exactOp;
-    if (!chosenOp || (unslottedOp && isNewerOp(*unslottedOp, *chosenOp))) {
+    if (!chosenOp) {
         chosenOp = unslottedOp;
+    } else if (unslottedOp && targetSlot == kDefaultSaveSlot &&
+               (exactOp->action == SyncAction::Download || exactOp->action == SyncAction::Noop) &&
+               isNewerOp(*unslottedOp, *exactOp)) {
+        std::string uKey = isoTimestampKey(unslottedOp->serverUpdatedAt);
+        std::string lKey = isoTimestampKey(localUpdatedAtIso);
+        bool hashDiffers = (!hasLocal || unslottedOp->serverContentHash.empty() || unslottedOp->serverContentHash != localMd5);
+        bool newerThanLocal = (!hasLocal || lKey.empty() || lKey.rfind("1970-01-01", 0) == 0 || (!uKey.empty() && uKey > lKey));
+        if (hashDiffers && newerThanLocal) {
+            chosenOp = unslottedOp;
+        }
     }
 
     int completed = 0;
@@ -372,9 +384,9 @@ SaveSyncOutcome SaveSyncCoordinator::pushSaveFile(
     }
 
     std::string md5 = Md5Hasher::hashHex(bytes.data(), bytes.size());
+    auto prevReplica = storage_.findSaveReplica(romId, targetSlot);
     if (skipIfUnchanged) {
-        auto existing = storage_.findSaveReplica(romId, targetSlot);
-        if (existing && !existing->pendingUpload && existing->contentMd5 == md5 && existing->serverSaveId > 0) {
+        if (prevReplica && !prevReplica->pendingUpload && prevReplica->contentMd5 == md5 && prevReplica->serverSaveId > 0) {
             outcome.status = SaveSyncOutcomeStatus::SyncedUpToDate;
             outcome.message = "Save unchanged";
             return outcome;
@@ -387,15 +399,21 @@ SaveSyncOutcome SaveSyncCoordinator::pushSaveFile(
         sessionId, true, md5, autocleanup, 5
     );
     if (!up.success) {
+        // Preserve known serverSaveId/serverContentHash from the prior synced replica so
+        // conflict detection stays active if another device updates the cloud save while offline!
         SaveReplicaRecord pending;
         pending.romId = romId;
         pending.slot = targetSlot;
         pending.emulator = emulatorTag;
         pending.localPath = localFilePath;
-        pending.fileName = uploadFileName;
+        pending.fileName = (prevReplica && !prevReplica->fileName.empty()) ? prevReplica->fileName : uploadFileName;
         pending.contentMd5 = md5;
         pending.fileSizeBytes = static_cast<int64_t>(bytes.size());
         pending.updatedAtIso = StorageManager::currentIso8601Utc();
+        if (prevReplica) {
+            pending.serverSaveId = prevReplica->serverSaveId;
+            pending.serverContentHash = prevReplica->serverContentHash;
+        }
         pending.pendingUpload = true;
         storage_.upsertSaveReplica(pending);
 

@@ -11,6 +11,7 @@
 #include <list>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace romm3ds {
@@ -40,7 +41,10 @@ public:
     void stopWorker();
     void requestStop();
     void setPaused(bool paused);
+    void waitUntilIdle();
     void clearPending();
+    void beginFrame();
+    void flushDeferredDeletes();
     void setMaxTextures(size_t maxTex) { maxTextures_ = maxTex; }
     void configureAuth(const std::string& origin, const std::string& bearerToken, const std::string& sessionCookie);
 
@@ -93,8 +97,9 @@ private:
     bool decodeImageFile(const std::string& filePath, DecodedBitmap& out);
     bool uploadBitmap(const DecodedBitmap& bmp, CachedTexture& outTex);
     void evictIfNeeded();
-    void evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug = {});
+    void evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug = {}, bool deferTexDelete = false);
     void touchPlatformTex(const std::string& key, const std::string& protectPlatformSlug);
+    void deleteOrDeferTex(C3D_Tex& tex, bool defer);
 
     RommApiClient& api_;
     CurlHttpClient workerHttp_;
@@ -110,6 +115,8 @@ private:
     CachedTexture whiteTex_;
     std::unordered_map<std::string, CachedTexture> platformTexCache_;
     std::list<std::string> platformTexOrder_;
+    std::unordered_set<const CachedTexture*> pinnedFrameTex_;
+    std::vector<C3D_Tex> deferredDeletes_;
 
     // Background fetch/decode queue (protected by LightLock)
     LightLock queueLock_{};
@@ -117,6 +124,10 @@ private:
     Thread workerThread_ = nullptr;
     volatile bool shutdown_ = false;
     volatile bool paused_ = false;
+    std::string pendingAuthOrigin_;
+    std::string pendingAuthBearer_;
+    std::string pendingAuthCookie_;
+    bool pendingAuthDirty_ = false;
     std::list<std::string> pendingUrls_;
     std::string activeWorkerUrl_;
     std::unordered_map<std::string, int> failedCount_;

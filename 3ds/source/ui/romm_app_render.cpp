@@ -206,16 +206,23 @@ void RommApp3DS::drawProgressOverlayFrame(
         }
     };
 
-    // Top Screen progress showcase
-    C2D_TargetClear(topLeft_, pal.nightHi.toC2D());
-    C2D_SceneBegin(topLeft_);
-    C2D_DrawRectangle(0, 0, 0.0f, 400, 240,
-                      pal.nightHi.toC2D(), pal.stageHi.toC2D(),
-                      pal.nightLo.toC2D(), pal.stageLo.toC2D());
-    drawTextCentered(200, 56, 0.5f, 0.72f, pal.romm200, "RomMulus 3DS");
-    drawTextCentered(200, 96, 0.5f, 0.54f, pal.textPrimary, truncateText(title, 40));
-    drawTextCentered(200, 122, 0.5f, 0.46f, pal.textSecondary, truncateText(stage, 48));
-    drawSpinner(200.0f, 174.0f, 14.0f);
+    // Top Screen progress showcase (render both eyes when stereo 3D is active so right eye never freezes!)
+    auto drawTopProgress = [&](C3D_RenderTarget* tgt) {
+        C2D_TargetClear(tgt, pal.nightHi.toC2D());
+        C2D_SceneBegin(tgt);
+        C2D_DrawRectangle(0, 0, 0.0f, 400, 240,
+                          pal.nightHi.toC2D(), pal.stageHi.toC2D(),
+                          pal.nightLo.toC2D(), pal.stageLo.toC2D());
+        drawTextCentered(200, 56, 0.5f, 0.72f, pal.romm200, "RomMulus 3DS");
+        drawTextCentered(200, 96, 0.5f, 0.54f, pal.textPrimary, truncateText(title, 40));
+        drawTextCentered(200, 122, 0.5f, 0.46f, pal.textSecondary, truncateText(stage, 48));
+        drawSpinner(200.0f, 174.0f, 14.0f);
+    };
+    drawTopProgress(topLeft_);
+    if (topRight_ && !topWideMode_ && Platform3DS::has3dScreen() &&
+        settings_.video.enableStereo3dUi && osGet3DSliderState() > 0.01f) {
+        drawTopProgress(topRight_);
+    }
 
     // Bottom Screen progress bar + spinner + cancel hint
     C2D_TargetClear(bottom_, pal.nightLo.toC2D());
@@ -259,6 +266,7 @@ void RommApp3DS::renderFrame(bool nonBlocking) {
 
     if (sFrameLogCount < 2) logFrame(sFrameLogCount == 0 ? "7:f1_begin" : "11:f2_begin");
 
+    texCache_.beginFrame();
     if (!C3D_FrameBegin(nonBlocking ? C3D_FRAME_NONBLOCK : C3D_FRAME_SYNCDRAW)) {
         return; // GPU busy with prior frame — skip display submit and keep CPU emulating at 100%!
     }
@@ -790,10 +798,6 @@ void RommApp3DS::renderTopGameDetail3D(C3D_RenderTarget* target, float iod) {
                          "Screenshot " + std::to_string(screenshotIdx_ + 1) + "/" + std::to_string(detail_.screenshotUrls.size()) +
                          "  |  X: Next  |  Y: Back to 3D Box");
         return;
-    }
-
-    if (boxAutoSpin_) {
-        boxRotY_ += 0.012f;
     }
 
     // Queue side -> back -> front LAST so LIFO always downloads the front cover first!
@@ -1460,11 +1464,20 @@ void RommApp3DS::renderBottomModal() {
     auto pal = paletteForTheme(settings_.theme);
 
     if (modal_ == ActiveModal::SavePicker) {
-        drawText(10, 8, 0.5f, 0.48f, pal.romm200, "Choose Save  (B: Back)");
+        constexpr int kVisible = 7;
         int totalRows = 2 + static_cast<int>(detailServerSaves_.size());
-        for (int i = 0; i < std::min(totalRows, 7); ++i) {
+        if (savePickerSel_ < savePickerScroll_) savePickerScroll_ = savePickerSel_;
+        if (savePickerSel_ >= savePickerScroll_ + kVisible) savePickerScroll_ = savePickerSel_ - kVisible + 1;
+        drawText(10, 8, 0.5f, 0.48f, pal.romm200, "Choose Save  (B: Back)");
+        if (totalRows > kVisible) {
+            char ind[24];
+            std::snprintf(ind, sizeof(ind), "%d/%d", savePickerSel_ + 1, totalRows);
+            drawText(272, 10, 0.5f, 0.36f, pal.textSecondary, ind);
+        }
+        for (int vi = 0; vi < kVisible && savePickerScroll_ + vi < totalRows; ++vi) {
+            int i = savePickerScroll_ + vi;
             bool sel = (i == savePickerSel_);
-            float y = 34.0f + i * 28.0f;
+            float y = 34.0f + vi * 28.0f;
             C2D_DrawRectSolid(10, y, 0.3f, 300, 25, (sel ? pal.romm600 : pal.cardSurface()).toC2D());
             std::string label;
             if (i == 0) label = "Latest Synced Save (Recommended)";

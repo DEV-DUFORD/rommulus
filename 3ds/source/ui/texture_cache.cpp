@@ -126,6 +126,9 @@ bool decodePngRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgb
         png_destroy_read_struct(&png, nullptr, nullptr);
         return false;
     }
+    // Declare C++ containers BEFORE setjmp so longjmp never bypasses destructors (avoids UB/leaks)!
+    std::vector<uint8_t> rowBuf;
+    std::vector<png_bytep> rows;
     if (setjmp(png_jmpbuf(png))) {
         png_destroy_read_struct(&png, &info, nullptr);
         return false;
@@ -168,7 +171,7 @@ bool decodePngRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgb
         h = std::max(1, static_cast<int>(srcH * scale));
         outRgba.assign(static_cast<size_t>(w) * h * 4, 0);
 
-        std::vector<uint8_t> rowBuf(static_cast<size_t>(srcW) * 4);
+        rowBuf.resize(static_cast<size_t>(srcW) * 4);
         int nextDstY = 0;
         for (int sy = 0; sy < srcH; ++sy) {
             png_read_row(png, rowBuf.data(), nullptr);
@@ -199,7 +202,7 @@ bool decodePngRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgb
     w = srcW;
     h = srcH;
     outRgba.resize(static_cast<size_t>(w) * h * 4);
-    std::vector<png_bytep> rows(static_cast<size_t>(h));
+    rows.resize(static_cast<size_t>(h));
     for (int y = 0; y < h; ++y) rows[y] = outRgba.data() + static_cast<size_t>(y) * w * 4;
     png_read_image(png, rows.data());
     png_destroy_read_struct(&png, &info, nullptr);
@@ -222,6 +225,7 @@ bool decodeJpegRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRg
     JpegErrMgr jerr{};
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = jpegErrExit;
+    std::vector<uint8_t> rowBuf;
     if (setjmp(jerr.setjmpBuf)) {
         jpeg_destroy_decompress(&cinfo);
         return false;
@@ -255,7 +259,7 @@ bool decodeJpegRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRg
     }
 
     outRgba.resize(static_cast<size_t>(w) * h * 4);
-    std::vector<uint8_t> rowBuf(static_cast<size_t>(w) * 3);
+    rowBuf.resize(static_cast<size_t>(w) * 3);
     while (cinfo.output_scanline < cinfo.output_height) {
         int y = static_cast<int>(cinfo.output_scanline);
         JSAMPROW rowPtr = rowBuf.data();
@@ -290,6 +294,8 @@ bool decodePngFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, i
         std::fclose(fp);
         return false;
     }
+    std::vector<uint8_t> rowBuf;
+    std::vector<png_bytep> rows;
     if (setjmp(png_jmpbuf(png))) {
         png_destroy_read_struct(&png, &info, nullptr);
         std::fclose(fp);
@@ -332,7 +338,7 @@ bool decodePngFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, i
         h = std::max(1, static_cast<int>(srcH * scale));
         outRgba.assign(static_cast<size_t>(w) * h * 4, 0);
 
-        std::vector<uint8_t> rowBuf(static_cast<size_t>(srcW) * 4);
+        rowBuf.resize(static_cast<size_t>(srcW) * 4);
         int nextDstY = 0;
         for (int sy = 0; sy < srcH; ++sy) {
             png_read_row(png, rowBuf.data(), nullptr);
@@ -364,7 +370,7 @@ bool decodePngFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, i
     w = srcW;
     h = srcH;
     outRgba.resize(static_cast<size_t>(w) * h * 4);
-    std::vector<png_bytep> rows(static_cast<size_t>(h));
+    rows.resize(static_cast<size_t>(h));
     for (int y = 0; y < h; ++y) rows[y] = outRgba.data() + static_cast<size_t>(y) * w * 4;
     png_read_image(png, rows.data());
     png_destroy_read_struct(&png, &info, nullptr);
@@ -386,6 +392,7 @@ bool decodeJpegFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, 
     JpegErrMgr jerr{};
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = jpegErrExit;
+    std::vector<uint8_t> rowBuf;
     if (setjmp(jerr.setjmpBuf)) {
         jpeg_destroy_decompress(&cinfo);
         std::fclose(fp);
@@ -421,7 +428,7 @@ bool decodeJpegFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, 
     }
 
     outRgba.resize(static_cast<size_t>(w) * h * 4);
-    std::vector<uint8_t> rowBuf(static_cast<size_t>(w) * 3);
+    rowBuf.resize(static_cast<size_t>(w) * 3);
     while (cinfo.output_scanline < cinfo.output_height) {
         int y = static_cast<int>(cinfo.output_scanline);
         JSAMPROW rowPtr = rowBuf.data();
@@ -517,9 +524,10 @@ TextureCache3DS::TextureCache3DS(RommApiClient& api, StorageManager& storage, si
 
 void TextureCache3DS::configureAuth(const std::string& origin, const std::string& bearerToken, const std::string& sessionCookie) {
     LightLock_Lock(&queueLock_);
-    workerApi_.setOrigin(origin);
-    workerHttp_.setBearerToken(bearerToken);
-    workerHttp_.setSessionCookie(sessionCookie);
+    pendingAuthOrigin_ = origin;
+    pendingAuthBearer_ = bearerToken;
+    pendingAuthCookie_ = sessionCookie;
+    pendingAuthDirty_ = true;
     LightLock_Unlock(&queueLock_);
 }
 
@@ -563,7 +571,21 @@ void TextureCache3DS::stopWorker() {
 void TextureCache3DS::setPaused(bool paused) {
     paused_ = paused;
     if (!paused) {
+        workerHttp_.clearAbort();
         LightEvent_Signal(&queueEvent_);
+    }
+}
+
+void TextureCache3DS::waitUntilIdle() {
+    paused_ = true;
+    workerHttp_.requestAbort();
+    LightEvent_Signal(&queueEvent_);
+    for (int i = 0; i < 300; ++i) {
+        LightLock_Lock(&queueLock_);
+        bool idle = activeWorkerUrl_.empty();
+        LightLock_Unlock(&queueLock_);
+        if (idle) break;
+        svcSleepThread(10000000LL); // 10ms
     }
 }
 
@@ -573,19 +595,40 @@ void TextureCache3DS::clearPending() {
     LightLock_Unlock(&queueLock_);
 }
 
+void TextureCache3DS::beginFrame() {
+    pinnedFrameTex_.clear();
+    flushDeferredDeletes();
+}
+
+void TextureCache3DS::flushDeferredDeletes() {
+    if (deferredDeletes_.empty()) return;
+    C3D_FrameSync();
+    for (auto& t : deferredDeletes_) {
+        C3D_TexDelete(&t);
+    }
+    deferredDeletes_.clear();
+}
+
+void TextureCache3DS::deleteOrDeferTex(C3D_Tex& tex, bool defer) {
+    if (defer) {
+        deferredDeletes_.push_back(tex);
+        tex = C3D_Tex{};
+    } else {
+        C3D_TexDelete(&tex);
+    }
+}
+
 TextureCache3DS::~TextureCache3DS() {
     stopWorker();
     clearGpuCache();
-    for (auto& kv : platformTexCache_) {
-        if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
-    }
-    platformTexCache_.clear();
-    platformTexOrder_.clear();
+    flushDeferredDeletes();
     if (fallbackTex_.valid) C3D_TexDelete(&fallbackTex_.tex);
     if (whiteTex_.valid) C3D_TexDelete(&whiteTex_.tex);
 }
 
 void TextureCache3DS::clearGpuCache() {
+    pinnedFrameTex_.clear();
+    flushDeferredDeletes();
     for (auto& kv : cache_) {
         if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
     }
@@ -1105,6 +1148,7 @@ const CachedTexture& TextureCache3DS::platformFrontTexture(const std::string& pl
     auto it = platformTexCache_.find(key);
     if (it != platformTexCache_.end() && it->second.valid) {
         touchPlatformTex(key, canon);
+        pinnedFrameTex_.insert(&it->second);
         return it->second;
     }
 
@@ -1136,11 +1180,12 @@ const CachedTexture& TextureCache3DS::platformFrontTexture(const std::string& pl
     bmp.hasPrimaryColor = true;
     bmp.ok = true;
     touchPlatformTex(key, canon);
-    evictForLinearSpace(bmp.tiledPixels.size(), canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon, true);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
     slot.image.subtex = &slot.subtex;
+    pinnedFrameTex_.insert(&slot);
     return slot;
 }
 
@@ -1150,6 +1195,7 @@ const CachedTexture& TextureCache3DS::platformSpineTexture(const std::string& pl
     auto it = platformTexCache_.find(key);
     if (it != platformTexCache_.end() && it->second.valid) {
         touchPlatformTex(key, canon);
+        pinnedFrameTex_.insert(&it->second);
         return it->second;
     }
 
@@ -1212,11 +1258,12 @@ const CachedTexture& TextureCache3DS::platformSpineTexture(const std::string& pl
     swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
     bmp.ok = true;
     touchPlatformTex(key, canon);
-    evictForLinearSpace(bmp.tiledPixels.size(), canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon, true);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
     slot.image.subtex = &slot.subtex;
+    pinnedFrameTex_.insert(&slot);
     return slot;
 }
 
@@ -1226,6 +1273,7 @@ const CachedTexture& TextureCache3DS::platformBackTexture(const std::string& pla
     auto it = platformTexCache_.find(key);
     if (it != platformTexCache_.end() && it->second.valid) {
         touchPlatformTex(key, canon);
+        pinnedFrameTex_.insert(&it->second);
         return it->second;
     }
 
@@ -1310,11 +1358,12 @@ const CachedTexture& TextureCache3DS::platformBackTexture(const std::string& pla
     swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
     bmp.ok = true;
     touchPlatformTex(key, canon);
-    evictForLinearSpace(bmp.tiledPixels.size(), canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon, true);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
     slot.image.subtex = &slot.subtex;
+    pinnedFrameTex_.insert(&slot);
     return slot;
 }
 
@@ -1324,6 +1373,7 @@ const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& pla
     auto it = platformTexCache_.find(key);
     if (it != platformTexCache_.end() && it->second.valid) {
         touchPlatformTex(key, canon);
+        pinnedFrameTex_.insert(&it->second);
         return it->second;
     }
 
@@ -1366,11 +1416,12 @@ const CachedTexture& TextureCache3DS::platformEdgeTexture(const std::string& pla
     swizzleRgbaToPica(rgba.data(), w, h, w, h, bmp.tiledPixels);
     bmp.ok = true;
     touchPlatformTex(key, canon);
-    evictForLinearSpace(bmp.tiledPixels.size(), canon);
+    evictForLinearSpace(bmp.tiledPixels.size(), canon, true);
     CachedTexture& slot = platformTexCache_[key];
     uploadBitmap(bmp, slot);
     slot.image.tex = &slot.tex;
     slot.image.subtex = &slot.subtex;
+    pinnedFrameTex_.insert(&slot);
     return slot;
 }
 
@@ -1380,7 +1431,7 @@ void TextureCache3DS::touchPlatformTex(const std::string& key, const std::string
     const size_t maxPlatTex = (maxTextures_ <= 16) ? 16u : 64u;
     const std::string protectSuffix = ":" + protectPlatformSlug;
     while (platformTexCache_.size() > maxPlatTex && !platformTexOrder_.empty()) {
-        // Evict oldest platform texture not belonging to the currently rendering platform
+        // Evict oldest platform texture not belonging to the currently rendering platform or pinned this frame
         bool evicted = false;
         for (auto rit = platformTexOrder_.rbegin(); rit != platformTexOrder_.rend(); ++rit) {
             const std::string& cand = *rit;
@@ -1391,7 +1442,8 @@ void TextureCache3DS::touchPlatformTex(const std::string& key, const std::string
             }
             auto it = platformTexCache_.find(cand);
             if (it != platformTexCache_.end()) {
-                if (it->second.valid) C3D_TexDelete(&it->second.tex);
+                if (pinnedFrameTex_.count(&it->second) > 0) continue;
+                if (it->second.valid) deleteOrDeferTex(it->second.tex, true);
                 platformTexCache_.erase(it);
             }
             platformTexOrder_.erase(std::next(rit).base());
@@ -1402,17 +1454,26 @@ void TextureCache3DS::touchPlatformTex(const std::string& key, const std::string
     }
 }
 
-void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug) {
+void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug, bool deferTexDelete) {
     const size_t targetFree = neededBytes + 256u * 1024u;
     while (linearSpaceFree() < targetFree && !lruOrder_.empty()) {
-        std::string victim = lruOrder_.back();
-        lruOrder_.pop_back();
-        lruMap_.erase(victim);
-        auto it = cache_.find(victim);
-        if (it != cache_.end()) {
-            if (it->second.valid) C3D_TexDelete(&it->second.tex);
-            cache_.erase(it);
+        bool evicted = false;
+        for (auto rit = lruOrder_.rbegin(); rit != lruOrder_.rend(); ++rit) {
+            const std::string& victim = *rit;
+            auto it = cache_.find(victim);
+            if (it != cache_.end() && pinnedFrameTex_.count(&it->second) > 0) {
+                continue; // Never invalidate a CachedTexture* held by the active frame!
+            }
+            if (it != cache_.end()) {
+                if (it->second.valid) deleteOrDeferTex(it->second.tex, deferTexDelete);
+                cache_.erase(it);
+            }
+            lruMap_.erase(victim);
+            lruOrder_.erase(std::next(rit).base());
+            evicted = true;
+            break;
         }
+        if (!evicted) break;
     }
     if (linearSpaceFree() < targetFree && !platformTexOrder_.empty()) {
         const std::string protectSuffix = ":" + protectPlatformSlug;
@@ -1426,7 +1487,8 @@ void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string&
                 }
                 auto it = platformTexCache_.find(cand);
                 if (it != platformTexCache_.end()) {
-                    if (it->second.valid) C3D_TexDelete(&it->second.tex);
+                    if (pinnedFrameTex_.count(&it->second) > 0) continue;
+                    if (it->second.valid) deleteOrDeferTex(it->second.tex, deferTexDelete);
                     platformTexCache_.erase(it);
                 }
                 platformTexOrder_.erase(std::next(rit).base());
@@ -1457,6 +1519,7 @@ const CachedTexture* TextureCache3DS::getIfCached(const std::string& url) {
         lruOrder_.push_front(url);
         lruIt->second = lruOrder_.begin();
     }
+    pinnedFrameTex_.insert(&it->second);
     return &it->second;
 }
 
@@ -1491,6 +1554,7 @@ const CachedTexture* TextureCache3DS::getOrQueue(const std::string& url) {
             lruOrder_.push_front(url);
             lruIt->second = lruOrder_.begin();
         }
+        pinnedFrameTex_.insert(&it->second);
         return &it->second;
     }
 
@@ -1944,13 +2008,28 @@ void TextureCache3DS::workerThreadMain(void* arg) {
             continue;
         }
         std::string nextUrl;
+        bool applyAuth = false;
+        std::string authOrigin, authBearer, authCookie;
         LightLock_Lock(&self->queueLock_);
+        if (self->pendingAuthDirty_) {
+            authOrigin = self->pendingAuthOrigin_;
+            authBearer = self->pendingAuthBearer_;
+            authCookie = self->pendingAuthCookie_;
+            self->pendingAuthDirty_ = false;
+            applyAuth = true;
+        }
         if (!self->pendingUrls_.empty()) {
             nextUrl = std::move(self->pendingUrls_.front());
             self->pendingUrls_.pop_front();
             self->activeWorkerUrl_ = nextUrl;
         }
         LightLock_Unlock(&self->queueLock_);
+
+        if (applyAuth) {
+            self->workerApi_.setOrigin(authOrigin);
+            self->workerHttp_.setBearerToken(authBearer);
+            self->workerHttp_.setSessionCookie(authCookie);
+        }
 
         if (nextUrl.empty()) {
             LightEvent_WaitTimeout(&self->queueEvent_, 100000000LL); // 100ms

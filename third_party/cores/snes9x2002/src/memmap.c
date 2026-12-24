@@ -254,7 +254,11 @@ void MemoryDeinit ()
     }
     if (Memory.ROM)
     {
-	Memory.ROM -= 0x8000;
+	if (Memory.FillRAM != NULL)
+	{
+	    Memory.ROM -= 0x8000;
+	    Memory.FillRAM = NULL;
+	}
 	free ((char *) Memory.ROM);
 	Memory.ROM = NULL;
     }

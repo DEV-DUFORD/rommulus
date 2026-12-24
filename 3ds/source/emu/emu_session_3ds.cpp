@@ -211,7 +211,12 @@ bool EmuSession3DS::start(const EmuLaunchConfig& config, std::string& errorOut) 
     const bool useDirectPath = sysInfo.need_fullpath || (config_.coreId == "mgba");
     if (!useDirectPath) {
         if (!StorageManager::readFileBytes(config_.romPath, romMemory_) || romMemory_.empty()) {
+            romMemory_.clear();
+            romMemory_.shrink_to_fit();
+            audioBuffStatusCb_ = nullptr;
             core_->retro_deinit();
+            core_ = nullptr;
+            releaseVideoTexture();
             gActiveSession = nullptr;
             errorOut = "Failed to read ROM file: " + config_.romPath;
             return false;
@@ -222,7 +227,11 @@ bool EmuSession3DS::start(const EmuLaunchConfig& config, std::string& errorOut) 
 
     if (!core_->retro_load_game(&gameInfo)) {
         romMemory_.clear();
+        romMemory_.shrink_to_fit();
+        audioBuffStatusCb_ = nullptr;
         core_->retro_deinit();
+        core_ = nullptr;
+        releaseVideoTexture();
         gActiveSession = nullptr;
         errorOut = "Core failed to load ROM (" + config_.coreId + ")";
         return false;

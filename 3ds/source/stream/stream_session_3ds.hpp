@@ -152,7 +152,8 @@ private:
     u64 fpsWindowStartMs_ = 0;
     uint32_t fpsWindowFrames_ = 0;
     float fps_ = 0.0f;
-    LightLock statusLock_{};
+    mutable LightLock statusLock_{};
+    CurlHttpClient hbHttp_;
     std::string statusText_ = "Connecting...";
 };
 

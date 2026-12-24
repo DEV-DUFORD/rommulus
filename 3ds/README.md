@@ -55,11 +55,14 @@ Native Nintendo 3DS / 2DS (`Old 3DS / 2DS` & `New 3DS / New 2DS XL`) client for 
 
 ## Building from Source
 
-Prerequisites: `devkitARM`, `libctru`, `citro2d`, `citro3d`, `3ds-curl`, `3ds-mbedtls` (built with `MBEDTLS_SSL_DTLS_SRTP`, `MBEDTLS_X509_CRT_WRITE_C`, `MBEDTLS_X509_CREATE_C`, `MBEDTLS_PK_WRITE_C`, `MBEDTLS_ASN1_WRITE_C`), `3ds-libopus`, `3ds-libarchive`, `3ds-libpng`, `3ds-libjpeg-turbo`, `3ds-zlib`, `cmake`, `ninja`, `python3`, plus `bannertool` and `makerom` for `.cia` packaging.
+On Linux x86_64, you can bootstrap the complete `devkitARM` + `3ds-mbedtls` (DTLS-SRTP) + `libwebpdecoder` + `makerom` + `bannertool` toolchain automatically with:
 
 ```bash
+sudo ./3ds/scripts/setup-3ds-toolchain.sh
 ./3ds/scripts/build-3ds.sh
 ```
+
+Manual prerequisites: `devkitARM`, `libctru`, `citro2d`, `citro3d`, `3ds-curl`, `3ds-mbedtls` 2.28.8 (with devkitPro's 3DS patch plus `MBEDTLS_ENTROPY_HARDWARE_ALT`, `MBEDTLS_NO_PLATFORM_ENTROPY`, `MBEDTLS_CMAC_C`, `MBEDTLS_SSL_DTLS_SRTP`, `MBEDTLS_X509_CRT_WRITE_C`, `MBEDTLS_X509_CREATE_C`, `MBEDTLS_PK_WRITE_C`, `MBEDTLS_ASN1_WRITE_C`), `libwebpdecoder` 1.4.0 (`-lwebpdecoder`), `3ds-libopus`, `3ds-libarchive`, `3ds-libpng`, `3ds-libjpeg-turbo`, `3ds-zlib`, `cmake`, `ninja`, `python3`, plus `bannertool` and `makerom` for `.cia` packaging.
 
 Outputs:
 - `3ds/dist/RomMulus.3dsx`

@@ -161,12 +161,12 @@ bool inspectNcchHeader(const uint8_t* data, size_t len, NcsdPartitionInfo& part,
 
     // For Partition 0 (CXI), ExHeader immediately follows the 0x200-byte NCCH header
     uint32_t exHeaderSize = readLe32(data + 0x180);
-    if (part.index == 0 && exHeaderSize > 0 && len >= 0x200 + 0x380) {
+    if (part.index == 0 && exHeaderSize > 0 && len >= 0x200 + 0x1C8) {
         const uint8_t* exHdr = data + 0x200;
         // SystemControlInfo -> SystemInfo -> SaveDataSize is at ExHeader offset 0x1C0 (u64 LE; low u32 in TMD)
         part.saveDataSize = readLe32(exHdr + 0x1C0);
-        // Dependency list is 0x180 bytes at ExHeader offset 0x200 (48 title IDs)
-        std::memcpy(part.dependencyList.data(), exHdr + 0x200, 0x180);
+        // Dependency list (48 x u64 Title IDs = 0x180 bytes) is at ExHeader offset 0x040..0x1BF (NOT 0x200 ACI!)
+        std::memcpy(part.dependencyList.data(), exHdr + 0x040, 0x180);
         part.hasDependencyList = true;
     }
 
@@ -196,7 +196,7 @@ bool extractSmdhFromNcchFile(const std::string& filePath, uint64_t partOffset, s
     if (!f) return false;
 
     uint8_t ncchHdr[0x200];
-    if (std::fseek(f, static_cast<long>(partOffset), SEEK_SET) != 0 ||
+    if (fseeko(f, static_cast<off_t>(partOffset), SEEK_SET) != 0 ||
         std::fread(ncchHdr, 1, sizeof(ncchHdr), f) != sizeof(ncchHdr) ||
         std::memcmp(ncchHdr + 0x100, "NCCH", 4) != 0) {
         std::fclose(f);
@@ -214,7 +214,7 @@ bool extractSmdhFromNcchFile(const std::string& filePath, uint64_t partOffset, s
 
     uint64_t exefsBase = partOffset + static_cast<uint64_t>(exefsOffUnits) * mediaUnit;
     uint8_t exefsHdr[0x200];
-    if (std::fseek(f, static_cast<long>(exefsBase), SEEK_SET) != 0 ||
+    if (fseeko(f, static_cast<off_t>(exefsBase), SEEK_SET) != 0 ||
         std::fread(exefsHdr, 1, sizeof(exefsHdr), f) != sizeof(exefsHdr)) {
         std::fclose(f);
         return false;
@@ -227,7 +227,7 @@ bool extractSmdhFromNcchFile(const std::string& filePath, uint64_t partOffset, s
             uint32_t sz = readLe32(ent + 12);
             if (sz == 0x36C0) {
                 std::vector<uint8_t> smdh(0x36C0);
-                if (std::fseek(f, static_cast<long>(exefsBase + 0x200 + relOff), SEEK_SET) == 0 &&
+                if (fseeko(f, static_cast<off_t>(exefsBase + 0x200 + relOff), SEEK_SET) == 0 &&
                     std::fread(smdh.data(), 1, smdh.size(), f) == smdh.size() &&
                     std::memcmp(smdh.data(), "SMDH", 4) == 0) {
                     outSmdh = std::move(smdh);

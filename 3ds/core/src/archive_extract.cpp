@@ -232,32 +232,38 @@ bool readZipEntriesFromMemory(
     uint16_t entryCount = readLe16(zipData + eocdPos + 10);
     uint32_t cdSize = readLe32(zipData + eocdPos + 12);
     uint32_t cdOffset = readLe32(zipData + eocdPos + 16);
-    if (static_cast<uint64_t>(cdOffset) + cdSize > zipLen) {
+    const uint64_t cdEnd = static_cast<uint64_t>(cdOffset) + static_cast<uint64_t>(cdSize);
+    if (cdEnd > static_cast<uint64_t>(zipLen)) {
         errorOut = "ZIP central directory out of bounds";
         return false;
     }
 
-    size_t pos = cdOffset;
+    // Cap total decompressed in-memory archive size (16 MB — protects 64 MB Old 2DS against corrupt/zip-bomb saves)
+    constexpr uint64_t kMaxTotalUncompressedBytes = 16ULL * 1024ULL * 1024ULL;
+    uint64_t totalUncompressed = 0;
+
+    uint64_t pos = cdOffset;
     for (uint16_t idx = 0; idx < entryCount; ++idx) {
-        if (pos + 46 > zipLen || readLe32(zipData + pos) != 0x02014b50U) {
+        if (pos + 46ULL > cdEnd || readLe32(zipData + pos) != 0x02014b50U) {
             errorOut = "Corrupt ZIP central directory entry";
             return false;
         }
         uint16_t method = readLe16(zipData + pos + 10);
+        uint32_t expectedCrc = readLe32(zipData + pos + 16);
         uint32_t compSize = readLe32(zipData + pos + 20);
         uint32_t uncompSize = readLe32(zipData + pos + 24);
-        (void)uncompSize;
         uint16_t nameLen = readLe16(zipData + pos + 28);
         uint16_t extraLen = readLe16(zipData + pos + 30);
         uint16_t commentLen = readLe16(zipData + pos + 32);
         uint32_t localOffset = readLe32(zipData + pos + 42);
 
-        if (pos + 46 + nameLen + extraLen + commentLen > zipLen) {
+        uint64_t entryRecordLen = 46ULL + nameLen + extraLen + commentLen;
+        if (pos + entryRecordLen > cdEnd) {
             errorOut = "Truncated ZIP central directory entry";
             return false;
         }
         std::string name(reinterpret_cast<const char*>(zipData + pos + 46), nameLen);
-        pos += 46 + nameLen + extraLen + commentLen;
+        pos += entryRecordLen;
 
         // Skip directory entries
         if (!name.empty() && name.back() == '/') continue;
@@ -266,24 +272,34 @@ bool readZipEntriesFromMemory(
             return false;
         }
 
-        if (localOffset + 30 > zipLen || readLe32(zipData + localOffset) != 0x04034b50U) {
+        if (static_cast<uint64_t>(localOffset) + 30ULL > static_cast<uint64_t>(zipLen) ||
+            readLe32(zipData + localOffset) != 0x04034b50U) {
             errorOut = "Invalid ZIP local header";
             return false;
         }
         uint16_t lNameLen = readLe16(zipData + localOffset + 26);
         uint16_t lExtraLen = readLe16(zipData + localOffset + 28);
-        size_t dataStart = localOffset + 30 + lNameLen + lExtraLen;
-        if (dataStart + compSize > zipLen) {
+        uint64_t dataStart = static_cast<uint64_t>(localOffset) + 30ULL + lNameLen + lExtraLen;
+        if (dataStart + static_cast<uint64_t>(compSize) > static_cast<uint64_t>(zipLen)) {
             errorOut = "ZIP entry data out of bounds";
             return false;
         }
 
         std::vector<uint8_t> content;
         if (method == 0) {
+            if (totalUncompressed + compSize > kMaxTotalUncompressedBytes) {
+                errorOut = "ZIP archive exceeds 16 MB in-memory safety limit";
+                return false;
+            }
             content.assign(zipData + dataStart, zipData + dataStart + compSize);
+            totalUncompressed += content.size();
         } else if (method == 8) {
 #ifdef ROMM3DS_HAS_ZLIB
-            content.resize(uncompSize);
+            if (uncompSize > kMaxTotalUncompressedBytes ||
+                totalUncompressed + uncompSize > kMaxTotalUncompressedBytes) {
+                errorOut = "ZIP entry exceeds 16 MB in-memory safety limit";
+                return false;
+            }
             z_stream zs{};
             if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
                 errorOut = "zlib inflateInit2 failed";
@@ -291,20 +307,41 @@ bool readZipEntriesFromMemory(
             }
             zs.next_in = const_cast<Bytef*>(zipData + dataStart);
             zs.avail_in = compSize;
-            zs.next_out = content.data();
-            zs.avail_out = uncompSize;
-            int ret = inflate(&zs, Z_FINISH);
+            content.reserve(std::min<size_t>(uncompSize, 256u * 1024u));
+            uint8_t chunk[16384];
+            int ret = Z_OK;
+            while (ret == Z_OK) {
+                zs.next_out = chunk;
+                zs.avail_out = sizeof(chunk);
+                ret = inflate(&zs, Z_NO_FLUSH);
+                size_t produced = sizeof(chunk) - zs.avail_out;
+                if (produced > 0) {
+                    if (totalUncompressed + content.size() + produced > kMaxTotalUncompressedBytes) {
+                        inflateEnd(&zs);
+                        errorOut = "ZIP inflate exceeded 16 MB safety limit";
+                        return false;
+                    }
+                    content.insert(content.end(), chunk, chunk + produced);
+                }
+            }
             inflateEnd(&zs);
             if (ret != Z_STREAM_END) {
                 errorOut = "zlib inflate failed on ZIP entry: " + name;
                 return false;
             }
+            totalUncompressed += content.size();
 #else
             errorOut = "Deflate decompression requires zlib";
             return false;
 #endif
         } else {
             errorOut = "Unsupported ZIP compression method: " + std::to_string(method);
+            return false;
+        }
+
+        uint32_t actualCrc = crc32Compute(content.data(), content.size());
+        if (actualCrc != expectedCrc) {
+            errorOut = "ZIP CRC-32 mismatch on entry: " + name;
             return false;
         }
 
@@ -341,7 +378,8 @@ ExtractedArchiveResult extractArchive(
     std::vector<uint8_t> buf(65536);
     std::vector<char> ioBuf(65536);
 
-    while (archive_read_next_header(a, &entry) == ARCHIVE_OK) {
+    int hr = ARCHIVE_EOF;
+    while ((hr = archive_read_next_header(a, &entry)) == ARCHIVE_OK || hr == ARCHIVE_WARN) {
         const char* rawPath = archive_entry_pathname(entry);
         if (!rawPath) continue;
         std::string relPath(rawPath);
@@ -372,6 +410,7 @@ ExtractedArchiveResult extractArchive(
         while ((n = archive_read_data(a, buf.data(), buf.size())) > 0) {
             if (std::fwrite(buf.data(), 1, static_cast<size_t>(n), out) != static_cast<size_t>(n)) {
                 std::fclose(out);
+                std::remove(outPath.c_str());
                 res.errorMessage = "SD write error while extracting";
                 archive_read_free(a);
                 return res;
@@ -379,21 +418,31 @@ ExtractedArchiveResult extractArchive(
             totalBytes += n;
             if (progress && !progress(filesExtracted, totalBytes)) {
                 std::fclose(out);
+                std::remove(outPath.c_str());
                 res.errorMessage = "Extraction cancelled";
                 archive_read_free(a);
                 return res;
             }
         }
-        std::fclose(out);
-        if (n < 0) {
+        bool flushOk = (std::fflush(out) == 0);
+        bool closeOk = (std::fclose(out) == 0);
+        if (n < 0 || !flushOk || !closeOk) {
             std::remove(outPath.c_str());
-            res.errorMessage = archive_error_string(a) ? archive_error_string(a) : "Archive decompression error";
+            res.errorMessage = (n < 0)
+                ? (archive_error_string(a) ? archive_error_string(a) : "Archive decompression error")
+                : "SD full or write error closing extracted file";
             archive_read_free(a);
             return res;
         }
 
         res.extractedFiles.push_back(outPath);
         ++filesExtracted;
+    }
+
+    if (hr != ARCHIVE_EOF) {
+        res.errorMessage = archive_error_string(a) ? archive_error_string(a) : "Truncated or corrupt archive";
+        archive_read_free(a);
+        return res;
     }
 
     archive_read_free(a);

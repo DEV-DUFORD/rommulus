@@ -9,6 +9,7 @@ namespace romm3ds {
 
 WsClient3DS::WsClient3DS() {
     LightLock_Init(&ioLock_);
+    LightLock_Init(&writeLock_);
 }
 
 WsClient3DS::~WsClient3DS() {
@@ -52,7 +53,10 @@ bool WsClient3DS::connect(
     curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(curl_, CURLOPT_USERAGENT, "RomMulus-3DS/0.5.3");
+#ifndef ROMM3DS_APP_VERSION
+#define ROMM3DS_APP_VERSION "0.5.2"
+#endif
+    curl_easy_setopt(curl_, CURLOPT_USERAGENT, "RomMulus-3DS/" ROMM3DS_APP_VERSION);
 
     CURLcode res = curl_easy_perform(curl_);
     if (res != CURLE_OK) {
@@ -94,7 +98,7 @@ bool WsClient3DS::connect(
     if (!bearerToken.empty() && subprotocols.find("selkies.token.") == std::string::npos) {
         req += "Authorization: Bearer " + bearerToken + "\r\n";
     }
-    req += "User-Agent: RomMulus-3DS/0.5.3\r\n\r\n";
+    req += "User-Agent: RomMulus-3DS/" ROMM3DS_APP_VERSION "\r\n\r\n";
 
     connected_ = true;
     if (!rawWriteAll(reinterpret_cast<const uint8_t*>(req.data()), req.size())) {
@@ -143,14 +147,19 @@ void WsClient3DS::close() {
 }
 
 bool WsClient3DS::rawWriteAll(const uint8_t* data, size_t len) {
+    // Serialize complete WebSocket frames across Core 0 (inputs) and Core 2 (ACKs/Pongs)
+    // so CURLE_AGAIN partial writes never interleave RFC 6455 frame headers/payloads!
+    LightLock_Lock(&writeLock_);
     size_t sentTotal = 0;
     u64 deadlineMs = osGetTime() + 4000ULL;
+    bool ok = true;
     while (sentTotal < len) {
         size_t n = 0;
         LightLock_Lock(&ioLock_);
         if (!connected_ || !curl_) {
             LightLock_Unlock(&ioLock_);
-            return false;
+            ok = false;
+            break;
         }
         CURLcode rc = curl_easy_send(curl_, data + sentTotal, len - sentTotal, &n);
         curl_socket_t sfd = sockFd_;
@@ -161,7 +170,7 @@ bool WsClient3DS::rawWriteAll(const uint8_t* data, size_t len) {
             continue;
         }
         if (rc == CURLE_AGAIN) {
-            if (osGetTime() >= deadlineMs) return false;
+            if (osGetTime() >= deadlineMs) { ok = false; break; }
             if (sfd != CURL_SOCKET_BAD) {
                 struct pollfd pfd{};
                 pfd.fd = static_cast<int>(sfd);
@@ -172,9 +181,11 @@ bool WsClient3DS::rawWriteAll(const uint8_t* data, size_t len) {
             }
             continue;
         }
-        return false;
+        ok = false;
+        break;
     }
-    return true;
+    LightLock_Unlock(&writeLock_);
+    return ok;
 }
 
 int WsClient3DS::rawReadExact(uint8_t* data, size_t len, int timeoutMs) {

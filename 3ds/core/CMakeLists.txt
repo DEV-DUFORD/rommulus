@@ -29,6 +29,9 @@ target_include_directories(romm3ds_core PUBLIC
     "${ROMM_REPO_ROOT}/third_party"
 )
 
+set(ROMM_APP_VERSION "0.5.2" CACHE STRING "RomMulus version string")
+
+target_compile_definitions(romm3ds_core PUBLIC ROMM3DS_APP_VERSION="${ROMM_APP_VERSION}")
 target_compile_options(romm3ds_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 option(ROMM3DS_BUILD_TESTS "Build native host unit tests for romm3ds_core" ON)

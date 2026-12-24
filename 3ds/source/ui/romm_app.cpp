@@ -69,6 +69,7 @@ bool RommApp3DS::init() {
     box3d_.init();
     // Load persisted settings, saved cover-cache size & CA bundle from romfs:/cacert.pem
     settings_ = storage_.loadSettings();
+    gfxSet3D(has3d && settings_.video.enableStereo3dUi);
     storage_.loadSavedCoverCacheBytes();
     http_.setCaBundlePath("romfs:/cacert.pem");
     configureHttpFromSettings();
@@ -104,7 +105,7 @@ void RommApp3DS::onAptHook(APT_HookType hook) {
         case APTHOOK_ONSLEEP:
         case APTHOOK_ONSUSPEND:
             texCache_.setPaused(true);
-            http_.closePersistentHandle();
+            http_.tryClosePersistentHandle();
             if (emu_.isRunning()) {
                 emu_.setAudioPaused(true);
                 emu_.flushSaveRam();
@@ -395,6 +396,10 @@ void RommApp3DS::loadInitialLibrary() {
     homeShelf_ = continuePlaying_.empty() ? 1 : 0;
     homeSel_ = 0;
     homeScroll_ = 0;
+    platSel_ = 0;
+    platScroll_ = 0;
+    colSel_ = 0;
+    colScroll_ = 0;
 }
 
 void RommApp3DS::loadPlatformRoms(int64_t platformId, const std::string& name, int offset) {
@@ -511,6 +516,15 @@ void RommApp3DS::refreshLocalLibrary(bool /*forceRescanTitles*/) {
         localScroll_ = 0;
     } else if (localSel_ >= static_cast<int>(localRoms_.size())) {
         localSel_ = static_cast<int>(localRoms_.size()) - 1;
+    }
+    if (homeShelf_ == 2) {
+        if (localRoms_.empty()) {
+            homeSel_ = 0;
+            homeScroll_ = 0;
+        } else if (homeSel_ >= static_cast<int>(localRoms_.size())) {
+            homeSel_ = static_cast<int>(localRoms_.size()) - 1;
+            homeScroll_ = std::min(homeScroll_, homeSel_);
+        }
     }
 }
 
@@ -1039,16 +1053,25 @@ void RommApp3DS::performPasswordLogin() {
 }
 
 void RommApp3DS::performLogout() {
+    texCache_.waitUntilIdle();
+    texCache_.clearPending();
+    texCache_.clearGpuCache();
     settings_.bearerToken.clear();
     settings_.sessionCookie.clear();
     settings_.username.clear();
     settings_.isAdmin = false;
     storage_.saveSettings(settings_);
     configureHttpFromSettings();
+    texCache_.setPaused(false);
     platforms_.clear();
     continuePlaying_.clear();
     recentlyAdded_.clear();
     collections_.clear();
+    platSel_ = platScroll_ = 0;
+    colSel_ = colScroll_ = 0;
+    homeSel_ = homeScroll_ = 0;
+    batchSelectMode_ = false;
+    batchSelectedRomIds_.clear();
     qrActive_ = false;
     screen_ = AppScreen::Onboarding;
     showToast("Signed out");
@@ -1149,6 +1172,7 @@ void RommApp3DS::openSavePicker() {
         detailServerSaves_ = std::move(res.value);
     }
     savePickerSel_ = 0;
+    savePickerScroll_ = 0;
     modal_ = ActiveModal::SavePicker;
 }
 
@@ -1506,6 +1530,8 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
             pendingConflictUploadName_ = StorageManager::sanitizeFileName(detail_.title) + ".srm";
             pendingConflictEmuTag_ = core->coreId;
             pendingConflictIs3ds_ = false;
+            pendingConflictLaunch3ds_ = false;
+            pendingConflictLaunchNds_ = false;
             modal_ = ActiveModal::SaveConflict;
             return;
         }
@@ -1549,6 +1575,13 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
     if (!emu_.start(cfg, err)) {
         showToast("Launch failed: " + err, 240);
         return;
+    }
+
+    // Disable stereoscopic parallax barrier during 2D native emulation so the right eye
+    // never stays frozen on the previous Game Detail 3D box if the physical 3D slider is up!
+    if (Platform3DS::has3dScreen()) {
+        C3D_FrameSync();
+        gfxSet3D(false);
     }
 
     emuPaused_ = false;
@@ -1813,7 +1846,8 @@ void RommApp3DS::doLaunchNdsNow() {
     }
     drawProgressOverlayFrame(detail_.title, "Direct-booting DS game...", 0.9f, "nds-bootstrap", true);
     std::string err;
-    if (!Platform3DS::launchNdsViaTwilightMenu(detailNdsPath_, err)) {
+    std::string resolvedSav = Platform3DS::ndsSavePathForRom(settings_, detailNdsPath_);
+    if (!Platform3DS::launchNdsViaTwilightMenu(detailNdsPath_, err, resolvedSav)) {
         showToast(err, 280);
     }
 }
@@ -1888,6 +1922,13 @@ void RommApp3DS::handleConflictResolution(ConflictChoice choice) {
     bool launchNdsAfter = !pendingConflictIs3ds_ && pendingConflictLaunchNds_;
     pendingConflictLaunch3ds_ = false;
     pendingConflictLaunchNds_ = false;
+
+    // Never launch a game with an unresolved save if conflict upload/download failed!
+    if (res.status == SaveSyncOutcomeStatus::OfflineOrFailed ||
+        res.status == SaveSyncOutcomeStatus::AuthExpired) {
+        showToast(res.message, 240);
+        return;
+    }
 
     if (pendingConflictIs3ds_ && choice == ConflictChoice::KeepServer &&
         res.status == SaveSyncOutcomeStatus::DownloadedFromServer && !res.downloadedBytes.empty()) {
@@ -1973,6 +2014,21 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
             }
         });
         showToast(res.message, 180);
+    }
+
+    if (homeShelf_ == 0) {
+        if (continuePlaying_.empty()) {
+            homeSel_ = 0;
+            homeScroll_ = 0;
+        } else if (homeSel_ >= static_cast<int>(continuePlaying_.size())) {
+            homeSel_ = static_cast<int>(continuePlaying_.size()) - 1;
+            homeScroll_ = std::min(homeScroll_, homeSel_);
+        }
+    }
+
+    if (Platform3DS::has3dScreen()) {
+        C3D_FrameSync();
+        gfxSet3D(settings_.video.enableStereo3dUi);
     }
 
     emuPaused_ = false;
@@ -2239,6 +2295,11 @@ void RommApp3DS::run() {
             }
         }
 
+        // Advance 3D box auto-spin once per frame (not per-eye, preventing stereo disparity & 2x speed!)
+        if (screen_ == AppScreen::GameDetail && boxAutoSpin_ && !showScreenshotMode_ && modal_ == ActiveModal::None) {
+            boxRotY_ += 0.012f;
+        }
+
         renderFrame(useNonBlockingRender);
         prevTouch = touchHeld;
         (void)prevTouch;
@@ -2467,7 +2528,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                     return;
                 }
             }
-            if (ty >= 30.0f && ty < 204.0f) {
+            if (ty >= 30.0f && ty < 198.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + platRomScroll_;
                 if (row >= 0 && row < count) {
                     if (batchSelectMode_) {
@@ -2544,7 +2605,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                 batchSelectedRomIds_.clear();
                 return;
             }
-            if (ty >= 30.0f && ty < 204.0f) {
+            if (ty >= 30.0f && ty < 198.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + colRomScroll_;
                 if (row >= 0 && row < count) {
                     if (batchSelectMode_) {
@@ -2588,7 +2649,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                                           : static_cast<int>(localRoms_.size());
             if ((kDown & KEY_DUP || kDown & KEY_DLEFT) && homeSel_ > 0) --homeSel_;
             if ((kDown & KEY_DDOWN || kDown & KEY_DRIGHT) && homeSel_ + 1 < count) ++homeSel_;
-            if (tap && ty >= 54.0f && ty < 204.0f) {
+            if (tap && ty >= 54.0f && ty < 194.0f) {
                 int row = static_cast<int>((ty - 54.0f) / 28.0f) + homeScroll_;
                 if (row >= 0 && row < count) {
                     if (row == homeSel_) {
@@ -2651,7 +2712,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             int count = static_cast<int>(searchResults_.size());
             if (kDown & KEY_DUP && searchSel_ > 0) --searchSel_;
             if (kDown & KEY_DDOWN && searchSel_ + 1 < count) ++searchSel_;
-            if (tap && ty >= 58.0f && ty < 204.0f) {
+            if (tap && ty >= 58.0f && ty < 198.0f) {
                 int row = static_cast<int>((ty - 58.0f) / 28.0f) + searchScroll_;
                 if (row >= 0 && row < count) {
                     if (row == searchSel_) openGameDetail(searchResults_[row]);
@@ -2807,7 +2868,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                 }
                 showToast(szBuf, 200);
             } else if (act == idxClearCov) {
-                texCache_.setPaused(true);
+                texCache_.waitUntilIdle();
                 texCache_.clearPending();
                 texCache_.clearGpuCache();
                 runWithSpinner("SD Cache", "Clearing cover art cache...", 0.5f, "Removing .p3d textures...", [&]() {
@@ -3019,9 +3080,8 @@ void RommApp3DS::handleEmulatingInput(
             return;
         }
         if (tap) {
-            // Wake dimmed screen on first tap
-            if (settings_.video.dimBottomScreen) {
-                settings_.video.dimBottomScreen = false;
+            // Wake dimmed screen on first tap (checking actual dim state without clobbering user setting!)
+            if (Platform3DS::isBottomDimmed()) {
                 Platform3DS::setBottomBacklight(true);
                 return;
             }
@@ -3047,16 +3107,22 @@ void RommApp3DS::handleEmulatingInput(
             } else if (rFF.contains(tx, ty)) {
                 emuFastForward_ = !emuFastForward_;
             } else if (rDim.contains(tx, ty)) {
-                settings_.video.dimBottomScreen = true;
                 Platform3DS::setBottomBacklight(false);
             }
         }
         return;
     }
 
+    auto resumeEmulation = [&]() {
+        emuPaused_ = false;
+        if (settings_.video.dimBottomScreen) {
+            Platform3DS::setBottomBacklight(false);
+        }
+    };
+
     // Bottom-Screen In-Game Pause Menu (while game remains cleanly paused on Top Screen!)
     if (kDown & KEY_B || pauseChord) {
-        emuPaused_ = false;
+        resumeEmulation();
         return;
     }
 
@@ -3080,7 +3146,7 @@ void RommApp3DS::handleEmulatingInput(
     }
 
     switch (chosen) {
-        case 0: emuPaused_ = false; break;
+        case 0: resumeEmulation(); break;
         case 1:
             if (emu_.saveStateToFile(storage_.statePath(emu_.config().romId, emuStateSlot_))) {
                 showToast("Saved State Slot " + std::to_string(emuStateSlot_));
@@ -3089,7 +3155,7 @@ void RommApp3DS::handleEmulatingInput(
         case 2:
             if (emu_.loadStateFromFile(storage_.statePath(emu_.config().romId, emuStateSlot_))) {
                 showToast("Loaded State Slot " + std::to_string(emuStateSlot_));
-                emuPaused_ = false;
+                resumeEmulation();
             } else {
                 showToast("Slot " + std::to_string(emuStateSlot_) + " is empty");
             }
@@ -3107,7 +3173,7 @@ void RommApp3DS::handleEmulatingInput(
             break;
         case 6:
             emu_.resetGame();
-            emuPaused_ = false;
+            resumeEmulation();
             showToast("Game Reset");
             break;
         case 7:
@@ -3143,8 +3209,7 @@ void RommApp3DS::handleStreamingInput(
             return;
         }
         if (tap) {
-            if (settings_.video.dimBottomScreen) {
-                settings_.video.dimBottomScreen = false;
+            if (Platform3DS::isBottomDimmed()) {
                 Platform3DS::setBottomBacklight(true);
                 return;
             }
@@ -3158,7 +3223,6 @@ void RommApp3DS::handleStreamingInput(
                 streamPauseSel_ = 0;
                 stream_.releaseAllInputs();
             } else if (rDim.contains(tx, ty)) {
-                settings_.video.dimBottomScreen = true;
                 Platform3DS::setBottomBacklight(false);
             } else if (rSaveExit.contains(tx, ty)) {
                 finishStreamingAndExit(true);
@@ -3285,18 +3349,25 @@ void RommApp3DS::handleStreamingInput(
 
 void RommApp3DS::handleModalInput(u32 kDown, float tx, float ty, bool tap) {
     if (kDown & KEY_B) {
+        if (modal_ == ActiveModal::SaveConflict) {
+            pendingConflictLaunch3ds_ = false;
+            pendingConflictLaunchNds_ = false;
+        }
         modal_ = ActiveModal::None;
         return;
     }
 
     switch (modal_) {
         case ActiveModal::SavePicker: {
+            constexpr int kVisibleSaves = 7;
             int totalRows = 2 + static_cast<int>(detailServerSaves_.size());
             if (kDown & KEY_DUP && savePickerSel_ > 0) --savePickerSel_;
             if (kDown & KEY_DDOWN && savePickerSel_ + 1 < totalRows) ++savePickerSel_;
+            if (savePickerSel_ < savePickerScroll_) savePickerScroll_ = savePickerSel_;
+            if (savePickerSel_ >= savePickerScroll_ + kVisibleSaves) savePickerScroll_ = savePickerSel_ - kVisibleSaves + 1;
             int chosen = -1;
-            if (tap && ty >= 34.0f && ty < 224.0f) {
-                int r = static_cast<int>((ty - 34.0f) / 28.0f);
+            if (tap && ty >= 34.0f && ty < 34.0f + kVisibleSaves * 28.0f) {
+                int r = savePickerScroll_ + static_cast<int>((ty - 34.0f) / 28.0f);
                 if (r >= 0 && r < totalRows) { savePickerSel_ = r; chosen = r; }
             } else if (kDown & KEY_A) {
                 chosen = savePickerSel_;

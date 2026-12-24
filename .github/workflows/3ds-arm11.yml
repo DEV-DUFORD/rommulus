@@ -5,12 +5,18 @@ on:
     branches: [main]
     paths:
       - '3ds/**'
+      - 'native/cmake/cores/**'
       - 'third_party/cores/**'
+      - 'third_party/libretro/**'
+      - 'third_party/nlohmann/**'
       - '.github/workflows/3ds-arm11.yml'
   pull_request:
     paths:
       - '3ds/**'
+      - 'native/cmake/cores/**'
       - 'third_party/cores/**'
+      - 'third_party/libretro/**'
+      - 'third_party/nlohmann/**'
       - '.github/workflows/3ds-arm11.yml'
   workflow_dispatch:
     inputs:
@@ -63,8 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           ./3ds/scripts/build-3ds.sh
-          sha256sum 3ds/dist/RomMulus.cia > 3ds/dist/RomMulus.cia.sha256
-          sha256sum 3ds/dist/RomMulus.3dsx > 3ds/dist/RomMulus.3dsx.sha256
+          (cd 3ds/dist && sha256sum RomMulus.cia > RomMulus.cia.sha256 && sha256sum RomMulus.3dsx > RomMulus.3dsx.sha256)
 
       - name: Upload Nintendo 3DS artifacts (.cia & .3dsx)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

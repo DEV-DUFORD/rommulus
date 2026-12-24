@@ -56,6 +56,7 @@ private:
     CURL* curl_ = nullptr;
     curl_socket_t sockFd_ = CURL_SOCKET_BAD;
     LightLock ioLock_{};
+    LightLock writeLock_{};
 };
 
 } // namespace romm3ds

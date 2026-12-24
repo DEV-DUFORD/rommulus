@@ -99,6 +99,7 @@ public:
     std::string sessionCookie() const override;
     std::string lastTransferTag() const override;
     void closePersistentHandle();
+    void tryClosePersistentHandle();
     void requestAbort();
     void clearAbort();
 
@@ -125,6 +126,7 @@ public:
     ) override;
 
 private:
+    mutable std::mutex authMutex_;
     std::string bearerToken_;
     std::string sessionCookie_;
     std::string caBundlePath_;

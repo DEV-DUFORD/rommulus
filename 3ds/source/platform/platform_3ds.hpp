@@ -147,7 +147,7 @@ public:
     );
 
     static std::string ndsSavePathForRom(const AppSettings& settings, const std::string& ndsRomPath);
-    static bool launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::string& errorOut);
+    static bool launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::string& errorOut, const std::string& resolvedSavPath = {});
 
     static SaveSyncOutcome syncNdsGameSave(
         SaveSyncCoordinator& sync,

@@ -2,11 +2,13 @@
 #include "romm3ds/core_manifest.hpp"
 #include "romm3ds/crypto_utils.hpp"
 #include <nlohmann/json.hpp>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
 #include <fstream>
+#include <mutex>
 #include <random>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -390,11 +392,27 @@ void StorageManager::loadSavedCoverCacheBytes() const {
         long long val = std::strtoll(txt.c_str(), &end, 10);
         if (end != txt.c_str() && val >= 0) {
             cachedCoverBytes_.store(static_cast<int64_t>(val), std::memory_order_relaxed);
+            return;
+        }
+    }
+    // On fresh installs (no persisted counter yet), seed to 0 if coverCacheDir is empty
+    // so automatic 128 MB LRU pruning works from day one without manual Recalculate!
+    DIR* d = opendir(coverCacheDir().c_str());
+    if (d) {
+        bool empty = true;
+        while (struct dirent* ent = readdir(d)) {
+            if (ent->d_name[0] != '.') { empty = false; break; }
+        }
+        closedir(d);
+        if (empty) {
+            cachedCoverBytes_.store(0, std::memory_order_relaxed);
         }
     }
 }
 
 void StorageManager::saveCoverCacheBytes() const {
+    static std::mutex sCoverMetaMutex;
+    std::lock_guard<std::mutex> lk(sCoverMetaMutex);
     int64_t v = cachedCoverBytes_.load(std::memory_order_relaxed);
     if (v >= 0) {
         writeFileAtomic(joinPath(baseDir_, "cover_cache_bytes.txt"), std::to_string(v));
@@ -403,10 +421,18 @@ void StorageManager::saveCoverCacheBytes() const {
 
 void StorageManager::addCoverCacheBytes(int64_t delta) const {
     int64_t cur = cachedCoverBytes_.load(std::memory_order_relaxed);
-    if (cur >= 0) {
+    if (cur < 0) {
+        // Lazy one-time measurement if upgrading from an older install without cover_cache_bytes.txt
+        totalCoverCacheBytes();
+        cur = cachedCoverBytes_.load(std::memory_order_relaxed);
+        if (cur < 0) return;
+    }
+    while (true) {
         int64_t next = cur + delta;
         if (next < 0) next = 0;
-        cachedCoverBytes_.store(next, std::memory_order_relaxed);
+        if (cachedCoverBytes_.compare_exchange_weak(cur, next, std::memory_order_relaxed)) {
+            break;
+        }
     }
 }
 
@@ -602,16 +628,36 @@ bool StorageManager::writeFileAtomic(const std::string& path, const uint8_t* dat
     if (!f) return false;
     bool ok = (len == 0) || (std::fwrite(data, 1, len, f) == len);
     if (std::fflush(f) != 0) ok = false;
-    ::fsync(fileno(f));
-    std::fclose(f);
+    if (::fsync(fileno(f)) != 0) {
+        // Some virtual filesystems ignore fsync, only fail on actual I/O errors (EIO/ENOSPC)
+        if (errno == EIO || errno == ENOSPC) ok = false;
+    }
+    if (std::fclose(f) != 0) ok = false;
     if (!ok) {
         std::remove(tmpPath.c_str());
         return false;
     }
-    std::remove(path.c_str());
+    // FAT32 rename fails if destination exists: move old file to .old first so a failed
+    // rename restores the previous file cleanly instead of losing both!
+    std::string oldPath = path + ".old";
+    bool hadOld = false;
+    if (fileExists(path)) {
+        std::remove(oldPath.c_str());
+        if (std::rename(path.c_str(), oldPath.c_str()) == 0) {
+            hadOld = true;
+        } else {
+            std::remove(path.c_str());
+        }
+    }
     if (std::rename(tmpPath.c_str(), path.c_str()) != 0) {
+        if (hadOld) {
+            std::rename(oldPath.c_str(), path.c_str());
+        }
         std::remove(tmpPath.c_str());
         return false;
+    }
+    if (hadOld) {
+        std::remove(oldPath.c_str());
     }
     return true;
 }
@@ -727,8 +773,8 @@ std::string StorageManager::sanitizeFileName(const std::string& name) {
 
 namespace {
 
-int64_t gServerClockOffsetSec = 0;
-bool gHasServerClock = false;
+std::atomic<int64_t> gServerClockOffsetSec{0};
+std::atomic<bool> gHasServerClock{false};
 
 int64_t daysFromCivil(int y, unsigned m, unsigned d) {
     y -= (m <= 2) ? 1 : 0;
@@ -765,12 +811,15 @@ void StorageManager::syncClockFromHttpDate(const std::string& httpDate) {
     int64_t serverEpoch = daysFromCivil(year, static_cast<unsigned>(month), static_cast<unsigned>(day)) * 86400LL
                         + hour * 3600LL + minute * 60LL + second;
     int64_t localEpoch = static_cast<int64_t>(std::time(nullptr));
-    gServerClockOffsetSec = serverEpoch - localEpoch;
-    gHasServerClock = true;
+    gServerClockOffsetSec.store(serverEpoch - localEpoch, std::memory_order_release);
+    gHasServerClock.store(true, std::memory_order_release);
 }
 
 std::string StorageManager::currentIso8601Utc(int64_t deltaSeconds) {
-    int64_t epoch = static_cast<int64_t>(std::time(nullptr)) + (gHasServerClock ? gServerClockOffsetSec : 0) + deltaSeconds;
+    int64_t off = gHasServerClock.load(std::memory_order_acquire)
+        ? gServerClockOffsetSec.load(std::memory_order_acquire)
+        : 0;
+    int64_t epoch = static_cast<int64_t>(std::time(nullptr)) + off + deltaSeconds;
     std::time_t t = static_cast<std::time_t>(epoch);
     struct tm utc{};
     gmtime_r(&t, &utc);
@@ -786,7 +835,10 @@ std::string StorageManager::fileMtimeIso8601Utc(const std::string& path) {
     if (rawMtime <= 0) {
         return {};
     }
-    int64_t epoch = rawMtime + (gHasServerClock ? gServerClockOffsetSec : 0);
+    int64_t off = gHasServerClock.load(std::memory_order_acquire)
+        ? gServerClockOffsetSec.load(std::memory_order_acquire)
+        : 0;
+    int64_t epoch = rawMtime + off;
     std::time_t mt = static_cast<std::time_t>(epoch);
     struct tm utc{};
     gmtime_r(&mt, &utc);

@@ -112,12 +112,22 @@ bool walkSaveArchiveRecursive(
                 return false;
             }
             u64 fileSize = 0;
-            FSFILE_GetSize(fileHandle, &fileSize);
+            if (R_FAILED(FSFILE_GetSize(fileHandle, &fileSize))) {
+                FSFILE_Close(fileHandle);
+                FSDIR_Close(dirHandle);
+                errorOut = "FSFILE_GetSize failed for " + fullPath;
+                return false;
+            }
             std::vector<uint8_t> data(static_cast<size_t>(fileSize));
             u32 bytesRead = 0;
             if (fileSize > 0) {
-                FSFILE_Read(fileHandle, &bytesRead, 0, data.data(), static_cast<u32>(fileSize));
-                data.resize(bytesRead);
+                Result rrc = FSFILE_Read(fileHandle, &bytesRead, 0, data.data(), static_cast<u32>(fileSize));
+                if (R_FAILED(rrc) || static_cast<u64>(bytesRead) != fileSize) {
+                    FSFILE_Close(fileHandle);
+                    FSDIR_Close(dirHandle);
+                    errorOut = "FSFILE_Read failed for " + fullPath;
+                    return false;
+                }
             }
             FSFILE_Close(fileHandle);
 
@@ -283,7 +293,7 @@ bool installLocalNcsdViaAm(
 
     std::vector<uint8_t> patchedPart0Hdr;
     for (auto& part : info.gamePartitions) {
-        if (std::fseek(f, static_cast<long>(part.byteOffset), SEEK_SET) != 0) {
+        if (fseeko(f, static_cast<off_t>(part.byteOffset), SEEK_SET) != 0) {
             std::fclose(f);
             errorOut = "Failed seeking to NCCH partition";
             return false;
@@ -308,7 +318,7 @@ bool installLocalNcsdViaAm(
             patchNcchForSdCia(ncchPeek, peekLen);
             patchedPart0Hdr.assign(ncchPeek, ncchPeek + peekLen);
             extractSmdhFromNcchFile(ncsdPath, part.byteOffset, part.smdhIcon);
-            std::fseek(f, static_cast<long>(part.byteOffset + peekLen), SEEK_SET);
+            fseeko(f, static_cast<off_t>(part.byteOffset + peekLen), SEEK_SET);
         }
 
         Sha256Hasher hasher;
@@ -396,7 +406,7 @@ bool installLocalNcsdViaAm(
                 startOff += patchedPart0Hdr.size();
                 rem -= patchedPart0Hdr.size();
             }
-            if (std::fseek(f, static_cast<long>(startOff), SEEK_SET) != 0) return false;
+            if (fseeko(f, static_cast<off_t>(startOff), SEEK_SET) != 0) return false;
             while (rem > 0) {
                 size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, buf.size()));
                 if (std::fread(buf.data(), 1, chunk, f) != chunk) return false;
@@ -2039,7 +2049,7 @@ std::string Platform3DS::ndsSavePathForRom(const AppSettings& settings, const st
     return romDirSaves + "/" + stem + ".sav";
 }
 
-bool Platform3DS::launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::string& errorOut) {
+bool Platform3DS::launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::string& errorOut, const std::string& resolvedSavPath) {
     // Convert sdmc:/roms/nds/foo.nds -> sd:/roms/nds/foo.nds (nds-bootstrap / TWiLight Menu++ convention)
     auto toTwlSdPath = [](const std::string& p) {
         if (p.rfind("sdmc:/", 0) == 0) return "sd:/" + p.substr(6);
@@ -2050,37 +2060,81 @@ bool Platform3DS::launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::s
     size_t lastSlash = twlRomPath.rfind('/');
     std::string twlRomFolder = (lastSlash == std::string::npos) ? "sd:/roms/nds" : twlRomPath.substr(0, lastSlash);
     std::string stem = stripExtension(ndsRomPath);
-    std::string twlSavPath = twlRomFolder + "/saves/" + stem + ".sav";
+    std::string twlSavPath = resolvedSavPath.empty()
+        ? (twlRomFolder + "/saves/" + stem + ".sav")
+        : toTwlSdPath(resolvedSavPath);
 
-    // Helper to update or append INI keys inside a given [SECTION]
+    // Parse line-by-line within [SECTION] only and match exact key names at column 0
+    // (never corrupting unrelated suffix-matching keys like DONOR_SDK2_NDS_PATH, GBA_SAV_PATH, or GBA_ROM_PATH!)
     auto setIniKeys = [](const std::string& path, const std::string& sectionHeader,
                          const std::vector<std::pair<std::string, std::string>>& kvs) {
         std::string text;
         StorageManager::readFileText(path, text);
-        if (text.find(sectionHeader) == std::string::npos) {
-            if (!text.empty() && text.back() != '\n') text.push_back('\n');
-            text += sectionHeader + "\n";
+        std::vector<std::string> lines;
+        size_t pos = 0;
+        while (pos < text.size()) {
+            size_t eol = text.find('\n', pos);
+            std::string ln = (eol == std::string::npos) ? text.substr(pos) : text.substr(pos, eol - pos);
+            if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+            lines.push_back(std::move(ln));
+            if (eol == std::string::npos) break;
+            pos = eol + 1;
         }
-        for (const auto& kv : kvs) {
-            std::string linePrefix = kv.first + " = ";
-            size_t pos = text.find(linePrefix);
-            if (pos != std::string::npos) {
-                size_t eol = text.find('\n', pos);
-                if (eol == std::string::npos) eol = text.size();
-                text.replace(pos, eol - pos, linePrefix + kv.second);
-            } else {
-                size_t secPos = text.find(sectionHeader);
-                size_t insertPos = text.find('\n', secPos);
-                if (insertPos == std::string::npos) {
-                    text.push_back('\n');
-                    insertPos = text.size();
-                } else {
-                    ++insertPos;
+
+        auto trimWs = [](const std::string& s) -> std::string {
+            size_t a = 0;
+            while (a < s.size() && (s[a] == ' ' || s[a] == '\t')) ++a;
+            size_t b = s.size();
+            while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) --b;
+            return s.substr(a, b - a);
+        };
+
+        int secStart = -1;
+        int secEnd = static_cast<int>(lines.size());
+        for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+            std::string tr = trimWs(lines[i]);
+            if (tr == sectionHeader) {
+                secStart = i;
+                for (int j = i + 1; j < static_cast<int>(lines.size()); ++j) {
+                    std::string tj = trimWs(lines[j]);
+                    if (!tj.empty() && tj.front() == '[' && tj.back() == ']') {
+                        secEnd = j;
+                        break;
+                    }
                 }
-                text.insert(insertPos, linePrefix + kv.second + "\n");
+                break;
             }
         }
-        StorageManager::writeFileAtomic(path, text);
+        if (secStart < 0) {
+            secStart = static_cast<int>(lines.size());
+            lines.push_back(sectionHeader);
+            secEnd = static_cast<int>(lines.size());
+        }
+
+        for (const auto& kv : kvs) {
+            bool updated = false;
+            for (int i = secStart + 1; i < secEnd; ++i) {
+                size_t eq = lines[i].find('=');
+                if (eq == std::string::npos) continue;
+                if (trimWs(lines[i].substr(0, eq)) == kv.first) {
+                    lines[i] = kv.first + " = " + kv.second;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) {
+                lines.insert(lines.begin() + secEnd, kv.first + " = " + kv.second);
+                ++secEnd;
+            }
+        }
+
+        std::string out;
+        out.reserve(text.size() + 256);
+        for (const auto& ln : lines) {
+            out += ln;
+            out.push_back('\n');
+        }
+        StorageManager::writeFileAtomic(path, out);
     };
 
     // 1. Configure nds-bootstrap.ini directly with the game & synced .sav path

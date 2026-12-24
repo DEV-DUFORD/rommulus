@@ -9,7 +9,10 @@
 namespace romm3ds {
 
 namespace {
-constexpr const char* kClientVersion = "0.5.3-3ds";
+#ifndef ROMM3DS_APP_VERSION
+#define ROMM3DS_APP_VERSION "0.5.2"
+#endif
+constexpr const char* kClientVersion = ROMM3DS_APP_VERSION "-3ds";
 }
 
 RommApiClient::RommApiClient(IHttpClient& http) : http_(http) {}
@@ -641,6 +644,7 @@ ApiResult<std::vector<uint8_t>> RommApiClient::downloadBinary(
     req.url = url;
     req.timeoutSeconds = timeoutSeconds;
     req.maxResponseBytes = maxResponseBytes;
+    req.omitAuth = (origin_.empty() || url.rfind(origin_, 0) != 0);
     auto resp = http_.execute(req);
     if (!resp.ok()) {
         return ApiResult<std::vector<uint8_t>>::fail("HTTP " + std::to_string(resp.statusCode), resp.statusCode, resp.statusCode == 401);
@@ -868,8 +872,8 @@ ApiResult<StreamingSessionStatus> RommApiClient::joinStreamSession(
     auto doc = nlohmann::json::parse(resp.body, nullptr, false);
     if (!doc.is_discarded() && doc.is_object()) {
         st.status = "running";
-        st.platform = doc.value("platform", platform);
-        st.host = doc.value("host", "");
+        st.platform = (doc.contains("platform") && doc["platform"].is_string()) ? doc["platform"].get<std::string>() : platform;
+        st.host = (doc.contains("host") && doc["host"].is_string()) ? doc["host"].get<std::string>() : "";
     }
     return ApiResult<StreamingSessionStatus>::ok(std::move(st), resp.statusCode);
 }

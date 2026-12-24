@@ -300,6 +300,7 @@ private:
     // Save Picker & Conflict state
     std::vector<ServerSaveInfo> detailServerSaves_;
     int savePickerSel_ = 0;
+    int savePickerScroll_ = 0;
     SaveConflictInfo pendingConflict_;
     std::string pendingConflictLocalPath_;
     std::string pendingConflictUploadName_;

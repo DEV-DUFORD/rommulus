@@ -130,7 +130,9 @@ target_link_libraries(RomMulus PRIVATE
     ctru
     m
 )
-target_compile_definitions(RomMulus PRIVATE ROMM3DS_HAS_WEBP=1)
+set(ROMM_APP_VERSION "0.5.2" CACHE STRING "RomMulus version string")
+target_compile_definitions(romm3ds_core_arm PUBLIC ROMM3DS_APP_VERSION="${ROMM_APP_VERSION}")
+target_compile_definitions(RomMulus PRIVATE ROMM3DS_HAS_WEBP=1 ROMM3DS_APP_VERSION="${ROMM_APP_VERSION}")
 
 # Generate SMDH metadata & RomMulus.3dsx with bundled RomFS (cacert.pem)
 set(ROMM_SMDH "${CMAKE_CURRENT_BINARY_DIR}/RomMulus.smdh")

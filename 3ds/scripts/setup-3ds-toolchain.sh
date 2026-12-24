@@ -14,7 +14,7 @@ LIBWEBP_VERSION="1.4.0"
 
 mkdir -p "${DEVKITPRO}" "${TOOLS_DIR}"
 
-if [ ! -x "${DEVKITPRO}/devkitARM/bin/arm-none-eabi-gcc" ] || [ ! -f "${DEVKITPRO}/portlibs/3ds/lib/libcurl.a" ]; then
+if [ ! -f "${DEVKITPRO}/.rommulus-dkp-ready" ] || [ ! -x "${DEVKITPRO}/devkitARM/bin/arm-none-eabi-gcc" ] || [ ! -f "${DEVKITPRO}/portlibs/3ds/lib/libcurl.a" ]; then
     echo "==> Extracting devkitpro/devkitarm:latest into ${DEVKITPRO}"
     python3 - "${DEVKITPRO}" <<'PY'
 import io
@@ -129,6 +129,7 @@ for idx, layer in enumerate(layers, 1):
                         os.chmod(target, member.mode & 0o777)
 print("    devkitPro extraction complete.")
 PY
+    touch "${DEVKITPRO}/.rommulus-dkp-ready"
 else
     echo "==> Reusing existing devkitPro toolchain in ${DEVKITPRO}"
 fi
@@ -141,7 +142,8 @@ if ! grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" < <("${NM_BIN}" "$
     trap 'rm -rf "${TMP_MBED}"' EXIT
     curl -fsSL "https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v${MBEDTLS_VERSION}.tar.gz" \
         -o "${TMP_MBED}/mbedtls.tar.gz"
-    curl -fsSL "https://raw.githubusercontent.com/devkitPro/pacman-packages/master/3ds/mbedtls/mbedtls-${MBEDTLS_VERSION}.patch" \
+    # Pinned to exact devkitPro/pacman-packages commit so upstream master bumps never 404!
+    curl -fsSL "https://raw.githubusercontent.com/devkitPro/pacman-packages/eb53bd49cb75a713e25f0bd6154209255e15d37c/3ds/mbedtls/mbedtls-${MBEDTLS_VERSION}.patch" \
         -o "${TMP_MBED}/mbedtls.patch"
     tar -xzf "${TMP_MBED}/mbedtls.tar.gz" -C "${TMP_MBED}"
     MBED_SRC="${TMP_MBED}/mbedtls-${MBEDTLS_VERSION}"

@@ -947,6 +947,31 @@ void testRomVariantMatching() {
     CHECK(storage.cachedCoverCacheBytes() == 0);
     CHECK(storage.totalCoverCacheBytes() == 0);
 
+    // Regression: sequel / edition titles must NEVER cross-match, and whole-word demo checks
+    // must allow retail titles containing substrings like "Trials" or "Demon"!
+    CHECK(scoreRomTitleSimilarity("Pokemon Black Version", "Pokemon Black Version 2") == 0.0f);
+    CHECK(scoreRomTitleSimilarity("New Super Mario Bros.", "New Super Mario Bros. 2") == 0.0f);
+    CHECK(scoreRomTitleSimilarity("Final Fantasy II", "Final Fantasy III") == 0.0f);
+    CHECK(scoreRomTitleSimilarity("Shin Megami Tensei IV", "Shin Megami Tensei IV: Apocalypse") == 0.0f);
+    CHECK(are3dsVariantTagsCompatible(
+        "Phoenix Wright: Ace Attorney - Trials and Tribulations",
+        "Phoenix Wright - Ace Attorney - Trials and Tribulations (USA).3ds",
+        "Ace Attorney", "Phoenix Wright: Trials and Tribulations"));
+    CHECK(are3dsVariantTagsCompatible(
+        "Demon King Box", "Demon King Box (USA).3ds", "Demon King", "Demon King Box"));
+
+    // Regression: ZIP reader must reject CRC-32 corruption
+    {
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> src = {{"save.dat", {'A','B','C','D','E'}}};
+        std::vector<uint8_t> zbytes;
+        std::string zerr;
+        CHECK(createZipFromEntries(src, zbytes, zerr));
+        // Flip one byte inside the stored payload to trigger CRC mismatch
+        zbytes[30 + 8] ^= 0xFF;
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> out;
+        CHECK(!readZipEntriesFromMemory(zbytes.data(), zbytes.size(), out, zerr));
+    }
+
     CHECK(storage.clearRomCache());
     auto loaded = storage.findCachedRom(25014);
     CHECK(loaded.has_value());

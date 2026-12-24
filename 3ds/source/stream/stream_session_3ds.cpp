@@ -43,7 +43,10 @@ StreamSession3DS::~StreamSession3DS() {
 }
 
 std::string StreamSession3DS::statusLine() const {
-    return statusText_;
+    LightLock_Lock(&statusLock_);
+    std::string copy = statusText_;
+    LightLock_Unlock(&statusLock_);
+    return copy;
 }
 
 void StreamSession3DS::ensureVideoTexture() {
@@ -94,6 +97,9 @@ bool StreamSession3DS::initMvdDecoder(int /*width*/, int /*height*/) {
         mvdstdExit();
         return false;
     }
+    // Mark mvdReady_ immediately after mvdstdInit succeeds so shutdownMvdDecoder()
+    // always calls mvdstdExit() (preventing a 9.44 MB linear FCRAM leak if linearAlloc fails!).
+    mvdReady_ = true;
 
     mvdInBuf_ = static_cast<uint8_t*>(linearAlloc(kMvdInBufSize));
     mvdOutBuf_ = static_cast<uint16_t*>(linearAlloc(kMaxStreamW * kMaxStreamH * sizeof(uint16_t)));
@@ -116,7 +122,6 @@ bool StreamSession3DS::initMvdDecoder(int /*width*/, int /*height*/) {
     );
     MVDSTD_SetConfig(&mvdCfg_);
 
-    mvdReady_ = true;
     mvdWorkBufSize_ = MVD_DEFAULT_WORKBUF_SIZE;
     gotFirstSps_ = false;
     waitingForIdr_ = true;
@@ -356,10 +361,10 @@ void StreamSession3DS::heartbeatThreadMain(void* arg) {
     auto* self = static_cast<StreamSession3DS*>(arg);
     if (!self || self->params_.serverOrigin.empty()) return;
 
-    CurlHttpClient hbHttp;
-    hbHttp.setBearerToken(self->params_.bearerToken);
-    hbHttp.setSessionCookie(self->params_.cookieHeader);
-    RommApiClient hbApi(hbHttp);
+    self->hbHttp_.clearAbort();
+    self->hbHttp_.setBearerToken(self->params_.bearerToken);
+    self->hbHttp_.setSessionCookie(self->params_.cookieHeader);
+    RommApiClient hbApi(self->hbHttp_);
     hbApi.setOrigin(self->params_.serverOrigin);
 
     u64 lastMs = osGetTime();
@@ -372,6 +377,7 @@ void StreamSession3DS::heartbeatThreadMain(void* arg) {
             hbApi.streamHeartbeat(self->params_.platform, self->params_.container, self->params_.claimedAt);
         }
     }
+    self->hbHttp_.closePersistentHandle();
 }
 
 bool StreamSession3DS::sendControlText(const std::string& text) {
@@ -380,26 +386,29 @@ bool StreamSession3DS::sendControlText(const std::string& text) {
 }
 
 void StreamSession3DS::stop() {
-    stopRequested_ = true;
     if (padConnected_) {
         sendControlText(streaming::buildGamepadDisconnectCommand(0));
         padConnected_ = false;
     }
+    stopRequested_ = true;
+    hbHttp_.requestAbort();
+
+    // Join Core 2 mediaThread_ BEFORE closing rtc_/ws_ so mbedtls SSL/SCTP/UDP state is never freed while in use!
+    if (mediaThread_) {
+        if (R_SUCCEEDED(threadJoin(mediaThread_, 10000000000ULL))) {
+            threadFree(mediaThread_);
+            mediaThread_ = nullptr;
+        }
+    }
+    if (heartbeatThread_) {
+        if (R_SUCCEEDED(threadJoin(heartbeatThread_, 10000000000ULL))) {
+            threadFree(heartbeatThread_);
+            heartbeatThread_ = nullptr;
+        }
+    }
+
     ws_.close();
     rtc_.close();
-
-    if (heartbeatThread_) {
-        if (R_SUCCEEDED(threadJoin(heartbeatThread_, 5000000000ULL))) {
-            threadFree(heartbeatThread_);
-        }
-        heartbeatThread_ = nullptr;
-    }
-    if (mediaThread_) {
-        if (R_SUCCEEDED(threadJoin(mediaThread_, 5000000000ULL))) {
-            threadFree(mediaThread_);
-        }
-        mediaThread_ = nullptr;
-    }
 
     useWebRtc_ = false;
     active_ = false;
@@ -815,13 +824,13 @@ void StreamSession3DS::handleJpegFrame(const SelkiesVideoPacket& pkt) {
         return;
     }
     cinfo.out_color_space = JCS_RGB;
-    if (cinfo.image_width > kMaxStreamW) {
+    if (cinfo.image_width > kTexW || cinfo.image_height > kTexH) {
         cinfo.scale_num = 1;
         cinfo.scale_denom = 2;
     }
     jpeg_start_decompress(&cinfo);
-    unsigned w = std::min<unsigned>(cinfo.output_width, kMaxStreamW);
-    unsigned h = std::min<unsigned>(cinfo.output_height, kMaxStreamH);
+    unsigned w = std::min<unsigned>(cinfo.output_width, kTexW);
+    unsigned h = std::min<unsigned>(cinfo.output_height, kTexH);
 
     std::vector<uint16_t> rgb565(static_cast<size_t>(w) * h);
     std::vector<uint8_t> row(cinfo.output_width * 3);
@@ -1062,16 +1071,18 @@ void StreamSession3DS::renderTopScreen(bool stretchFull) {
     float x = (screenW - drawW) * 0.5f;
     float y = (screenH - drawH) * 0.5f;
 
-    subTex_.width = static_cast<u16>(drawSrcW);
-    subTex_.height = static_cast<u16>(drawSrcH);
+    unsigned clampedW = std::min<unsigned>(drawSrcW, kTexW);
+    unsigned clampedH = std::min<unsigned>(drawSrcH, kTexH);
+    subTex_.width = static_cast<u16>(clampedW);
+    subTex_.height = static_cast<u16>(clampedH);
     subTex_.left = 0.0f;
     subTex_.top = 1.0f;
-    subTex_.right = static_cast<float>(drawSrcW) / static_cast<float>(kTexW);
-    subTex_.bottom = 1.0f - (static_cast<float>(drawSrcH) / static_cast<float>(kTexH));
+    subTex_.right = static_cast<float>(clampedW) / static_cast<float>(kTexW);
+    subTex_.bottom = 1.0f - (static_cast<float>(clampedH) / static_cast<float>(kTexH));
 
     C2D_DrawImageAt(videoImg_, x, y, 0.5f, nullptr,
-                    drawW / static_cast<float>(drawSrcW),
-                    drawH / static_cast<float>(drawSrcH));
+                    drawW / static_cast<float>(clampedW),
+                    drawH / static_cast<float>(clampedH));
 }
 
 } // namespace romm3ds

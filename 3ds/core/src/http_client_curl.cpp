@@ -151,7 +151,7 @@ size_t headerCb(char* buffer, size_t size, size_t nitems, void* userdata) {
         for (char& c : lowerKey) {
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
         }
-        if (lowerKey == "date" && !val.empty()) {
+        if (lowerKey == "date" && !val.empty() && col->cookieJar) {
             StorageManager::syncClockFromHttpDate(val);
         }
         if (lowerKey == "set-cookie" && col->cookieJar) {
@@ -233,7 +233,10 @@ void applyCommonCurlOpts(
     bool followRedirects
 ) {
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "RomMulus-3DS/0.5.3");
+#ifndef ROMM3DS_APP_VERSION
+#define ROMM3DS_APP_VERSION "0.5.2"
+#endif
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "RomMulus-3DS/" ROMM3DS_APP_VERSION);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeoutSeconds));
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, followRedirects ? 1L : 0L);
@@ -334,6 +337,14 @@ bool tryHttpcStreamDownload(
         ctxOpen = false;
     };
 
+    auto extractOrigin = [](const std::string& u) -> std::string {
+        size_t sp = u.find("://");
+        if (sp == std::string::npos) return {};
+        size_t slash = u.find('/', sp + 3);
+        return (slash == std::string::npos) ? u : u.substr(0, slash);
+    };
+    const std::string initialOrigin = extractOrigin(url);
+
     for (int redir = 0; redir < 6; ++redir) {
         Result openRc = httpcOpenContext(&ctx, HTTPC_METHOD_GET, curUrl.c_str(), 1);
         if (R_FAILED(openRc)) {
@@ -345,12 +356,14 @@ bool tryHttpcStreamDownload(
 
         httpcSetSSLOpt(&ctx, SSLCOPT_DisableVerify);
         httpcSetKeepAlive(&ctx, HTTPC_KEEPALIVE_ENABLED);
-        httpcAddRequestHeaderField(&ctx, "User-Agent", "RomMulus-3DS/0.5.3");
-        if (!bearerToken.empty()) {
+        httpcAddRequestHeaderField(&ctx, "User-Agent", "RomMulus-3DS/" ROMM3DS_APP_VERSION);
+        // Never leak RomM Bearer tokens or session cookies across cross-origin redirects (e.g. S3/R2/CDN)!
+        const bool sameOrigin = (!initialOrigin.empty() && extractOrigin(curUrl) == initialOrigin);
+        if (sameOrigin && !bearerToken.empty()) {
             std::string auth = "Bearer " + bearerToken;
             httpcAddRequestHeaderField(&ctx, "Authorization", auth.c_str());
         }
-        if (!sessionCookie.empty()) {
+        if (sameOrigin && !sessionCookie.empty()) {
             httpcAddRequestHeaderField(&ctx, "Cookie", sessionCookie.c_str());
         }
         if (rangeStart >= 0) {
@@ -499,6 +512,14 @@ void CurlHttpClient::closePersistentHandle() {
     }
 }
 
+void CurlHttpClient::tryClosePersistentHandle() {
+    std::unique_lock<std::mutex> lk(handleMutex_, std::try_to_lock);
+    if (lk.owns_lock() && easyHandle_) {
+        curl_easy_cleanup(static_cast<CURL*>(easyHandle_));
+        easyHandle_ = nullptr;
+    }
+}
+
 void CurlHttpClient::requestAbort() {
     abortRequested_.store(true, std::memory_order_relaxed);
 }
@@ -507,11 +528,26 @@ void CurlHttpClient::clearAbort() {
     abortRequested_.store(false, std::memory_order_relaxed);
 }
 
-void CurlHttpClient::setBearerToken(const std::string& token) { bearerToken_ = token; }
-void CurlHttpClient::setSessionCookie(const std::string& cookie) { sessionCookie_ = cookie; }
-void CurlHttpClient::setAllowInsecureTls(bool allow) { allowInsecureTls_ = allow; }
-void CurlHttpClient::setCaBundlePath(const std::string& path) { caBundlePath_ = path; }
-std::string CurlHttpClient::sessionCookie() const { return sessionCookie_; }
+void CurlHttpClient::setBearerToken(const std::string& token) {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    bearerToken_ = token;
+}
+void CurlHttpClient::setSessionCookie(const std::string& cookie) {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    sessionCookie_ = cookie;
+}
+void CurlHttpClient::setAllowInsecureTls(bool allow) {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    allowInsecureTls_ = allow;
+}
+void CurlHttpClient::setCaBundlePath(const std::string& path) {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    caBundlePath_ = path;
+}
+std::string CurlHttpClient::sessionCookie() const {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    return sessionCookie_;
+}
 std::string CurlHttpClient::lastTransferTag() const {
     std::lock_guard<std::mutex> lk(tagMutex_);
     return lastTransferTag_;
@@ -549,8 +585,18 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
             return resp;
         }
 
+        std::string snapBearer, snapCookie, snapCa;
+        bool snapInsecure = false;
+        {
+            std::lock_guard<std::mutex> alk(authMutex_);
+            snapBearer = bearerToken_;
+            snapCookie = sessionCookie_;
+            snapCa = caBundlePath_;
+            snapInsecure = allowInsecureTls_;
+        }
+
         resp = HttpResponse{};
-        applyCommonCurlOpts(curl, caBundlePath_, allowInsecureTls_, request.timeoutSeconds, request.followRedirects);
+        applyCommonCurlOpts(curl, snapCa, snapInsecure, request.timeoutSeconds, request.followRedirects);
         curl_easy_setopt(curl, CURLOPT_URL, request.url.c_str());
         // Request gzip/deflate on JSON API responses (4x smaller wire payloads & 4x less TLS decryption on 268 MHz Old 2DS!)
         if (request.responseFilePath.empty() && request.rangeStart < 0) {
@@ -582,13 +628,13 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
         static const std::string kEmptyAuth;
         struct curl_slist* hdrs = buildAuthHeaders(
             request.headers,
-            request.omitAuth ? kEmptyAuth : bearerToken_,
-            request.omitAuth ? kEmptyAuth : sessionCookie_
+            request.omitAuth ? kEmptyAuth : snapBearer,
+            request.omitAuth ? kEmptyAuth : snapCookie
         );
         if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
         std::string capturedCookie;
-        HeaderCollector hc{&resp.headers, &capturedCookie};
+        HeaderCollector hc{&resp.headers, request.omitAuth ? nullptr : &capturedCookie};
         FILE* outFile = nullptr;
         std::vector<char> outFileBuf;
         if (!request.responseFilePath.empty()) {
@@ -620,22 +666,31 @@ HttpResponse CurlHttpClient::execute(const HttpRequest& request) {
 
         CURLcode res = curl_easy_perform(curl);
         if (hdrs) curl_slist_free_all(hdrs);
+        bool fileCloseErr = false;
         if (outFile) {
-            std::fclose(outFile);
+            if (std::fflush(outFile) != 0) fileCloseErr = true;
+            if (std::fclose(outFile) != 0) fileCloseErr = true;
             outFile = nullptr;
         }
 
-        if (res == CURLE_OK) {
+        if (res == CURLE_OK && !fileCloseErr) {
             long code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
             resp.statusCode = static_cast<int>(code);
-            if (!capturedCookie.empty()) {
+            if (!request.omitAuth && !capturedCookie.empty()) {
                 resp.setCookieHeader = capturedCookie;
+                std::lock_guard<std::mutex> alk(authMutex_);
                 mergeCookieString(sessionCookie_, capturedCookie);
             }
             if (!resp.ok() && !request.responseFilePath.empty()) {
                 std::remove(request.responseFilePath.c_str());
             }
+            return resp;
+        }
+        if (fileCloseErr) {
+            if (!request.responseFilePath.empty()) std::remove(request.responseFilePath.c_str());
+            resp.statusCode = 0;
+            resp.errorMessage = "Disk write error (SD card full?)";
             return resp;
         }
 
@@ -687,10 +742,20 @@ HttpResponse CurlHttpClient::uploadMultipart(
         return resp;
     }
 
-    applyCommonCurlOpts(curl, caBundlePath_, allowInsecureTls_, timeoutSeconds, true);
+    std::string snapBearer, snapCookie, snapCa;
+    bool snapInsecure = false;
+    {
+        std::lock_guard<std::mutex> alk(authMutex_);
+        snapBearer = bearerToken_;
+        snapCookie = sessionCookie_;
+        snapCa = caBundlePath_;
+        snapInsecure = allowInsecureTls_;
+    }
+
+    applyCommonCurlOpts(curl, snapCa, snapInsecure, timeoutSeconds, true);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 
-    struct curl_slist* hdrs = buildAuthHeaders(headers, bearerToken_, sessionCookie_);
+    struct curl_slist* hdrs = buildAuthHeaders(headers, snapBearer, snapCookie);
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
     curl_mime* mime = curl_mime_init(curl);
@@ -717,6 +782,7 @@ HttpResponse CurlHttpClient::uploadMultipart(
         resp.statusCode = static_cast<int>(code);
         if (!capturedCookie.empty()) {
             resp.setCookieHeader = capturedCookie;
+            std::lock_guard<std::mutex> alk(authMutex_);
             mergeCookieString(sessionCookie_, capturedCookie);
         }
     } else {
@@ -748,6 +814,16 @@ HttpResponse CurlHttpClient::downloadToFile(
     std::vector<char> stdioBuf(256 * 1024);
     std::setvbuf(f, stdioBuf.data(), _IOFBF, stdioBuf.size());
 
+    std::string snapBearer, snapCookie, snapCa;
+    bool snapInsecure = false;
+    {
+        std::lock_guard<std::mutex> alk(authMutex_);
+        snapBearer = bearerToken_;
+        snapCookie = sessionCookie_;
+        snapCa = caBundlePath_;
+        snapInsecure = allowInsecureTls_;
+    }
+
 #ifdef __3DS__
     bool httpcWriteErr = false;
     HttpResponse httpcResp;
@@ -757,7 +833,7 @@ HttpResponse CurlHttpClient::downloadToFile(
         lastTransferTag_ = "HW";
     }
     if (tryHttpcStreamDownload(
-            url, bearerToken_, sessionCookie_,
+            url, snapBearer, snapCookie,
             [&](const uint8_t* data, size_t len) -> bool {
                 if (std::fwrite(data, 1, len, f) != len) {
                     httpcWriteErr = true;
@@ -766,7 +842,8 @@ HttpResponse CurlHttpClient::downloadToFile(
                 return true;
             },
             progress, rangeStart, rangeEnd, httpcResp, httpcFailDiag)) {
-        std::fclose(f);
+        if (std::fflush(f) != 0) httpcWriteErr = true;
+        if (std::fclose(f) != 0) httpcWriteErr = true;
         if (httpcResp.ok() && !httpcWriteErr) {
             std::remove(destinationPath.c_str());
             if (std::rename(tmpPath.c_str(), destinationPath.c_str()) != 0) {
@@ -799,7 +876,7 @@ HttpResponse CurlHttpClient::downloadToFile(
     }
 
     // Large downloads (3DS games up to 2GB!) need no total-transfer timeout, only low-speed stall timeout
-    applyCommonCurlOpts(curl, caBundlePath_, allowInsecureTls_, 0, true);
+    applyCommonCurlOpts(curl, snapCa, snapInsecure, 0, true);
     curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 128L * 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
@@ -811,7 +888,7 @@ HttpResponse CurlHttpClient::downloadToFile(
         curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
     }
 
-    struct curl_slist* hdrs = buildAuthHeaders({}, bearerToken_, sessionCookie_);
+    struct curl_slist* hdrs = buildAuthHeaders({}, snapBearer, snapCookie);
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
     StreamState st;
@@ -825,9 +902,10 @@ HttpResponse CurlHttpClient::downloadToFile(
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &st);
 
     CURLcode res = curl_easy_perform(curl);
-    std::fclose(f);
+    if (std::fflush(f) != 0) st.writeError = true;
+    if (std::fclose(f) != 0) st.writeError = true;
 
-    if (res == CURLE_OK) {
+    if (res == CURLE_OK && !st.writeError) {
         long code = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
         resp.statusCode = static_cast<int>(code);
@@ -863,13 +941,22 @@ HttpResponse CurlHttpClient::downloadStream(
     int64_t rangeEnd
 ) {
     HttpResponse resp;
+    std::string snapBearer, snapCookie, snapCa;
+    bool snapInsecure = false;
+    {
+        std::lock_guard<std::mutex> alk(authMutex_);
+        snapBearer = bearerToken_;
+        snapCookie = sessionCookie_;
+        snapCa = caBundlePath_;
+        snapInsecure = allowInsecureTls_;
+    }
 #ifdef __3DS__
     std::string httpcFailDiag;
     {
         std::lock_guard<std::mutex> lk(tagMutex_);
         lastTransferTag_ = "HW";
     }
-    if (tryHttpcStreamDownload(url, bearerToken_, sessionCookie_, onChunk, progress, rangeStart, rangeEnd, resp, httpcFailDiag)) {
+    if (tryHttpcStreamDownload(url, snapBearer, snapCookie, onChunk, progress, rangeStart, rangeEnd, resp, httpcFailDiag)) {
         return resp;
     }
     {
@@ -883,7 +970,7 @@ HttpResponse CurlHttpClient::downloadStream(
         return resp;
     }
 
-    applyCommonCurlOpts(curl, caBundlePath_, allowInsecureTls_, 0, true);
+    applyCommonCurlOpts(curl, snapCa, snapInsecure, 0, true);
     curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 128L * 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
@@ -895,7 +982,7 @@ HttpResponse CurlHttpClient::downloadStream(
         curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
     }
 
-    struct curl_slist* hdrs = buildAuthHeaders({}, bearerToken_, sessionCookie_);
+    struct curl_slist* hdrs = buildAuthHeaders({}, snapBearer, snapCookie);
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
     StreamState st;

@@ -241,6 +241,21 @@ RomFileTags extractRomFileTags(const std::string& raw) {
     return tags;
 }
 
+static bool isDistinctiveEditionOrNumberToken(const std::string& tok) {
+    if (tok.empty()) return false;
+    bool allDigits = true;
+    for (unsigned char c : tok) {
+        if (!std::isdigit(c)) { allDigits = false; break; }
+    }
+    if (allDigits) return true;
+    // Roman numerals & sequel/edition distinguishers that separate distinct games/saves
+    return tok == "ii" || tok == "iii" || tok == "iv" || tok == "vi" || tok == "vii" ||
+           tok == "viii" || tok == "ix" || tok == "xi" || tok == "xii" ||
+           tok == "dx" || tok == "ultra" || tok == "plus" || tok == "2d" || tok == "3d" ||
+           tok == "hd" || tok == "ex" || tok == "x" || tok == "y" ||
+           tok == "apocalypse" || tok == "ultimate" || tok == "deluxe";
+}
+
 float scoreRomTitleSimilarity(const std::string& titleA, const std::string& titleB) {
     if (titleA.empty() || titleB.empty()) return 0.0f;
     auto tA = tokenizeNormalizedTitle(titleA);
@@ -251,22 +266,31 @@ float scoreRomTitleSimilarity(const std::string& titleA, const std::string& titl
     std::string jB = joinTokens(tB);
     if (jA == jB) return 1.0f;
 
-    if (jA.size() >= 8 && jB.size() >= 8) {
-        if (jA.find(jB) != std::string::npos || jB.find(jA) != std::string::npos) {
-            return 0.92f;
-        }
-    }
+    // Reject sequel / edition mismatches ("Pokemon Black" vs "Pokemon Black 2",
+    // "New Super Mario Bros" vs "New Super Mario Bros 2", "Final Fantasy II" vs "III", etc.)
+    std::set<std::string> sigA, sigB;
+    for (const auto& t : tA) if (isDistinctiveEditionOrNumberToken(t)) sigA.insert(t);
+    for (const auto& t : tB) if (isDistinctiveEditionOrNumberToken(t)) sigB.insert(t);
+    if (sigA != sigB) return 0.0f;
 
+    // Deduplicate tokens before computing overlap so repeated words cannot inflate scores > 1.0
+    std::set<std::string> setA(tA.begin(), tA.end());
+    std::set<std::string> setB(tB.begin(), tB.end());
     size_t matches = 0;
-    for (const auto& a : tA) {
-        if (std::find(tB.begin(), tB.end(), a) != tB.end()) ++matches;
+    for (const auto& a : setA) {
+        if (setB.count(a) > 0) ++matches;
     }
-    size_t minSz = std::min(tA.size(), tB.size());
-    size_t maxSz = std::max(tA.size(), tB.size());
+    size_t minSz = std::min(setA.size(), setB.size());
+    size_t maxSz = std::max(setA.size(), setB.size());
     if (matches == 0) return 0.0f;
     float cover = static_cast<float>(matches) / static_cast<float>(minSz);
     float jaccard = static_cast<float>(matches) / static_cast<float>(maxSz);
-    if (minSz >= 2 && cover >= 0.80f && jaccard >= 0.55f) {
+
+    // Token-boundary prefix match (only after sequel/edition parity passed!) for truncated SMDH short titles
+    if (matches == minSz && minSz >= 2 && jaccard >= 0.65f) {
+        return 0.88f + 0.08f * jaccard;
+    }
+    if (minSz >= 2 && cover >= 0.80f && jaccard >= 0.60f) {
         return 0.70f + 0.25f * jaccard;
     }
     return 0.0f;
@@ -359,12 +383,15 @@ bool are3dsVariantTagsCompatible(
         romTags.variants.insert(tTags.variants.begin(), tTags.variants.end());
     }
 
-    std::string lowSmdh = toLowerAscii(smdhShortTitle + " " + smdhLongTitle);
-    bool smdhIsDemo = (lowSmdh.find("demo") != std::string::npos ||
-                       lowSmdh.find("trial") != std::string::npos ||
-                       lowSmdh.find("preview") != std::string::npos ||
-                       lowSmdh.find("kiosk") != std::string::npos ||
-                       lowSmdh.find("taikenban") != std::string::npos);
+    // Whole-word token check so retail titles like "Trials and Tribulations" or "Demon" don't false-match!
+    auto smdhTokens = tokenizeNormalizedTitle(smdhShortTitle + " " + smdhLongTitle);
+    bool smdhIsDemo = false;
+    for (const auto& tok : smdhTokens) {
+        if (tok == "demo" || tok == "trial" || tok == "preview" || tok == "kiosk" || tok == "taikenban") {
+            smdhIsDemo = true;
+            break;
+        }
+    }
 
     bool romIsSpecial = !romTags.variants.empty();
     if (romIsSpecial && !smdhIsDemo) return false;
