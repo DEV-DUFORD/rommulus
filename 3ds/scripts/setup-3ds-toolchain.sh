@@ -162,21 +162,28 @@ if ! grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" < <("${NM_BIN}" "$
     for sym in MBEDTLS_SELF_TEST MBEDTLS_TIMING_C; do
         python3 "${MBED_SRC}/scripts/config.py" -f "${MBED_SRC}/include/mbedtls/config.h" unset "${sym}"
     done
+    # Prevent stock portlibs/3ds/include/mbedtls/config.h (pulled in via ZLIB_INCLUDE_DIRS)
+    # from shadowing our patched ${MBED_SRC}/include/mbedtls/config.h during cold builds!
+    rm -rf "${DEVKITPRO}/portlibs/3ds/include/mbedtls" "${DEVKITPRO}/portlibs/3ds/include/psa"
     DEVKITPRO="${DEVKITPRO}" cmake -G Ninja \
         -S "${MBED_SRC}" \
         -B "${TMP_MBED}/build" \
         -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
         -DCMAKE_INSTALL_PREFIX="${DEVKITPRO}/portlibs/3ds" \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-        -DCMAKE_C_FLAGS="-O3 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -D__3DS__ -Wno-error" \
+        -DCMAKE_C_FLAGS="-I${MBED_SRC}/include -O3 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -D__3DS__ -Wno-error" \
         -DZLIB_ROOT="${DEVKITPRO}/portlibs/3ds" \
         -DENABLE_ZLIB_SUPPORT=ON \
         -DENABLE_PROGRAMS=OFF \
         -DENABLE_TESTING=OFF
     cmake --build "${TMP_MBED}/build" -j"$(nproc)"
     cmake --install "${TMP_MBED}/build"
-    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" | grep -c "mbedtls_ssl_conf_dtls_srtp_protection_profiles" >/dev/null
-    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a" | grep -c "mbedtls_hardware_poll" >/dev/null
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedtls.a" | grep -q "mbedtls_ssl_conf_dtls_srtp_protection_profiles" || {
+        echo "ERROR: libmbedtls.a missing DTLS-SRTP symbols!" >&2; exit 1;
+    }
+    "${NM_BIN}" "${DEVKITPRO}/portlibs/3ds/lib/libmbedcrypto.a" | grep -q "mbedtls_hardware_poll" || {
+        echo "ERROR: libmbedcrypto.a missing mbedtls_hardware_poll!" >&2; exit 1;
+    }
     rm -rf "${TMP_MBED}"
     trap - EXIT
 else
