@@ -52,6 +52,18 @@ class NativeLibretroHost {
         contentPath: String,
     ): Boolean
 
+    /**
+     * Same as [nativeLoadCoreWithContent], but starts the emulation thread
+     * paused so SRAM adoption/restore finishes before frame 0 of `retro_run()`.
+     * Caller resumes gameplay via [nativeSetPaused]`(false)` once ready.
+     */
+    external fun nativeLoadCoreWithContentPaused(
+        corePath: String,
+        systemDir: String,
+        saveDir: String,
+        contentPath: String,
+    ): Boolean
+
     /** Stops the emulation thread and unloads the core. Safe to call even if nothing is loaded. */
     external fun nativeStopSession()
 
@@ -139,6 +151,9 @@ class NativeLibretroHost {
 
     /** Restores a state written by [nativeCheckpointState], rejecting incompatible envelopes. */
     external fun nativeRestoreState(statePath: String): Boolean
+
+    /** True if the loaded core advertises a non-zero `retro_serialize_size()`. */
+    external fun nativeSupportsSaveStates(): Boolean
 
     /**
      * Returns the exact byte-size of the currently loaded core's

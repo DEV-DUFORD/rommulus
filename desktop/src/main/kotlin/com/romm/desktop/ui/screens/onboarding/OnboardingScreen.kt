@@ -641,6 +641,8 @@ internal fun serverErrorMessage(error: OnboardingServerError): String = when (er
     OnboardingServerError.UserpassDisabled -> "Username/password login is disabled on that server."
     OnboardingServerError.InsecurePublicHttp ->
         "Plain HTTP is not allowed for public servers. Use HTTPS or a private-LAN address."
+    OnboardingServerError.TlsFailure ->
+        "Could not verify the server's HTTPS security certificate."
     OnboardingServerError.PersistenceFailure -> "Could not save the server address on this device."
 }
 

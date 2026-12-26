@@ -5,6 +5,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +61,8 @@ import com.romm.androidtv.library.ConnectionCheckState
 import com.romm.androidtv.library.SettingsLoginState
 import com.romm.androidtv.library.SettingsViewModel
 import com.romm.androidtv.library.ui.TvSwitch
+import com.romm.androidtv.network.CustomCertificateStore
+import com.romm.androidtv.network.RommOkHttpClient
 import com.romm.androidtv.platform.currentDeviceProfile
 
 /**
@@ -114,6 +118,36 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val profile = currentDeviceProfile()
+
+    val certStore = remember { RommOkHttpClient.customCertificateStore() }
+    var importedCerts by remember { mutableStateOf(certStore?.listCertificates().orEmpty()) }
+    var certStatusMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val importCertLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (certStore == null) {
+            certStatusMessage = false to "Certificate storage is not initialized."
+            return@rememberLauncherForActivityResult
+        }
+        val outcome = runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val raw = input.readBytes()
+                if (raw.size > CustomCertificateStore.MAX_IMPORT_BYTES) {
+                    throw IllegalArgumentException("Certificate file is too large (max 256 KiB).")
+                }
+                raw
+            } ?: throw IllegalArgumentException("Unable to read selected file.")
+            certStore.importCertificates(bytes).getOrThrow()
+        }
+        outcome.onSuccess { added ->
+            importedCerts = certStore.listCertificates()
+            val names = added.joinToString(", ") { it.subjectName }
+            certStatusMessage = true to "Imported ${added.size} certificate(s): $names"
+        }.onFailure { err ->
+            certStatusMessage = false to (err.message ?: "Invalid certificate file.")
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refresh()
@@ -289,6 +323,88 @@ fun SettingsScreen(
                     modifier = Modifier.padding(end = 4.dp),
                 )
                 Text(text = msg, color = Color(0xFFf44336))
+            }
+        }
+
+        // ---- Custom HTTPS Certificates ----
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = "Custom HTTPS Certificates",
+            style = MaterialTheme.typography.titleMedium,
+            color = RommTvColors.TextPrimary,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        Text(
+            text = "Device-installed user CAs are trusted automatically. You can also import custom .pem / .crt / .cer / .der certificates directly here.",
+            style = MaterialTheme.typography.bodySmall,
+            color = RommTvColors.TextSecondary,
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+        TvOutlinedButton(
+            onClick = {
+                try {
+                    importCertLauncher.launch(arrayOf("*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    certStatusMessage = false to "No file picker available on this device."
+                }
+            },
+            modifier = Modifier.testTag("settings_import_cert"),
+        ) {
+            Text("Import Certificate")
+        }
+        certStatusMessage?.let { (ok, msg) ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
+                Icon(
+                    imageVector = if (ok) Icons.Filled.CheckCircle else Icons.Filled.Error,
+                    contentDescription = null,
+                    tint = if (ok) Color(0xFF4caf50) else Color(0xFFf44336),
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+                Text(
+                    text = msg,
+                    color = if (ok) Color(0xFF4caf50) else Color(0xFFf44336),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (importedCerts.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                importedCerts.forEach { cert ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(RommTvColors.NightLo)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = cert.subjectName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = RommTvColors.TextPrimary,
+                            )
+                            Text(
+                                text = "SHA-256: ${cert.fingerprintSha256.take(16)}…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RommTvColors.TextSecondary,
+                            )
+                        }
+                        TvOutlinedButton(
+                            onClick = {
+                                if (certStore?.removeCertificate(cert.fingerprintSha256) == true) {
+                                    importedCerts = certStore.listCertificates()
+                                    certStatusMessage = true to "Removed ${cert.subjectName}"
+                                }
+                            },
+                        ) {
+                            Text("Remove")
+                        }
+                    }
+                }
             }
         }
 

@@ -64,6 +64,8 @@
     <string name="onboarding_server_error_setup">This RomM server has not completed setup</string>
     <string name="onboarding_server_error_userpass">Username/password login is disabled on this RomM server</string>
     <string name="onboarding_server_error_public_http">This server address is not secure. Use HTTPS, or an HTTP address on a private network.</string>
+    <string name="onboarding_server_error_tls">Could not verify the server\'s HTTPS certificate. Install its CA on this device or import a custom certificate (.pem / .crt) below.</string>
+    <string name="onboarding_import_certificate">Import HTTPS Certificate</string>
 
     <string name="onboarding_credentials_headline">Sign in to RomM</string>
     <string name="onboarding_credentials_instruction">Please enter your username and password</string>
@@ -109,6 +111,7 @@
     <!-- Pause Menu -->
     <string name="pause_menu_paused">Paused</string>
     <string name="pause_menu_resume">Resume</string>
+    <string name="pause_menu_save_load">Save &amp; Load</string>
     <string name="pause_menu_video_options">Video Options</string>
     <string name="pause_menu_controller_settings">Controller Settings</string>
     <string name="pause_menu_physical_controller_settings">Physical Controller Settings</string>
