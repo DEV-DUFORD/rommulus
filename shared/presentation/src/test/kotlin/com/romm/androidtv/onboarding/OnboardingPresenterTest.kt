@@ -426,11 +426,11 @@ class OnboardingPresenterTest {
     }
 
     @Test
-    fun `TlsFailure maps to generic invalid-server error`() = runTest {
+    fun `TlsFailure maps to typed TlsFailure server error`() = runTest {
         val h = make()
         goToServerValidation(h)
         h.validate.pending[0].complete(ServerValidationResult.TlsFailure)
-        assertError(h, OnboardingServerError.InvalidAddress)
+        assertError(h, OnboardingServerError.TlsFailure)
     }
 
     @Test

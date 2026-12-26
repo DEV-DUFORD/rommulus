@@ -79,7 +79,8 @@ void EmulationSession::releaseProcessSlot() {
 }
 
 bool EmulationSession::start(const std::string& corePath, const std::string& systemDir,
-                              const std::string& saveDir, const std::string& contentPath) {
+                              const std::string& saveDir, const std::string& contentPath,
+                              bool startPaused) {
     if (state_.load() != SessionState::kUninitialized) {
         lastError_ = "session already started";
         return false;
@@ -98,6 +99,20 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
                     (systemInfo.library_version ? systemInfo.library_version : "");
     isMgba_ = systemInfo.library_name != nullptr &&
               std::strcmp(systemInfo.library_name, "mGBA") == 0;
+    if (isMgba_) {
+        saveRamCoreKind_ = SaveRamCoreKind::kMgba;
+    } else if (systemInfo.library_name != nullptr &&
+               std::strcmp(systemInfo.library_name, "Gambatte") == 0) {
+        saveRamCoreKind_ = SaveRamCoreKind::kGambatte;
+    } else if (systemInfo.library_name != nullptr &&
+               std::strcmp(systemInfo.library_name, "Snes9x") == 0) {
+        saveRamCoreKind_ = SaveRamCoreKind::kSnes9x;
+    } else if (systemInfo.library_name != nullptr &&
+               std::strcmp(systemInfo.library_name, "Mupen64Plus-Next") == 0) {
+        saveRamCoreKind_ = SaveRamCoreKind::kMupen64PlusNext;
+    } else {
+        saveRamCoreKind_ = SaveRamCoreKind::kGeneric;
+    }
 
     std::vector<uint8_t> contentBuffer;
     if (!contentPath.empty() && !systemInfo.need_fullpath &&
@@ -282,6 +297,9 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
     }
 
     state_ = SessionState::kRunning;
+    if (startPaused) {
+        paused_.store(true);
+    }
 
     romm::audio::StartConfig audioConfig;
     audioConfig.sampleRate = avSampleRate_;
@@ -490,7 +508,10 @@ void EmulationSession::runLoop(bool& contextCreatedOut, bool& contextReleasedFor
 
     bool contextReleasedForPause = false;
     hardwareContextReleasedForPause_.store(false);
+    emulationThreadId_ = std::this_thread::get_id();
+    emulationThreadInLoop_.store(true, std::memory_order_release);
     while (threadShouldRun_.load()) {
+        processPendingCommand();
         if (hwRender) {
             const auto update = romm::gl::context().applyPendingWindowUpdate();
             if (update == romm::gl::HardwareContext::WindowUpdateResult::kAttached &&
@@ -544,14 +565,15 @@ void EmulationSession::runLoop(bool& contextCreatedOut, bool& contextReleasedFor
                     LOGE("HW render: swapBuffers failed while paused");
                 }
             }
-            // Skip retro_run() entirely: the core never advances, so the last
-            // presented video frame stays on screen and no new audio samples
-            // reach the audio sink's ring buffer (which mutes via its
-            // existing underrun-fills-silence path). Still pace this loop
-            // with the
-            // scheduler rather than busy-spinning so an immediate resume
-            // doesn't have to fight a saturated CPU core.
-            scheduler.waitForNextFrame();
+            // Skip retro_run() entirely while paused. Wait on commandCv_ so
+            // manual Save/Load State commands execute immediately (<1 ms)
+            // without busy-spinning.
+            {
+                std::unique_lock<std::mutex> lock(commandMutex_);
+                commandCv_.wait_for(lock, std::chrono::milliseconds(16), [this] {
+                    return commandPending_ || !paused_.load() || !threadShouldRun_.load();
+                });
+            }
             continue;
         }
 
@@ -623,7 +645,64 @@ void EmulationSession::runLoop(bool& contextCreatedOut, bool& contextReleasedFor
         }
     }
 
+    emulationThreadInLoop_.store(false, std::memory_order_release);
+    cancelPendingCommand();
     contextReleasedForPauseOut = contextReleasedForPause;
+}
+
+bool EmulationSession::runOnEmulationThread(std::function<bool()> task) {
+    if (std::this_thread::get_id() == emulationThreadId_) {
+        return task();
+    }
+    if (!emulationThreadInLoop_.load(std::memory_order_acquire) || !threadShouldRun_.load()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> submitLock(commandSubmitMutex_);
+    {
+        std::unique_lock<std::mutex> lock(commandMutex_);
+        if (!emulationThreadInLoop_.load(std::memory_order_acquire) || !threadShouldRun_.load()) {
+            return false;
+        }
+        pendingCommand_ = std::move(task);
+        commandPending_ = true;
+        commandDone_ = false;
+        commandResult_ = false;
+    }
+    commandCv_.notify_all();
+    std::unique_lock<std::mutex> lock(commandMutex_);
+    commandDoneCv_.wait(lock, [this] {
+        return commandDone_ || !emulationThreadInLoop_.load(std::memory_order_acquire) ||
+               !threadShouldRun_.load();
+    });
+    return commandDone_ && commandResult_;
+}
+
+void EmulationSession::processPendingCommand() {
+    std::function<bool()> task;
+    {
+        std::lock_guard<std::mutex> lock(commandMutex_);
+        if (!commandPending_) return;
+        task = std::move(pendingCommand_);
+        commandPending_ = false;
+    }
+    const bool result = task ? task() : false;
+    {
+        std::lock_guard<std::mutex> lock(commandMutex_);
+        commandResult_ = result;
+        commandDone_ = true;
+    }
+    commandDoneCv_.notify_all();
+}
+
+void EmulationSession::cancelPendingCommand() {
+    std::lock_guard<std::mutex> lock(commandMutex_);
+    if (commandPending_) {
+        pendingCommand_ = nullptr;
+        commandPending_ = false;
+        commandResult_ = false;
+        commandDone_ = true;
+    }
+    commandDoneCv_.notify_all();
 }
 
 void EmulationSession::stop() {
@@ -639,6 +718,7 @@ void EmulationSession::stop() {
     }
 
     threadShouldRun_ = false;
+    commandCv_.notify_all();
     {
         std::lock_guard<std::mutex> lock(lifecycleMutex_);
         teardownRequested_ = true;
@@ -757,13 +837,21 @@ bool EmulationSession::restoreSaveRam(const std::string& savePath) {
         LOGE("restoreSaveRam: core exposes no RETRO_MEMORY_SAVE_RAM region");
         return false;
     }
-    std::vector<uint8_t> restoreImage;
-    if (!expandSaveRamImageForRestore(isMgba_, size, saveImage, restoreImage)) {
+    if (!applySaveRamImageToBuffer(
+            saveRamCoreKind_, static_cast<uint8_t*>(data), size, saveImage)) {
         LOGE("restoreSaveRam: incompatible save size (expected %zu, got %zu)",
              size, saveImage.size());
         return false;
     }
-    std::memcpy(data, restoreImage.data(), restoreImage.size());
+
+    if (saveRamCoreKind_ == SaveRamCoreKind::kGambatte && saveImage.size() > size) {
+        void* rtcData = memoryDataUnlocked(RETRO_MEMORY_RTC);
+        const size_t rtcSize = memorySizeUnlocked(RETRO_MEMORY_RTC);
+        const size_t trailerSize = saveImage.size() - size;
+        if (rtcData != nullptr && rtcSize > 0 && rtcSize <= trailerSize) {
+            std::memcpy(rtcData, saveImage.data() + size, rtcSize);
+        }
+    }
 
     if (fns.romm_get_save_memory_size != nullptr &&
         fns.romm_get_save_memory_size() > 0) {
@@ -772,12 +860,27 @@ bool EmulationSession::restoreSaveRam(const std::string& savePath) {
             return false;
         }
     }
+
+    // If any frames already ran before restoreSaveRam() was invoked on a
+    // software core, reset the core so the game boots cleanly from frame 0
+    // seeing the restored SRAM rather than stale boot-time WRAM state.
+    if (!environment_.isHardwareRendering() &&
+        diagnostics_.frameCount.load(std::memory_order_relaxed) > 0 &&
+        fns.retro_reset != nullptr) {
+        fns.retro_reset();
+    }
     return true;
+}
+
+bool EmulationSession::supportsSaveStates() {
+    std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+    if (!core_.isLoaded()) return false;
+    return core_.functions().retro_serialize_size() > 0;
 }
 
 bool EmulationSession::checkpointState(const std::string& statePath) {
     std::vector<uint8_t> payload;
-    {
+    auto serializeTask = [this, &payload]() -> bool {
         std::lock_guard<std::mutex> lock(coreExecutionMutex_);
         if (!core_.isLoaded()) return false;
         const CoreFunctions& fns = core_.functions();
@@ -788,7 +891,13 @@ bool EmulationSession::checkpointState(const std::string& statePath) {
             LOGE("checkpointState: core serialization failed");
             return false;
         }
-    }
+        return true;
+    };
+
+    const bool serialized = emulationThreadInLoop_.load(std::memory_order_acquire)
+                                ? runOnEmulationThread(serializeTask)
+                                : serializeTask();
+    if (!serialized) return false;
 
     std::vector<uint8_t> encoded;
     if (!encodeSerializedState(coreIdentity_, payload, encoded)) return false;
@@ -799,22 +908,28 @@ bool EmulationSession::restoreState(const std::string& statePath) {
     std::vector<uint8_t> encoded;
     if (!readWholeFile(statePath, encoded)) return false;
 
-    std::lock_guard<std::mutex> lock(coreExecutionMutex_);
-    if (!core_.isLoaded()) return false;
-    const CoreFunctions& fns = core_.functions();
-    const size_t expectedSize = fns.retro_serialize_size();
-    if (expectedSize == 0) return false;
+    auto unserializeTask = [this, &encoded]() -> bool {
+        std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+        if (!core_.isLoaded()) return false;
+        const CoreFunctions& fns = core_.functions();
+        const size_t expectedSize = fns.retro_serialize_size();
+        if (expectedSize == 0) return false;
 
-    std::vector<uint8_t> payload;
-    if (!decodeSerializedState(encoded, coreIdentity_, expectedSize, payload)) {
-        LOGE("restoreState: incompatible or corrupt serialized state");
-        return false;
-    }
-    if (!fns.retro_unserialize(payload.data(), payload.size())) {
-        LOGE("restoreState: core unserialize failed");
-        return false;
-    }
-    return true;
+        std::vector<uint8_t> payload;
+        if (!decodeSerializedState(encoded, coreIdentity_, expectedSize, payload)) {
+            LOGE("restoreState: incompatible or corrupt serialized state");
+            return false;
+        }
+        if (!fns.retro_unserialize(payload.data(), payload.size())) {
+            LOGE("restoreState: core unserialize failed");
+            return false;
+        }
+        return true;
+    };
+
+    return emulationThreadInLoop_.load(std::memory_order_acquire)
+               ? runOnEmulationThread(unserializeTask)
+               : unserializeTask();
 }
 
 void EmulationSession::configureAutosave(const std::string& savePath,

@@ -183,7 +183,7 @@ fun ControllerConfigScreen(
                         if (focusedTabIndex.value == currentPlayer) {
                             val idx = lastFocusedRowByPlayer[currentPlayer]
                             val slot = lastFocusedSlotByPlayer[currentPlayer]
-                            rowFocusRequesters[idx to slot]?.requestFocus()
+                            runCatching { rowFocusRequesters[idx to slot]?.requestFocus() }
                             focusedTabIndex.value = null
                             true
                         } else false
@@ -191,7 +191,7 @@ fun ControllerConfigScreen(
                     Key.DirectionUp -> {
                         // Up from the first row enters the selected tab.
                         if (focusedRowIndex.value == 0) {
-                            tabFocusRequesters[currentPlayer].requestFocus()
+                            runCatching { tabFocusRequesters[currentPlayer].requestFocus() }
                             focusedRowIndex.value = null
                             true
                         } else false

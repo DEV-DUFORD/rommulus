@@ -66,6 +66,7 @@ class OnboardingScreenTest {
             OnboardingServerError.SetupIncomplete,
             OnboardingServerError.UserpassDisabled,
             OnboardingServerError.InsecurePublicHttp,
+            OnboardingServerError.TlsFailure,
             OnboardingServerError.PersistenceFailure,
         )
 

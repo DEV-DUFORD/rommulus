@@ -133,6 +133,37 @@ object SavePathPolicy {
     }
 
     /**
+     * Returns the absolute path for a manual save-state slot (`slotIndex` in 1..5)
+     * scoped identically to [slotSramPath], under `files/save_states/...`.
+     */
+    fun manualSaveStatePath(
+        filesDir: File,
+        serverKey: String,
+        userKey: String,
+        romId: Long,
+        romHash: String,
+        slotIndex: Int,
+    ): String {
+        require(serverKey.isNotBlank()) { "serverKey must not be blank" }
+        require(userKey.isNotBlank()) { "userKey must not be blank" }
+        require(romId > 0) { "romId must be a positive RomM ROM ID" }
+        require(romHash.isNotBlank()) { "romHash must not be blank" }
+        require(slotIndex in 1..9) { "slotIndex must be between 1 and 9" }
+
+        return File(
+            filesDir,
+            listOf(
+                "save_states",
+                sanitizeSegment(serverKey),
+                sanitizeSegment(userKey),
+                romId.toString(),
+                sanitizeSegment(romHash),
+                "slot-$slotIndex.state",
+            ).joinToString(File.separator),
+        ).absolutePath
+    }
+
+    /**
      * Extracts the slot segment from a canonical save path structured as
      * `.../saves/<serverKey>/<userKey>/<romId>/<romHash>/<slot>/<filename>`,
      * falling back to [AUTOSAVE_SLOT] if the path doesn't match that layout.

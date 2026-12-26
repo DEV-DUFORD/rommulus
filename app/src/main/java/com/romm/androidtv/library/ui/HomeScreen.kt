@@ -367,9 +367,14 @@ private fun RomShelf(
                         rowState.scrollToItem(restoreIndex)
                         withFrameNanos { }
                     }
-                    val requester = cardFocusRequesters[state.data[restoreIndex].id]
+                    val targetId = state.data.getOrNull(restoreIndex)?.id
                         ?: return@LaunchedEffect
-                    requester.requestFocus()
+                    try {
+                        cardFocusRequesters[targetId]?.requestFocus()
+                    } catch (_: IllegalStateException) {
+                        withFrameNanos { }
+                        runCatching { cardFocusRequesters[targetId]?.requestFocus() }
+                    }
                     onFocusRestored()
                 }
                 LazyRow(

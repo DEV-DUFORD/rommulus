@@ -112,7 +112,9 @@ import com.romm.androidtv.library.ui.RommTvTheme
 import com.romm.androidtv.library.RommTheme
 import com.romm.androidtv.library.ui.applyTheme
 import com.romm.androidtv.platform.rememberDeviceProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -154,6 +156,10 @@ class EmulationActivity : ComponentActivity() {
     private var ownsSessionGuard = false
     @Volatile
     private var sessionStarted = false
+    private val sessionLoadState = MutableStateFlow<SessionLoadState>(SessionLoadState.Loading)
+    private val supportsSaveStatesFlow = MutableStateFlow(false)
+    private val hasSaveRamFlow = MutableStateFlow(false)
+    private val isQuitting = AtomicBoolean(false)
     private val checkpointLock = Any()
     private val checkpointExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "emulation-checkpoint").apply { isDaemon = true }
@@ -330,6 +336,12 @@ class EmulationActivity : ComponentActivity() {
     companion object {
         private const val TAG = "EmulationActivity"
         private val isSessionActive = AtomicBoolean(false)
+        private val nativeTeardownExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "emulation-teardown").apply { isDaemon = true }
+        }
+        @Volatile
+        private var pendingTeardown: java.util.concurrent.Future<*>? = null
+        private const val MANUAL_SAVE_SLOT_COUNT = 5
 
         /**
          * Intent extras for a real-content launch (LIBRETRO_REFACTOR.md
@@ -487,193 +499,256 @@ class EmulationActivity : ComponentActivity() {
             savePath = filesDir.resolve("save/test_core_autosave.srm").absolutePath
         }
 
-        sessionStarted = if (contentPath != null) {
-            host.nativeLoadCoreWithContent(corePath, systemDir, saveDir, contentPath)
-        } else {
-            host.nativeLoadTestCore(corePath, systemDir, saveDir)
-        }
-        if (!sessionStarted) {
-            Log.e(TAG, "core load failed: ${host.nativeGetLastError()}")
-            Log.i(TAG, "telemetry: native session failed coreId=${coreId ?: "test_core"} romId=$stageRomId sessionId=$appSessionId category=${classifyLaunchFailure(host.nativeGetLastError())}")
-            try { journal.advance(this.sessionIdForJournal!!, DescriptorState.CRASHED, SessionDescriptorPatch(errorDetail = host.nativeGetLastError())) } catch (_: Exception) {}
-        } else {
-            // Phase B: advance journal to CORE_LOADED with canonical path and candidate size.
-            try {
-                val nativeSramSize = host.nativeGetSramSizeBytes()
-                if (nativeSramSize > 0L) {
-                    Log.d(TAG, "onCreate: JNI reported expectedSramSizeBytes=$nativeSramSize")
-                }
-                journal.advance(this.sessionIdForJournal!!, DescriptorState.CORE_LOADED,
-                    SessionDescriptorPatch(
-                        canonicalSavePath = savePath,
-                        rommSaveId = this.candidateMetadata?.rommSaveId,
-                        candidateDownloadedSizeBytes = this.candidateMetadata?.downloadedSizeBytes,
-                        expectedSramSizeBytes = if (nativeSramSize > 0L) nativeSramSize else null,
-                    ))
-            } catch (e: Exception) {
-                Log.w(TAG, "onCreate: journal advance to CORE_LOADED failed", e)
-            }
+        this.savePath = savePath
+        this.coreIdForMapping = coreId
 
-            // Telemetry (LIBRETRO_REFACTOR.md section 13, Phase 6 exit criterion: "telemetry
-            // identifies which native core/system ran"). No PII/credentials involved — just the
-            // resolved core/rom identity, correlated with the launch session ID.
-            Log.i(TAG, "telemetry: native session started coreId=${coreId ?: "test_core"} romId=$stageRomId sessionId=$appSessionId")
-
-            // Phase B: candidate validation — delegates to interface-driven CandidateAdoptionHelper
-            // for backup-before-restore ordering (LIBRETRO_REFACTOR.md Phase B).
-            val recoveringExistingSession = !shouldAttemptCandidateAdoption(existingSessionDescriptor)
-            val adoptionResult = this.candidateMetadata
-                ?.takeIf { !recoveringExistingSession }
-                ?.let { meta ->
-                    FilesystemCandidateAdoptionHelper().adoptCandidate(
-                        candidateMetadata = meta,
-                        canonicalSavePath = savePath,
-                        nativeSramSizeBytes = host.nativeGetSramSizeBytes(),
-                        backupStore = EmulationSaveBackupStore(filesDir),
-                        nativeRestore = { path -> host.nativeRestoreSaveRam(path) },
-                        nativeCheckpoint = { path -> host.nativeCheckpointSaveRam(path) },
-                    )
-                }
-
-            val candidateAdopted = when (adoptionResult) {
-                is AdoptionResult.Adopted -> {
-                    Log.i(TAG, "candidate-validation: adopted → canonical, hash=${adoptionResult.checkpointedHash} size=${adoptionResult.checkpointedSizeBytes}")
-                    if (adoptionResult.backupPath != null) {
-                        Log.i(TAG, "candidate-validation: canonical backed up to ${adoptionResult.backupPath}")
-                    } else {
-                        Log.d(TAG, "candidate-validation: no canonical local copy to back up")
-                    }
-                    try { journal.advance(this.sessionIdForJournal!!, DescriptorState.ADOPTED, SessionDescriptorPatch(
-                        candidatePath = this.candidateMetadata!!.candidatePath,
-                        rommSaveId = this.candidateMetadata!!.rommSaveId,
-                        checkpointedHash = adoptionResult.checkpointedHash,
-                        expectedSramSizeBytes = adoptionResult.checkpointedSizeBytes.takeIf { it > 0L },
-                    )) } catch (_: Exception) {}
-                    true
-                }
-                is AdoptionResult.RejectedSizeMismatch -> {
-                    Log.w(TAG, "candidate-validation: size mismatch — native=${adoptionResult.nativeSramSizeBytes} downloaded=${adoptionResult.downloadedSizeBytes}, rejecting candidate")
-                    try { journal.advance(this.sessionIdForJournal!!, DescriptorState.REJECTED, SessionDescriptorPatch(
-                        candidatePath = this.candidateMetadata!!.candidatePath,
-                        errorDetail = "size-mismatch: native=${adoptionResult.nativeSramSizeBytes} downloaded=${adoptionResult.downloadedSizeBytes}",
-                    )) } catch (_: Exception) {}
-                    false
-                }
-                is AdoptionResult.BackupFailed -> {
-                    Log.e(TAG, "candidate-validation: canonical backup failed — aborting adoption, preserving candidate: ${adoptionResult.error}")
-                    try { journal.advance(this.sessionIdForJournal!!, DescriptorState.REJECTED, SessionDescriptorPatch(
-                        candidatePath = this.candidateMetadata!!.candidatePath,
-                        errorDetail = "canonical backup failed: ${adoptionResult.error}",
-                    )) } catch (_: Exception) {}
-                    false
-                }
-                is AdoptionResult.RestoreFailed -> {
-                    Log.e(TAG, "candidate-validation: native restore failed — preserving candidate and canonical prior copy: ${adoptionResult.error}")
-                    try { journal.advance(this.sessionIdForJournal!!, DescriptorState.REJECTED, SessionDescriptorPatch(
-                        candidatePath = this.candidateMetadata!!.candidatePath,
-                        errorDetail = "candidate restore failed",
-                    )) } catch (_: Exception) {}
-                    false
-                }
-                is AdoptionResult.CheckpointFailed -> {
-                    Log.e(TAG, "candidate-validation: checkpoint failed — preserving candidate and canonical prior copy: ${adoptionResult.error}")
-                    try { journal.advance(this.sessionIdForJournal!!, DescriptorState.REJECTED, SessionDescriptorPatch(
-                        candidatePath = this.candidateMetadata!!.candidatePath,
-                        errorDetail = "canonical checkpoint failed",
-                    )) } catch (_: Exception) {}
-                    false
-                }
-                is AdoptionResult.NoSram -> {
-                    Log.w(TAG, "candidate-validation: core exposes no SRAM (size=${adoptionResult.nativeSramSizeBytes}), rejecting candidate")
-                    false
-                }
-                is AdoptionResult.UnexpectedError -> {
-                    Log.e(TAG, "candidate-validation: unexpected error: ${adoptionResult.error}")
-                    try { journal.advance(this.sessionIdForJournal!!, DescriptorState.REJECTED, SessionDescriptorPatch(
-                        candidatePath = this.candidateMetadata!!.candidatePath,
-                        errorDetail = "validation exception: ${adoptionResult.error}",
-                    )) } catch (_: Exception) {}
-                    false
-                }
-                // No candidate at all (the common case: negotiate returned no_op/upload, not
-                // download) is NOT "adopted" — it must still fall through to the normal
-                // restore-on-launch branch below, which is what actually loads the existing
-                // local autosave into the core's SRAM. Returning `true` here was the bug: it
-                // made onCreate() silently skip host.nativeRestoreSaveRam(savePath) on every
-                // ordinary relaunch, so a correctly-uploaded/checkpointed local save file was
-                // never loaded back into the core and the game always started fresh.
-                null -> false
-            }
-
-            if (recoveringExistingSession) {
-                val restored = host.nativeRestoreSaveRam(savePath)
-                Log.i(TAG, "process-death recovery: skipped candidate re-adoption; canonical restored=$restored")
-            } else if (candidateAdopted) {
-                Log.d(TAG, "candidate adopted, skipping normal restore-on-launch")
-            } else if (this.candidateMetadata != null) {
-                Log.i(TAG, "candidate rejected, falling through to normal restore-on-launch")
-                val restored = host.nativeRestoreSaveRam(savePath)
-                Log.d(TAG, "restore-on-launch (post-rejection): restored=$restored path=$savePath")
-            } else {
-                // Normal no-candidate launch: existing restore-on-launch behavior unchanged.
-                val restored = host.nativeRestoreSaveRam(savePath)
-                Log.d(TAG, "restore-on-launch: restored=$restored path=$savePath")
-            }
-
-            val recoveryDescriptor = journal.read(appSessionId)
-            val recoveryFile = recoveryStatePath?.let(::File)
-            if (recoveryDescriptor?.recoveryPauseOverlay != null) {
-                // Pause intent is durable independently of serialize support. Keep
-                // the recreated session paused even if no state exists or
-                // unserialize rejects it; SRAM has already been restored above and
-                // the user must explicitly choose Resume.
-                host.nativeSetPaused(true)
-                val restoredOverlay = savedInstanceState
-                    ?.getString(STATE_PAUSE_OVERLAY)
-                    ?: recoveryDescriptor.recoveryPauseOverlay
-                pauseOverlay.value = restoredPauseOverlay(restoredOverlay)
-                val restored = recoveryFile?.isFile == true &&
-                    recoveryDescriptor.recoveryStateVersion == RECOVERY_STATE_VERSION &&
-                    host.nativeRestoreState(recoveryFile.absolutePath)
-                Log.i(
-                    TAG,
-                    "process-death recovery: stateRestored=$restored path=${recoveryFile?.absolutePath}",
+        val inputManager = getSystemService(INPUT_SERVICE) as InputManager
+        inputManager.registerInputDeviceListener(controllerRouter, null)
+        // Phase 4: also listen for disconnects so an in-progress capture
+        // cancels when the assigned controller is physically removed.
+        inputManager.registerInputDeviceListener(captureCoordinator, null)
+        controllerRouter.attachLifecycle(this)
+        intent.getStringArrayExtra(EXTRA_CONTROLLER_RECONNECT_KEYS)
+            ?.let { keys ->
+                controllerRouter.restorePreferredSlotAssignments(
+                    keys.map { it.ifEmpty { null } },
                 )
             }
-            host.nativeConfigureAutosave(savePath, SRAM_CHECKPOINT_INTERVAL_SECONDS)
+        controllerRouter.enumerateExistingDevices(inputManager)
+        intent.getIntArrayExtra(EXTRA_CONTROLLER_DEVICE_IDS)
+            ?.take(ControllerSlot.SLOT_COUNT)
+            ?.forEachIndexed { slotIndex, deviceId ->
+                if (deviceId >= 0) {
+                    controllerRouter.assignControllerToSlot(slotIndex, deviceId)
+                }
+            }
+        lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                controllerRouter.enumerateExistingDevices(inputManager)
+            }
+        })
 
-            val inputManager = getSystemService(INPUT_SERVICE) as InputManager
-            inputManager.registerInputDeviceListener(controllerRouter, null)
-            // Phase 4: also listen for disconnects so an in-progress capture
-            // cancels when the assigned controller is physically removed.
-            inputManager.registerInputDeviceListener(captureCoordinator, null)
-            controllerRouter.attachLifecycle(this)
-            intent.getStringArrayExtra(EXTRA_CONTROLLER_RECONNECT_KEYS)
-                ?.let { keys ->
-                    controllerRouter.restorePreferredSlotAssignments(
-                        keys.map { it.ifEmpty { null } },
+        // A per-core controller profile can reserve any two physical inputs as
+        // the pause shortcut. The router emits only on the unpressed -> pressed
+        // edge, so holding the pair cannot repeatedly open/close the overlay.
+        lifecycleScope.launch {
+            controllerRouter.pauseMenuRequests.collect {
+                if (sessionStarted &&
+                    pauseOverlay.value == PauseOverlay.CLOSED &&
+                    !saveFailureVisible.value
+                ) {
+                    controllerRouter.releaseAllInputs()
+                    inputAdapter.pushCurrentState()
+                    pauseOverlay.value = PauseOverlay.MENU
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            pauseOverlay.drop(1).collect { overlay ->
+                if (overlay == PauseOverlay.CLOSED) {
+                    clearConsumedRecoveryState()
+                }
+            }
+        }
+
+        // Load core, validate/adopt candidate SRAM, and restore saves off the main thread
+        // so slow eMMC / large ROMs never block Activity.onCreate (ANR) and so retro_run()
+        // starts paused and never boots before SRAM restore completes.
+        val savedOverlayName = savedInstanceState?.getString(STATE_PAUSE_OVERLAY)
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                try {
+                    pendingTeardown?.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: Exception) {
+                }
+
+                val started = if (contentPath != null) {
+                    host.nativeLoadCoreWithContentPaused(corePath, systemDir, saveDir, contentPath)
+                } else {
+                    host.nativeLoadTestCore(corePath, systemDir, saveDir)
+                }
+                if (!started) {
+                    val err = host.nativeGetLastError()
+                    Log.e(TAG, "core load failed: $err")
+                    Log.i(TAG, "telemetry: native session failed coreId=${coreId ?: "test_core"} romId=$stageRomId sessionId=$appSessionId category=${classifyLaunchFailure(err)}")
+                    try {
+                        journal.advance(appSessionId, DescriptorState.CRASHED, SessionDescriptorPatch(errorDetail = err))
+                    } catch (_: Exception) {}
+                    return@withContext SessionLoadState.Failed(err, classifyLaunchFailure(err))
+                }
+
+                // Phase B: advance journal to CORE_LOADED with canonical path and candidate size.
+                val nativeSramSize = host.nativeGetSramSizeBytes()
+                try {
+                    if (nativeSramSize > 0L) {
+                        Log.d(TAG, "onCreate: JNI reported expectedSramSizeBytes=$nativeSramSize")
+                    }
+                    journal.advance(
+                        appSessionId,
+                        DescriptorState.CORE_LOADED,
+                        SessionDescriptorPatch(
+                            canonicalSavePath = savePath,
+                            rommSaveId = this@EmulationActivity.candidateMetadata?.rommSaveId,
+                            candidateDownloadedSizeBytes = this@EmulationActivity.candidateMetadata?.downloadedSizeBytes,
+                            expectedSramSizeBytes = if (nativeSramSize > 0L) nativeSramSize else null,
+                        ),
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "onCreate: journal advance to CORE_LOADED failed", e)
+                }
+
+                Log.i(TAG, "telemetry: native session started coreId=${coreId ?: "test_core"} romId=$stageRomId sessionId=$appSessionId")
+
+                val recoveringExistingSession = !shouldAttemptCandidateAdoption(existingSessionDescriptor)
+                val adoptionResult = this@EmulationActivity.candidateMetadata
+                    ?.takeIf { !recoveringExistingSession }
+                    ?.let { meta ->
+                        FilesystemCandidateAdoptionHelper().adoptCandidate(
+                            candidateMetadata = meta,
+                            canonicalSavePath = savePath,
+                            nativeSramSizeBytes = nativeSramSize,
+                            backupStore = EmulationSaveBackupStore(filesDir),
+                            nativeRestore = { path -> host.nativeRestoreSaveRam(path) },
+                            nativeCheckpoint = { path -> host.nativeCheckpointSaveRam(path) },
+                        )
+                    }
+
+                val candidateAdopted = when (adoptionResult) {
+                    is AdoptionResult.Adopted -> {
+                        Log.i(TAG, "candidate-validation: adopted → canonical, hash=${adoptionResult.checkpointedHash} size=${adoptionResult.checkpointedSizeBytes}")
+                        if (adoptionResult.backupPath != null) {
+                            Log.i(TAG, "candidate-validation: canonical backed up to ${adoptionResult.backupPath}")
+                        } else {
+                            Log.d(TAG, "candidate-validation: no canonical local copy to back up")
+                        }
+                        try {
+                            journal.advance(
+                                appSessionId,
+                                DescriptorState.ADOPTED,
+                                SessionDescriptorPatch(
+                                    candidatePath = this@EmulationActivity.candidateMetadata!!.candidatePath,
+                                    rommSaveId = this@EmulationActivity.candidateMetadata!!.rommSaveId,
+                                    checkpointedHash = adoptionResult.checkpointedHash,
+                                    expectedSramSizeBytes = adoptionResult.checkpointedSizeBytes.takeIf { it > 0L },
+                                ),
+                            )
+                        } catch (_: Exception) {}
+                        true
+                    }
+                    is AdoptionResult.RejectedSizeMismatch -> {
+                        Log.w(TAG, "candidate-validation: size mismatch — native=${adoptionResult.nativeSramSizeBytes} downloaded=${adoptionResult.downloadedSizeBytes}, rejecting candidate")
+                        try {
+                            journal.advance(
+                                appSessionId,
+                                DescriptorState.REJECTED,
+                                SessionDescriptorPatch(
+                                    candidatePath = this@EmulationActivity.candidateMetadata!!.candidatePath,
+                                    errorDetail = "size-mismatch: native=${adoptionResult.nativeSramSizeBytes} downloaded=${adoptionResult.downloadedSizeBytes}",
+                                ),
+                            )
+                        } catch (_: Exception) {}
+                        false
+                    }
+                    is AdoptionResult.BackupFailed -> {
+                        Log.e(TAG, "candidate-validation: canonical backup failed — aborting adoption, preserving candidate: ${adoptionResult.error}")
+                        try {
+                            journal.advance(
+                                appSessionId,
+                                DescriptorState.REJECTED,
+                                SessionDescriptorPatch(
+                                    candidatePath = this@EmulationActivity.candidateMetadata!!.candidatePath,
+                                    errorDetail = "canonical backup failed: ${adoptionResult.error}",
+                                ),
+                            )
+                        } catch (_: Exception) {}
+                        false
+                    }
+                    is AdoptionResult.RestoreFailed -> {
+                        Log.e(TAG, "candidate-validation: native restore failed — preserving candidate and canonical prior copy: ${adoptionResult.error}")
+                        try {
+                            journal.advance(
+                                appSessionId,
+                                DescriptorState.REJECTED,
+                                SessionDescriptorPatch(
+                                    candidatePath = this@EmulationActivity.candidateMetadata!!.candidatePath,
+                                    errorDetail = "candidate restore failed",
+                                ),
+                            )
+                        } catch (_: Exception) {}
+                        false
+                    }
+                    is AdoptionResult.CheckpointFailed -> {
+                        Log.e(TAG, "candidate-validation: checkpoint failed — preserving candidate and canonical prior copy: ${adoptionResult.error}")
+                        try {
+                            journal.advance(
+                                appSessionId,
+                                DescriptorState.REJECTED,
+                                SessionDescriptorPatch(
+                                    candidatePath = this@EmulationActivity.candidateMetadata!!.candidatePath,
+                                    errorDetail = "canonical checkpoint failed",
+                                ),
+                            )
+                        } catch (_: Exception) {}
+                        false
+                    }
+                    is AdoptionResult.NoSram -> {
+                        Log.w(TAG, "candidate-validation: core exposes no SRAM (size=${adoptionResult.nativeSramSizeBytes}), rejecting candidate")
+                        false
+                    }
+                    is AdoptionResult.UnexpectedError -> {
+                        Log.e(TAG, "candidate-validation: unexpected error: ${adoptionResult.error}")
+                        try {
+                            journal.advance(
+                                appSessionId,
+                                DescriptorState.REJECTED,
+                                SessionDescriptorPatch(
+                                    candidatePath = this@EmulationActivity.candidateMetadata!!.candidatePath,
+                                    errorDetail = "validation exception: ${adoptionResult.error}",
+                                ),
+                            )
+                        } catch (_: Exception) {}
+                        false
+                    }
+                    null -> false
+                }
+
+                if (recoveringExistingSession) {
+                    val restored = host.nativeRestoreSaveRam(savePath)
+                    Log.i(TAG, "process-death recovery: skipped candidate re-adoption; canonical restored=$restored")
+                } else if (candidateAdopted) {
+                    Log.d(TAG, "candidate adopted, skipping normal restore-on-launch")
+                } else if (this@EmulationActivity.candidateMetadata != null) {
+                    Log.i(TAG, "candidate rejected, falling through to normal restore-on-launch")
+                    val restored = host.nativeRestoreSaveRam(savePath)
+                    Log.d(TAG, "restore-on-launch (post-rejection): restored=$restored path=$savePath")
+                } else {
+                    val restored = host.nativeRestoreSaveRam(savePath)
+                    Log.d(TAG, "restore-on-launch: restored=$restored path=$savePath")
+                }
+
+                val recoveryDescriptor = journal.read(appSessionId)
+                val recoveryFile = recoveryStatePath?.let(::File)
+                var keepPausedForRecovery = false
+                if (recoveryDescriptor?.recoveryPauseOverlay != null) {
+                    host.nativeSetPaused(true)
+                    keepPausedForRecovery = true
+                    val restoredOverlay = savedOverlayName ?: recoveryDescriptor.recoveryPauseOverlay
+                    pauseOverlay.value = restoredPauseOverlay(restoredOverlay)
+                    val restored = recoveryFile?.isFile == true &&
+                        recoveryDescriptor.recoveryStateVersion == RECOVERY_STATE_VERSION &&
+                        host.nativeRestoreState(recoveryFile.absolutePath)
+                    Log.i(
+                        TAG,
+                        "process-death recovery: stateRestored=$restored path=${recoveryFile?.absolutePath}",
                     )
                 }
-            controllerRouter.enumerateExistingDevices(inputManager)
-            intent.getIntArrayExtra(EXTRA_CONTROLLER_DEVICE_IDS)
-                ?.take(ControllerSlot.SLOT_COUNT)
-                ?.forEachIndexed { slotIndex, deviceId ->
-                    if (deviceId >= 0) {
-                        controllerRouter.assignControllerToSlot(slotIndex, deviceId)
-                    }
-                }
-            lifecycle.addObserver(LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_START) {
-                    controllerRouter.enumerateExistingDevices(inputManager)
-                }
-            })
 
-            // Phase 3: apply the core's saved controller config before gameplay input flows to
-            // native. loadCore is suspend, so this runs in lifecycleScope; inputAdapter.start is
-            // deferred into the same coroutine so mappings are installed first. On any failure we
-            // log and let the router keep its default mapping — never crash or block startup.
-            coreIdForMapping = coreId
-            lifecycleScope.launch {
+                host.nativeConfigureAutosave(savePath, SRAM_CHECKPOINT_INTERVAL_SECONDS)
+                supportsSaveStatesFlow.value = host.nativeSupportsSaveStates()
+                hasSaveRamFlow.value = nativeSramSize > 0L
+
+                // Apply saved controller mappings before unpausing gameplay.
                 try {
                     val config = controllerConfigRepository.loadCore(coreIdForMapping ?: "")
                     val profile = CoreControllerProfiles.byCoreId(coreIdForMapping ?: "")
@@ -683,52 +758,32 @@ class EmulationActivity : ComponentActivity() {
                 } catch (e: Exception) {
                     Log.w(TAG, "onCreate: failed to apply controller mappings, keeping defaults", e)
                 }
+
+                sessionStarted = true
+                if (!keepPausedForRecovery && pauseOverlay.value == PauseOverlay.CLOSED) {
+                    host.nativeSetPaused(false)
+                }
+                SessionLoadState.Ready
+            }
+
+            sessionLoadState.value = loaded
+            if (loaded is SessionLoadState.Ready) {
                 inputAdapter.start(lifecycleScope)
-            }
-
-            // Phase 3: live updates. observeCore emits the current merged config immediately, then
-            // re-emits on any change, so in-game config edits take effect right away. Empty configs
-            // produce an empty map and are a no-op on the router.
-            lifecycleScope.launch {
-                try {
-                    controllerConfigRepository.observeCore(coreIdForMapping ?: "")
-                        .collect { config ->
-                            val profile = CoreControllerProfiles.byCoreId(coreIdForMapping ?: "")
-                            if (profile != null) {
-                                controllerRouter.applyMappings(config.toRouterMappings(profile))
+                lifecycleScope.launch {
+                    try {
+                        controllerConfigRepository.observeCore(coreIdForMapping ?: "")
+                            .collect { config ->
+                                val profile = CoreControllerProfiles.byCoreId(coreIdForMapping ?: "")
+                                if (profile != null) {
+                                    controllerRouter.applyMappings(config.toRouterMappings(profile))
+                                }
                             }
-                        }
-                } catch (e: Exception) {
-                    Log.w(TAG, "onCreate: controller config observation stopped", e)
-                }
-            }
-
-            // A per-core controller profile can reserve any two physical inputs as
-            // the pause shortcut. The router emits only on the unpressed -> pressed
-            // edge, so holding the pair cannot repeatedly open/close the overlay.
-            lifecycleScope.launch {
-                controllerRouter.pauseMenuRequests.collect {
-                    if (sessionStarted &&
-                        pauseOverlay.value == PauseOverlay.CLOSED &&
-                        !saveFailureVisible.value
-                    ) {
-                        controllerRouter.releaseAllInputs()
-                        inputAdapter.pushCurrentState()
-                        pauseOverlay.value = PauseOverlay.MENU
-                    }
-                }
-            }
-
-            lifecycleScope.launch {
-                pauseOverlay.drop(1).collect { overlay ->
-                    if (overlay == PauseOverlay.CLOSED) {
-                        clearConsumedRecoveryState()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onCreate: controller config observation stopped", e)
                     }
                 }
             }
         }
-
-        this.savePath = savePath
 
         // The hardware capability is authoritative. The persisted global preference is collected
         // in Compose so toggling it from the pause menu takes effect immediately.
@@ -741,11 +796,20 @@ class EmulationActivity : ComponentActivity() {
         setContent {
             RommTvTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
+                    val loadState by sessionLoadState.collectAsState()
+                    val isSessionReady = loadState is SessionLoadState.Ready
+                    val supportsSaveStates by supportsSaveStatesFlow.collectAsState()
+                    val hasSaveRam by hasSaveRamFlow.collectAsState()
+
                     EmulationScreen(
                             host = host,
-                            sessionStarted = sessionStarted,
-                            lastError = host.nativeGetLastError(),
-                            failureCategory = if (!sessionStarted) classifyLaunchFailure(host.nativeGetLastError()) else LaunchFailureCategory.NONE,
+                            loadState = loadState,
+                            supportsSaveStates = supportsSaveStates,
+                            hasSaveRam = hasSaveRam,
+                            listManualSaveSlots = ::listManualSaveSlots,
+                            onSaveManualState = ::saveManualStateSlot,
+                            onLoadManualState = ::loadManualStateSlot,
+                            onManualSaveSram = ::manualCheckpointSram,
                             keyActivityEvents = keyActivityEvents,
                             backKeyHeld = backKeyHeld,
                             quickBackTapEvents = quickBackTapEvents,
@@ -779,19 +843,11 @@ class EmulationActivity : ComponentActivity() {
                             onCaptureCancel = { captureCoordinator.cancel() },
                     )
 
-                    // Phase 7: hide system bars during active gameplay (sessionStarted,
-                    // pauseOverlay == CLOSED, no save-failure UI) so the emulation is
-                    // fully immersive on phone/tablet. Restored to normal (bars shown)
-                    // whenever gameplay is no longer "active" (overlay open, session ends,
-                    // or save-failure dialog visible). Phase 6B: the same gameplay-active
-                    // policy gates touch input routing — paused/configuration overlays must
-                    // never leak touch into the core, so routing is disabled (and any held
-                    // touch state released) the moment gameplay is no longer active.
                     val overlayState by pauseOverlay.collectAsState()
                     val saveFailureShown by saveFailureVisible.collectAsState(initial = false)
-                    LaunchedEffect(sessionStarted, overlayState, saveFailureShown) {
+                    LaunchedEffect(isSessionReady, overlayState, saveFailureShown) {
                         val routingActive = shouldRouteGameplayInput(
-                            sessionStarted = sessionStarted,
+                            sessionStarted = isSessionReady,
                             pauseOverlay = overlayState,
                             saveFailureVisible = saveFailureShown,
                         )
@@ -997,22 +1053,134 @@ class EmulationActivity : ComponentActivity() {
      * caller's callback fired was NOT sufficient — finish() must be called after
      * setResult(), from the same call site.
      */
-    private fun finishAndDeliverResult(forceQuitOnSaveFailure: Boolean = false) {
-        val checkpointOutcome = checkpointIfRunning()
-        if (checkpointOutcome == CheckpointOutcome.FAILED &&
-            sessionStarted &&
-            !forceQuitOnSaveFailure
-        ) {
-            // Do not silently discard a failed checkpoint at quit time — block with a native
-            // "save failed" screen so the user can retry or make an informed choice to quit
-            // anyway (LIBRETRO_REFACTOR.md section 13, Phase 6 error screens).
-            Log.w(TAG, "finishAndDeliverResult: checkpoint failed at quit, blocking for user decision")
-            saveFailureVisible.value = true
+    private fun manualSaveStatePathForSlot(slotIndex: Int): String {
+        val currentSavePath = savePath
+        if (currentSavePath != null) {
+            val parts = currentSavePath.replace('\\', '/').split('/')
+            val savesIdx = parts.indexOf("saves")
+            if (savesIdx >= 0 && parts.size > savesIdx + 4) {
+                val serverKey = parts[savesIdx + 1]
+                val userKey = parts[savesIdx + 2]
+                val romId = parts[savesIdx + 3].toLongOrNull()
+                val romHash = parts[savesIdx + 4]
+                if (serverKey.isNotBlank() && userKey.isNotBlank() && romId != null && romId > 0L && romHash.isNotBlank()) {
+                    return com.romm.androidtv.emulation.model.SavePathPolicy.manualSaveStatePath(
+                        filesDir = filesDir,
+                        serverKey = serverKey,
+                        userKey = userKey,
+                        romId = romId,
+                        romHash = romHash,
+                        slotIndex = slotIndex,
+                    )
+                }
+            }
+        }
+        val fallbackCore = (coreIdForMapping ?: "core").replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        return filesDir.resolve("save_states/$fallbackCore/slot-$slotIndex.state").absolutePath
+    }
+
+    private fun listManualSaveSlots(): List<ManualSaveSlotInfo> =
+        (1..MANUAL_SAVE_SLOT_COUNT).map { slot ->
+            val file = File(manualSaveStatePathForSlot(slot))
+            ManualSaveSlotInfo(
+                slotIndex = slot,
+                exists = file.isFile && file.length() > 0L,
+                lastModifiedEpochMs = if (file.isFile) file.lastModified() else null,
+                sizeBytes = if (file.isFile) file.length() else 0L,
+            )
+        }
+
+    private fun saveManualStateSlot(slotIndex: Int, onComplete: (Boolean) -> Unit) {
+        if (!sessionStarted) {
+            onComplete(false)
             return
         }
-        saveFailureVisible.value = false
-        deliverResult(checkpointOutcome == CheckpointOutcome.SAVED)
-        finish()
+        val path = manualSaveStatePathForSlot(slotIndex)
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                synchronized(checkpointLock) {
+                    if (!sessionStarted) return@synchronized false
+                    File(path).parentFile?.mkdirs()
+                    host.nativeCheckpointState(path)
+                }
+            }
+            onComplete(ok)
+        }
+    }
+
+    private fun loadManualStateSlot(slotIndex: Int, onComplete: (Boolean) -> Unit) {
+        if (!sessionStarted) {
+            onComplete(false)
+            return
+        }
+        val path = manualSaveStatePathForSlot(slotIndex)
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                synchronized(checkpointLock) {
+                    if (!sessionStarted) return@synchronized false
+                    if (!File(path).isFile) return@synchronized false
+                    host.nativeRestoreState(path)
+                }
+            }
+            onComplete(ok)
+        }
+    }
+
+    private fun manualCheckpointSram(onComplete: (CheckpointOutcome) -> Unit) {
+        if (!sessionStarted) {
+            onComplete(CheckpointOutcome.FAILED)
+            return
+        }
+        lifecycleScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                checkpointIfRunning()
+            }
+            onComplete(outcome)
+        }
+    }
+
+    private fun finishAndDeliverResult(forceQuitOnSaveFailure: Boolean = false) {
+        if (!sessionStarted) {
+            saveFailureVisible.value = false
+            deliverResult(false)
+            finish()
+            return
+        }
+        if (!isQuitting.compareAndSet(false, true)) return
+
+        // Freeze emulation immediately without blocking the main thread.
+        host.nativeSetPaused(true)
+        lifecycleScope.launch {
+            val checkpointOutcome = withContext(Dispatchers.IO) {
+                try {
+                    pendingPauseCheckpoint?.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: Exception) {
+                }
+                val outcome = checkpointIfRunning()
+                if (outcome == CheckpointOutcome.FAILED && !forceQuitOnSaveFailure) {
+                    return@withContext outcome
+                }
+                // Stop the native session off the main thread so Activity.onDestroy()
+                // never blocks waiting for thread_.join() / audio::sink().stop() (ANR).
+                synchronized(checkpointLock) {
+                    if (sessionStarted) {
+                        host.nativeStopSession()
+                        sessionStarted = false
+                    }
+                }
+                outcome
+            }
+
+            if (checkpointOutcome == CheckpointOutcome.FAILED && !forceQuitOnSaveFailure) {
+                Log.w(TAG, "finishAndDeliverResult: checkpoint failed at quit, blocking for user decision")
+                isQuitting.set(false)
+                saveFailureVisible.value = true
+                return@launch
+            }
+            saveFailureVisible.value = false
+            deliverResult(checkpointOutcome == CheckpointOutcome.SAVED)
+            finish()
+        }
     }
 
     /**
@@ -1079,15 +1247,7 @@ class EmulationActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        try {
-            pendingPauseCheckpoint?.get(2, java.util.concurrent.TimeUnit.SECONDS)
-        } catch (_: Exception) {
-            // Bounded wait so shutdown never hangs if the core is stalled.
-        }
         checkpointExecutor.shutdownNow()
-        if (!isFinishing) {
-            checkpointIfRunning()
-        }
         inputAdapter.stop()
         // Phase 4: capture must not survive activity destroy (spec rule 8).
         captureCoordinator.cancel()
@@ -1100,17 +1260,38 @@ class EmulationActivity : ComponentActivity() {
             // the listener may already be gone if the session never
             // fully started.
         }
-        synchronized(checkpointLock) {
-            if (sessionStarted) {
-                host.nativeStopSession()
-                sessionStarted = false
-            }
-        }
         if (isFinishing) {
             recoveryStatePath?.let { File(it).delete() }
         }
 
-        releaseSessionGuard()
+        if (sessionStarted) {
+            // Unexpected teardown (not via finishAndDeliverResult): never block the main
+            // thread waiting for native mutexes, disk fsync, or audio teardown (ANR).
+            host.nativeSetPaused(true)
+            val shouldCheckpoint = !isFinishing
+            pendingTeardown = try {
+                nativeTeardownExecutor.submit {
+                    try {
+                        if (shouldCheckpoint) {
+                            checkpointIfRunning()
+                        }
+                        synchronized(checkpointLock) {
+                            if (sessionStarted) {
+                                host.nativeStopSession()
+                                sessionStarted = false
+                            }
+                        }
+                    } finally {
+                        releaseSessionGuard()
+                    }
+                }
+            } catch (_: Exception) {
+                releaseSessionGuard()
+                null
+            }
+        } else {
+            releaseSessionGuard()
+        }
         super.onDestroy()
     }
 
@@ -1320,6 +1501,7 @@ internal fun shouldRouteGameplayInput(
 internal fun pauseOverlayOnBackground(current: PauseOverlay): PauseOverlay = when (current) {
     PauseOverlay.CLOSED -> PauseOverlay.MENU
     PauseOverlay.MENU,
+    PauseOverlay.SAVE_STATES,
     PauseOverlay.CONTROLLER_MENU,
     PauseOverlay.VIDEO_OPTIONS,
     PauseOverlay.CONTROLLER_SETTINGS,
@@ -1353,13 +1535,30 @@ internal fun classifyCheckpointOutcome(
     else -> CheckpointOutcome.FAILED
 }
 
+internal sealed interface SessionLoadState {
+    data object Loading : SessionLoadState
+    data object Ready : SessionLoadState
+    data class Failed(val lastError: String, val category: LaunchFailureCategory) : SessionLoadState
+}
+
+internal data class ManualSaveSlotInfo(
+    val slotIndex: Int,
+    val exists: Boolean,
+    val lastModifiedEpochMs: Long?,
+    val sizeBytes: Long,
+)
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun EmulationScreen(
     host: NativeLibretroHost,
-    sessionStarted: Boolean,
-    lastError: String,
-    failureCategory: LaunchFailureCategory,
+    loadState: SessionLoadState,
+    supportsSaveStates: Boolean,
+    hasSaveRam: Boolean,
+    listManualSaveSlots: () -> List<ManualSaveSlotInfo>,
+    onSaveManualState: (Int, (Boolean) -> Unit) -> Unit,
+    onLoadManualState: (Int, (Boolean) -> Unit) -> Unit,
+    onManualSaveSram: ((CheckpointOutcome) -> Unit) -> Unit,
     keyActivityEvents: Flow<Unit>,
     backKeyHeld: Flow<Boolean>,
     quickBackTapEvents: Flow<Unit>,
@@ -1389,9 +1588,10 @@ private fun EmulationScreen(
     onOpenPauseMenuCheckpoint: () -> Unit,
     onCaptureCancel: () -> Unit,
 ) {
+    val sessionStarted = loadState is SessionLoadState.Ready
     // Diagnostics are polled silently to drive the core-requested-shutdown auto-stop below; none
     // of it is rendered on screen — gameplay should show only the game itself.
-    var diagnostics by remember { mutableStateOf(LongArray(21).also { it[4] = -1 }) }
+    var diagnostics by remember { mutableStateOf(LongArray(22).also { it[4] = -1 }) }
     var showBackHint by remember { mutableStateOf(false) }
     // Owned entirely inside this composition: a LaunchedEffect's coroutine has access to
     // Compose's MonotonicFrameClock, which Animatable.animateTo requires. Driving this same
@@ -1471,12 +1671,12 @@ private fun EmulationScreen(
         }
     }
 
-    // Freeze the native session whenever the overlay is not CLOSED (MENU or CONTROLLER_SETTINGS) and
-    // unfreeze on CLOSED. The silent local-only checkpoint runs ONLY on the CLOSED -> MENU transition
-    // (not on MENU <-> CONTROLLER_SETTINGS subpage transitions), so it never double-fires. Any
-    // in-progress capture is cancelled on overlay entry.
+    // Freeze the native session whenever the overlay is not CLOSED (MENU or subpages) and
+    // unfreeze on CLOSED. Gated on sessionStarted so startup never unpauses before initial
+    // SRAM restore completes.
     var previousOverlay by remember { mutableStateOf(PauseOverlay.CLOSED) }
-    LaunchedEffect(overlayState) {
+    LaunchedEffect(sessionStarted, overlayState) {
+        if (!sessionStarted) return@LaunchedEffect
         val prev = previousOverlay
         previousOverlay = overlayState
         onSetNativePaused(overlayState != PauseOverlay.CLOSED)
@@ -1489,20 +1689,31 @@ private fun EmulationScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (sessionStarted) {
-            // The video surface is the only visible content during normal play.
-            EmulationSurface(
-                host = host,
-                coreWidth = diagnostics[2].toInt(),
-                coreHeight = diagnostics[3].toInt(),
-                displayAspectRatio = diagnostics.getOrElse(21) { 0L } / 1_000_000f,
-                scanlinesEnabled = scanlinesOn,
-                integerScalingEnabled = integerScalingOn,
-                sharpFilterEnabled = sharpFilterOn,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            NativeErrorScreen(category = failureCategory, lastError = lastError, onBackToLibrary = onStop)
+        when (loadState) {
+            SessionLoadState.Loading -> {
+                // Seamless black loading frame matching MainActivity's fade-to-black transition.
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+            }
+            SessionLoadState.Ready -> {
+                // The video surface is the only visible content during normal play.
+                EmulationSurface(
+                    host = host,
+                    coreWidth = diagnostics[2].toInt(),
+                    coreHeight = diagnostics[3].toInt(),
+                    displayAspectRatio = diagnostics.getOrElse(21) { 0L } / 1_000_000f,
+                    scanlinesEnabled = scanlinesOn,
+                    integerScalingEnabled = integerScalingOn,
+                    sharpFilterEnabled = sharpFilterOn,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            is SessionLoadState.Failed -> {
+                NativeErrorScreen(
+                    category = loadState.category,
+                    lastError = loadState.lastError,
+                    onBackToLibrary = onStop,
+                )
+            }
         }
 
         if (showBackHint || backHoldProgress.value > 0f) {
@@ -1538,6 +1749,10 @@ private fun EmulationScreen(
                     enabled = overlayState == PauseOverlay.MENU,
                     focusTarget = pauseMenuFocusTarget,
                     onResume = { pauseOverlay.value = PauseOverlay.CLOSED },
+                    onOpenSaveStates = {
+                        pauseMenuFocusTarget = PauseMenuFocusTarget.SAVE_STATES
+                        pauseOverlay.value = PauseOverlay.SAVE_STATES
+                    },
                     onOpenVideoOptions = {
                         pauseMenuFocusTarget = PauseMenuFocusTarget.VIDEO_OPTIONS
                         pauseOverlay.value = PauseOverlay.VIDEO_OPTIONS
@@ -1547,6 +1762,25 @@ private fun EmulationScreen(
                         pauseOverlay.value = controllerSettingsTransition(hasTouchscreen)
                     },
                     onQuit = onStop,
+                )
+            }
+
+            if (overlayState == PauseOverlay.SAVE_STATES) {
+                SaveStatesMenu(
+                    supportsSaveStates = supportsSaveStates,
+                    hasSaveRam = hasSaveRam,
+                    listManualSaveSlots = listManualSaveSlots,
+                    onSaveSlot = onSaveManualState,
+                    onLoadSlot = { slot, done ->
+                        onLoadManualState(slot) { ok ->
+                            done(ok)
+                            if (ok) {
+                                pauseOverlay.value = PauseOverlay.CLOSED
+                            }
+                        }
+                    },
+                    onManualSaveSram = onManualSaveSram,
+                    onBack = { pauseOverlay.value = PauseOverlay.MENU },
                 )
             }
 
@@ -1647,8 +1881,10 @@ enum class LaunchFailureCategory { NONE, CORE_LOAD, CONTENT_LOAD, UNKNOWN }
 enum class PauseOverlay {
     /** No overlay visible; native gameplay input is routed normally. */
     CLOSED,
-    /** The pause menu (Resume / Video Options / Controller Settings / Quit) is visible. */
+    /** The pause menu (Resume / Save & Load / Video Options / Controller Settings / Quit) is visible. */
     MENU,
+    /** Manual Save States & SRAM checkpoint submenu; the core stays paused. */
+    SAVE_STATES,
     /** Touchscreen-only controller-settings menu; the core stays paused. */
     CONTROLLER_MENU,
     /** The shared video-options dialog is visible; the core stays paused. */
@@ -1666,6 +1902,7 @@ enum class PauseOverlay {
  */
 enum class PauseMenuFocusTarget {
     RESUME,
+    SAVE_STATES,
     VIDEO_OPTIONS,
     CONTROLLER_SETTINGS,
     QUIT,
@@ -1679,6 +1916,7 @@ internal fun controllerSettingsTransition(hasTouchscreen: Boolean): PauseOverlay
 internal fun quickBackTransition(current: PauseOverlay): PauseOverlay = when (current) {
     PauseOverlay.CLOSED -> PauseOverlay.MENU
     PauseOverlay.MENU -> PauseOverlay.CLOSED
+    PauseOverlay.SAVE_STATES -> PauseOverlay.MENU
     PauseOverlay.CONTROLLER_MENU -> PauseOverlay.MENU
     PauseOverlay.VIDEO_OPTIONS -> PauseOverlay.MENU
     PauseOverlay.CONTROLLER_SETTINGS -> PauseOverlay.MENU
@@ -1719,7 +1957,7 @@ private fun NativeErrorScreen(category: LaunchFailureCategory, lastError: String
             "An unexpected error prevented this session from starting."
     }
     LaunchedEffect(Unit) {
-        backFocusRequester.requestFocus()
+        runCatching { backFocusRequester.requestFocus() }
     }
     Column(
         modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -1748,7 +1986,7 @@ private fun NativeErrorScreen(category: LaunchFailureCategory, lastError: String
 private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
     val retryFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        retryFocusRequester.requestFocus()
+        runCatching { retryFocusRequester.requestFocus() }
     }
     Box(modifier = Modifier.fillMaxSize().background(RommTvColors.NightHi.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
         Column(modifier = Modifier.padding(32.dp)) {
@@ -1794,6 +2032,7 @@ private fun PauseMenuOverlay(
     enabled: Boolean,
     focusTarget: PauseMenuFocusTarget,
     onResume: () -> Unit,
+    onOpenSaveStates: () -> Unit,
     onOpenVideoOptions: () -> Unit,
     onOpenControllerSettings: () -> Unit,
     onQuit: () -> Unit,
@@ -1803,21 +2042,23 @@ private fun PauseMenuOverlay(
     val pauseMenuScrollState = rememberScrollState()
     val shouldScroll = deviceProfile.hasTouchscreen && deviceProfile.isCompactHeight
     val resumeFocusRequester = remember { FocusRequester() }
+    val saveStatesFocusRequester = remember { FocusRequester() }
     val videoOptionsFocusRequester = remember { FocusRequester() }
     val controllerSettingsFocusRequester = remember { FocusRequester() }
     val quitFocusRequester = remember { FocusRequester() }
 
     // Explicit focus-target mapping: when the menu is enabled, request focus on the item the
-    // parent recorded (RESUME on a fresh CLOSED -> MENU, VIDEO_OPTIONS/CONTROLLER_SETTINGS on
-    // return from their modal/subpage). Re-running on [focusTarget]/[enabled] change restores
-    // focus to the launched-from item after Back.
+    // parent recorded (RESUME on a fresh CLOSED -> MENU, subpage item on return after Back).
     LaunchedEffect(focusTarget, enabled) {
         if (!enabled) return@LaunchedEffect
-        when (focusTarget) {
-            PauseMenuFocusTarget.RESUME -> resumeFocusRequester.requestFocus()
-            PauseMenuFocusTarget.VIDEO_OPTIONS -> videoOptionsFocusRequester.requestFocus()
-            PauseMenuFocusTarget.CONTROLLER_SETTINGS -> controllerSettingsFocusRequester.requestFocus()
-            PauseMenuFocusTarget.QUIT -> quitFocusRequester.requestFocus()
+        runCatching {
+            when (focusTarget) {
+                PauseMenuFocusTarget.RESUME -> resumeFocusRequester.requestFocus()
+                PauseMenuFocusTarget.SAVE_STATES -> saveStatesFocusRequester.requestFocus()
+                PauseMenuFocusTarget.VIDEO_OPTIONS -> videoOptionsFocusRequester.requestFocus()
+                PauseMenuFocusTarget.CONTROLLER_SETTINGS -> controllerSettingsFocusRequester.requestFocus()
+                PauseMenuFocusTarget.QUIT -> quitFocusRequester.requestFocus()
+            }
         }
     }
 
@@ -1855,6 +2096,12 @@ private fun PauseMenuOverlay(
                 enabled = enabled,
                 modifier = Modifier.fillMaxWidth().focusRequester(resumeFocusRequester),
             ) { Text(stringResource(R.string.pause_menu_resume)) }
+            Spacer(modifier = Modifier.height(8.dp))
+            TvOutlinedButton(
+                onClick = onOpenSaveStates,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth().focusRequester(saveStatesFocusRequester),
+            ) { Text(stringResource(R.string.pause_menu_save_load)) }
             Spacer(modifier = Modifier.height(8.dp))
             TvOutlinedButton(
                 onClick = onOpenVideoOptions,
@@ -1898,6 +2145,194 @@ private fun PauseMenuOverlay(
 }
 
 /**
+ * In-session manual Save & Load submenu: supports 5 local save-state slots (save/load)
+ * plus an explicit cartridge-RAM checkpoint action, all executed off the main thread.
+ */
+@Composable
+private fun SaveStatesMenu(
+    supportsSaveStates: Boolean,
+    hasSaveRam: Boolean,
+    listManualSaveSlots: () -> List<ManualSaveSlotInfo>,
+    onSaveSlot: (Int, (Boolean) -> Unit) -> Unit,
+    onLoadSlot: (Int, (Boolean) -> Unit) -> Unit,
+    onManualSaveSram: ((CheckpointOutcome) -> Unit) -> Unit,
+    onBack: () -> Unit,
+) {
+    var slots by remember { mutableStateOf(listManualSaveSlots()) }
+    var busy by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val firstFocusRequester = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
+    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.85f
+    val dateFormat = remember { java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault()) }
+
+    LaunchedEffect(Unit) {
+        runCatching { firstFocusRequester.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(560.dp)
+                .heightIn(max = maxHeight)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RommTvColors.NightLo)
+                .border(
+                    BorderStroke(1.dp, RommTvColors.TextSecondary.copy(alpha = 0.25f)),
+                    RoundedCornerShape(16.dp),
+                )
+                .padding(24.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.pause_menu_save_load),
+                        color = RommTvColors.TextPrimary,
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    TvOutlinedButton(
+                        onClick = onBack,
+                        enabled = !busy,
+                        modifier = if (!supportsSaveStates && !hasSaveRam) {
+                            Modifier.focusRequester(firstFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    ) { Text("Back") }
+                }
+
+                statusMessage?.let { (ok, msg) ->
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = msg,
+                        color = if (ok) Color(0xFF4caf50) else Color(0xFFF87171),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                if (hasSaveRam) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    TvOutlinedButton(
+                        onClick = {
+                            busy = true
+                            onManualSaveSram { outcome ->
+                                busy = false
+                                statusMessage = when (outcome) {
+                                    CheckpointOutcome.SAVED -> true to "Cartridge save written to disk."
+                                    CheckpointOutcome.NO_SAVE_MEMORY -> false to "This game has no cartridge save memory."
+                                    CheckpointOutcome.FAILED -> false to "Failed to write cartridge save."
+                                }
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!supportsSaveStates) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                            ),
+                    ) {
+                        Text("Save Cartridge RAM Now")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Save States",
+                    color = RommTvColors.Romm300,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (!supportsSaveStates) {
+                    Text(
+                        text = "This emulator core does not support save states.",
+                        color = RommTvColors.TextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        slots.forEachIndexed { idx, slot ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(RommTvColors.NightHi)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Slot ${slot.slotIndex}",
+                                        color = RommTvColors.TextPrimary,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    val detail = if (slot.exists && slot.lastModifiedEpochMs != null) {
+                                        val time = dateFormat.format(java.util.Date(slot.lastModifiedEpochMs))
+                                        val kb = maxOf(1L, slot.sizeBytes / 1024L)
+                                        "$time  •  ${kb} KB"
+                                    } else {
+                                        "Empty"
+                                    }
+                                    Text(
+                                        text = detail,
+                                        color = RommTvColors.TextSecondary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TvButton(
+                                        onClick = {
+                                            busy = true
+                                            onSaveSlot(slot.slotIndex) { ok ->
+                                                busy = false
+                                                slots = listManualSaveSlots()
+                                                statusMessage = if (ok) {
+                                                    true to "Saved to Slot ${slot.slotIndex}."
+                                                } else {
+                                                    false to "Could not save Slot ${slot.slotIndex}."
+                                                }
+                                            }
+                                        },
+                                        enabled = !busy,
+                                        modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                    ) { Text("Save") }
+                                    TvOutlinedButton(
+                                        onClick = {
+                                            busy = true
+                                            onLoadSlot(slot.slotIndex) { ok ->
+                                                busy = false
+                                                if (!ok) {
+                                                    statusMessage = false to "Could not load Slot ${slot.slotIndex}."
+                                                }
+                                            }
+                                        },
+                                        enabled = !busy && slot.exists,
+                                    ) { Text("Load") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Touchscreen-only pause submenu. Keeping its global visibility toggle beside the touch-layout
  * editor lets a player re-enable controls without leaving an active game.
  */
@@ -1919,7 +2354,7 @@ private fun ControllerSettingsMenu(
     val scrollState = rememberScrollState()
     val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.7f
     LaunchedEffect(Unit) {
-        physicalSettingsFocusRequester.requestFocus()
+        runCatching { physicalSettingsFocusRequester.requestFocus() }
     }
 
     Box(
@@ -2146,11 +2581,18 @@ private fun BackHintIcon(progress: Float, modifier: Modifier = Modifier) {
  */
 private class EmulationSaveBackupStore(private val filesDir: java.io.File) : SaveBackupStore {
 
-    private fun autosavePath(serverKey: String, userKey: String, romId: Long, romHash: String): String =
-        com.romm.androidtv.emulation.model.SavePathPolicy.autosaveSramPath(filesDir, serverKey, userKey, romId, romHash)
+    private fun slotPath(
+        serverKey: String,
+        userKey: String,
+        romId: Long,
+        romHash: String,
+        slot: String,
+    ): String = com.romm.androidtv.emulation.model.SavePathPolicy.slotSramPath(
+        filesDir, serverKey, userKey, romId, romHash, slot,
+    )
 
     override fun readCanonical(serverKey: String, userKey: String, romId: Long, romHash: String, slot: String): ByteArray? {
-        val file = java.io.File(autosavePath(serverKey, userKey, romId, romHash))
+        val file = java.io.File(slotPath(serverKey, userKey, romId, romHash, slot))
         return if (file.isFile) file.readBytes() else null
     }
 
@@ -2163,7 +2605,7 @@ private class EmulationSaveBackupStore(private val filesDir: java.io.File) : Sav
         candidateIdentifier: Long,
         nowEpochMs: Long,
     ): String {
-        val canonicalFile = java.io.File(autosavePath(serverKey, userKey, romId, romHash))
+        val canonicalFile = java.io.File(slotPath(serverKey, userKey, romId, romHash, slot))
         if (!canonicalFile.isFile) throw IOException("No canonical file to back up at ${canonicalFile.absolutePath}")
 
         val backupDir = java.io.File(canonicalFile.parentFile?.parentFile, "candidate-backups")
@@ -2202,7 +2644,7 @@ private class EmulationSaveBackupStore(private val filesDir: java.io.File) : Sav
         slot: String,
         bytes: ByteArray,
     ) {
-        val target = java.io.File(autosavePath(serverKey, userKey, romId, romHash))
+        val target = java.io.File(slotPath(serverKey, userKey, romId, romHash, slot))
         target.parentFile?.mkdirs()
         val temp = java.io.File(target.parentFile, "${target.name}.tmp")
         java.io.FileOutputStream(temp).use { out ->
