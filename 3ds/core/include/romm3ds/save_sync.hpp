@@ -2,10 +2,20 @@
 
 #include "romm_api.hpp"
 #include "storage.hpp"
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace romm3ds {
+
+// Optional post-download apply callback (e.g. importing a 3DS save ZIP into ARCHIVE_USER_SAVEDATA).
+// Returning false aborts replica upsert & confirmSaveDownloaded so failed imports never poison sync state.
+// If the callback succeeds and populates `canonicalLocalMd5Out`, that MD5 is stored as replica.contentMd5.
+using PostDownloadApplyFn = std::function<bool(
+    const std::string& downloadedFilePath,
+    std::string& canonicalLocalMd5Out,
+    std::string& errorOut
+)>;
 
 inline constexpr const char* kDefaultSaveSlot = "autosave";
 inline constexpr const char* kUnslottedSaveSlot = "__unslotted__";
@@ -62,7 +72,8 @@ public:
         const std::string& emulatorTag,
         const std::string& localFilePath,
         const std::string& uploadFileName,
-        const std::string& localUpdatedAtOverride = {}
+        const std::string& localUpdatedAtOverride = {},
+        const PostDownloadApplyFn& postDownloadApply = nullptr
     );
 
     // Explicitly push local save bytes to server (e.g. post-gameplay or KeepLocal conflict resolution).
@@ -87,7 +98,8 @@ public:
         const std::string& localFilePath,
         int64_t sessionId = 0,
         const std::string& serverUpdatedAtIso = "",
-        const std::string& serverFileName = ""
+        const std::string& serverFileName = "",
+        const PostDownloadApplyFn& postDownloadApply = nullptr
     );
 
     // Resolve a previously reported conflict.
@@ -97,7 +109,8 @@ public:
         const std::string& emulatorTag,
         const std::string& localFilePath,
         const std::string& uploadFileName,
-        ConflictChoice choice
+        ConflictChoice choice,
+        const PostDownloadApplyFn& postDownloadApply = nullptr
     );
 
     // Back up an existing file to sdmc:/3ds/rommulus/backups/<romId>/ before overwriting.

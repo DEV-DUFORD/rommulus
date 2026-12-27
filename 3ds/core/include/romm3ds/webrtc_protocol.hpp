@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 #ifdef __3DS__
@@ -88,6 +89,7 @@ struct ParsedStunPacket {
     bool hasXorMapped = false;
     uint32_t mappedIpv4Be = 0;
     uint16_t mappedPort = 0;
+    int errorCode = 0;
     std::string username;
 };
 
@@ -132,7 +134,10 @@ public:
     bool init(const uint8_t masterKey[16], const uint8_t masterSalt[14]);
     bool isReady() const { return ready_; }
 
-    // Decrypts RTP packet in-place (strips 10-byte HMAC-SHA1-80 auth tag and padding).
+    // Encrypts an RTP packet into SRTP (appends 10-byte HMAC-SHA1-80 auth tag).
+    std::vector<uint8_t> protectRtp(const uint8_t* rtpPlain, size_t len);
+
+    // Decrypts RTP packet in-place (verifies & strips 10-byte HMAC-SHA1-80 auth tag and padding).
     bool unprotectRtp(uint8_t* packet, size_t len, RtpHeaderInfo& outInfo);
 
     // Encrypts an RTCP packet into SRTCP (appends E-bit + 31-bit index + 10-byte HMAC-SHA1-80 tag).
@@ -220,6 +225,14 @@ public:
     std::vector<uint8_t> buildOpenChannel(uint16_t streamId, const std::string& label);
 
 private:
+    struct SentChunk {
+        uint32_t tsn = 0;
+        uint16_t streamId = 0;
+        uint16_t streamSeq = 0;
+        bool unordered = false;
+        std::vector<uint8_t> packet;
+    };
+
     std::vector<uint8_t> wrapSctpPacket(uint32_t verifyTag, const std::vector<uint8_t>& chunks) const;
     std::vector<uint8_t> buildSackChunk() const;
     std::vector<uint8_t> buildDataPacket(uint16_t streamId, uint32_t ppid, const uint8_t* payload, size_t len, bool unordered = false);
@@ -233,8 +246,16 @@ private:
     bool hasPeerTsn_ = false;
     bool associated_ = false;
     bool channelOpen_ = false;
+    struct EvictedOrdered {
+        uint32_t tsn = 0;
+        uint16_t streamId = 0;
+        uint16_t streamSeq = 0;
+    };
+
     uint16_t openStreamId_ = 0;
     uint16_t streamSeq_[16]{};
+    std::deque<SentChunk> unacked_;
+    std::deque<EvictedOrdered> evictedOrdered_;
 };
 
 } // namespace webrtc

@@ -47,7 +47,12 @@ public:
     void beginFrame();
     void flushDeferredDeletes();
     void setMaxTextures(size_t maxTex) { maxTextures_ = maxTex; }
-    void configureAuth(const std::string& origin, const std::string& bearerToken, const std::string& sessionCookie);
+    void configureAuth(
+        const std::string& origin,
+        const std::string& bearerToken,
+        const std::string& sessionCookie,
+        bool allowInsecureTls = false
+    );
 
     // Non-blocking lookup: returns pointer if already uploaded to GPU, or queues background download.
     const CachedTexture* getOrQueue(const std::string& url);
@@ -75,7 +80,8 @@ public:
     const CachedTexture& platformBackTexture(const std::string& platformSlug);
     const CachedTexture& platformEdgeTexture(const std::string& platformSlug);
 
-    void clearGpuCache();
+    void clearGpuCache(bool syncGpu = true);
+    void releaseAllGpuResources();
 
 private:
     struct DecodedBitmap {
@@ -125,9 +131,11 @@ private:
     Thread workerThread_ = nullptr;
     volatile bool shutdown_ = false;
     volatile bool paused_ = false;
+    volatile bool pendingHttpReset_ = false;
     std::string pendingAuthOrigin_;
     std::string pendingAuthBearer_;
     std::string pendingAuthCookie_;
+    bool pendingAuthInsecure_ = false;
     bool pendingAuthDirty_ = false;
     std::list<std::string> pendingUrls_;
     std::string activeWorkerUrl_;

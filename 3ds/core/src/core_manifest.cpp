@@ -66,7 +66,7 @@ const std::vector<CoreDescriptor>& CoreManifest::allCores() {
             "genesis_plus_gx",
             "Genesis Plus GX (Genesis / SMS / GG / Sega CD)",
             {"genesis", "megadrive", "sms", "gamegear", "segacd"},
-            {".md", ".gen", ".bin", ".sms", ".gg", ".cue", ".iso", ".chd"},
+            {".cue", ".chd", ".iso", ".md", ".gen", ".sms", ".gg", ".bin"},
             {"bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"},
             {},
             true,

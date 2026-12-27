@@ -92,9 +92,9 @@ bool StreamSession3DS::initMvdDecoder(int /*width*/, int /*height*/) {
     }
 
     // Initialize New 3DS hardware H.264 decoder (MVD_OUTPUT_BGR565 matches PICA200 GPU_RGB565 byte order!)
+    // Note: mvdstdInit() already rolls back mvdstdRefCount on failure AND can return positive MVD status codes!
     Result rc = mvdstdInit(MVDMODE_VIDEOPROCESSING, MVD_INPUT_H264, MVD_OUTPUT_BGR565, MVD_DEFAULT_WORKBUF_SIZE, nullptr);
-    if (R_FAILED(rc)) {
-        mvdstdExit();
+    if (rc != 0) {
         return false;
     }
     // Mark mvdReady_ immediately after mvdstdInit succeeds so shutdownMvdDecoder()
@@ -207,6 +207,10 @@ void StreamSession3DS::shutdownAudio() {
 
 bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& params, std::string& errorOut, const StreamProgressFn& progress) {
     stop();
+    if (mediaThread_ || heartbeatThread_) {
+        errorOut = "Previous stream session still shutting down";
+        return false;
+    }
     params_ = params;
 
     auto logStream = [](const std::string& line) {
@@ -251,6 +255,14 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
         return false;
     }
 
+    // Refresh cookieHeader from HTTP client jar so any Set-Cookie returned by /api/session/context is forwarded!
+    {
+        std::string refreshedCookie = api.sessionCookie();
+        if (!refreshedCookie.empty()) {
+            params_.cookieHeader = refreshedCookie;
+        }
+    }
+
     std::string mediaWsUrl = streaming::buildMediaWsUrl(params_.roomUrl, wsCtx_.iframeSrc);
     std::string subprotos = streaming::buildSubprotocolHeader(wsCtx_.userToken);
     logStream("ctx ok iframe=" + wsCtx_.iframeSrc + " wsUrl=" + mediaWsUrl);
@@ -262,14 +274,15 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
     }
 
     std::string wsErr;
-    if (!ws_.connect(mediaWsUrl, subprotos, params_.cookieHeader, params_.bearerToken, wsErr)) {
+    if (!ws_.connect(mediaWsUrl, subprotos, params_.cookieHeader, params_.bearerToken, wsErr, params_.allowInsecureTls)) {
         logStream("ws connect returned: " + wsErr);
         // HTTP 409 on /api/websockets means Selkies is running in WebRTC mode -> seamlessly switch to native 3DS WebRTC!
         if (wsErr.find("409") != std::string::npos) {
             logStream("Server is serving WebRTC (409 on websockets) -> switching to Native 3DS WebRTC!");
             useWebRtc_ = true;
-            if (!rtc_.connect(params_.roomUrl, wsCtx_, params_.cookieHeader,
-                              params_.width, params_.height, params_.bitrateKbps, errorOut, progress, params_.isJoiner)) {
+            if (!rtc_.connect(params_.roomUrl, wsCtx_, params_.cookieHeader, params_.bearerToken,
+                              params_.width, params_.height, params_.bitrateKbps, params_.targetFps,
+                              errorOut, progress, params_.isJoiner, params_.allowInsecureTls)) {
                 logStream("rtc connect failed: " + errorOut);
                 stop();
                 return false;
@@ -306,7 +319,7 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
         ws_.sendText(streaming::buildSettingsCommand(
             params_.width,
             params_.height,
-            60,
+            params_.targetFps,
             params_.bitrateKbps,
             true
         ));
@@ -362,6 +375,7 @@ void StreamSession3DS::heartbeatThreadMain(void* arg) {
     if (!self || self->params_.serverOrigin.empty()) return;
 
     self->hbHttp_.clearAbort();
+    self->hbHttp_.setAllowInsecureTls(self->params_.allowInsecureTls);
     self->hbHttp_.setBearerToken(self->params_.bearerToken);
     self->hbHttp_.setSessionCookie(self->params_.cookieHeader);
     RommApiClient hbApi(self->hbHttp_);
@@ -394,10 +408,17 @@ void StreamSession3DS::stop() {
     hbHttp_.requestAbort();
 
     // Join Core 2 mediaThread_ BEFORE closing rtc_/ws_ so mbedtls SSL/SCTP/UDP state is never freed while in use!
+    bool mediaJoined = true;
     if (mediaThread_) {
         if (R_SUCCEEDED(threadJoin(mediaThread_, 10000000000ULL))) {
             threadFree(mediaThread_);
             mediaThread_ = nullptr;
+        } else {
+            mediaJoined = false;
+            if (FILE* lf = std::fopen("sdmc:/3ds/rommulus/stream.log", "a")) {
+                std::fprintf(lf, "[stream] WARN: mediaThread_ join timed out; deferring teardown to avoid UAF\n");
+                std::fclose(lf);
+            }
         }
     }
     if (heartbeatThread_) {
@@ -407,11 +428,14 @@ void StreamSession3DS::stop() {
         }
     }
 
-    ws_.close();
-    rtc_.close();
-
     useWebRtc_ = false;
     active_ = false;
+    if (!mediaJoined) {
+        return;
+    }
+
+    ws_.close();
+    rtc_.close();
     gotFirstSps_ = false;
     waitingForIdr_ = true;
     idrCount_ = 0;
@@ -441,6 +465,7 @@ void StreamSession3DS::updateQuality(int width, int height, int bitrateKbps, int
     params_.bitrateKbps = bitrateKbps;
     params_.targetFps = (targetFps <= 30) ? 30 : 60;
     if (useWebRtc_) {
+        rtc_.setTargetQuality(params_.width, params_.height, params_.bitrateKbps, params_.targetFps);
         rtc_.sendDataChannelText(streaming::buildSettingsCommand(params_.width, params_.height, params_.targetFps, params_.bitrateKbps, true));
         rtc_.sendDataChannelText(streaming::buildResizeCommand(params_.width, params_.height));
         rtc_.sendPliKeyframeRequest();
@@ -557,7 +582,16 @@ void StreamSession3DS::pushInput(u32 keysHeld, const circlePosition& cpad, const
 }
 
 void StreamSession3DS::handleRawH264Nalus(const std::vector<std::vector<uint8_t>>& nalus, bool /*triggerRender*/, bool packetLoss) {
-    if (!mvdReady_ || !mvdInBuf_ || !mvdOutBuf_) return;
+    if (!mvdInBuf_ || !mvdOutBuf_) return;
+    // If MVD was disabled by an oversized SPS reinit failure, still inspect incoming SPS NALUs
+    // so lowering the host/stream resolution cleanly recovers hardware H.264 decoding!
+    if (!mvdReady_) {
+        bool hasSps = false;
+        for (const auto& n : nalus) {
+            if (n.size() >= 4 && (n[3] & 0x1Fu) == 7) { hasSps = true; break; }
+        }
+        if (!hasSps) return;
+    }
 
     if (packetLoss) {
         ++lossCount_;
@@ -654,8 +688,11 @@ void StreamSession3DS::handleRawH264Nalus(const std::vector<std::vector<uint8_t>
                                      needReinit ? 1 : 0);
                         std::fclose(lf);
                     }
-                    if (needReinit) {
-                        mvdstdExit();
+                    if (needReinit || !mvdReady_) {
+                        if (mvdReady_) {
+                            mvdstdExit();
+                            mvdReady_ = false;
+                        }
                         Result rcReinit = mvdstdInit(
                             MVDMODE_VIDEOPROCESSING,
                             MVD_INPUT_H264,
@@ -663,14 +700,17 @@ void StreamSession3DS::handleRawH264Nalus(const std::vector<std::vector<uint8_t>
                             neededWorkBuf,
                             nullptr
                         );
-                        if (R_FAILED(rcReinit)) {
-                            // Try falling back to default size or mark oversized rather than crashing mvd
+                        if (rcReinit != 0) {
+                            // Leave mvdWorkBufSize_ = 0 & gotFirstSps_ = false so lowering resolution recovers cleanly
                             streamTooLarge_ = true;
                             oversizedW_ = spsW;
                             oversizedH_ = spsH;
                             mvdReady_ = false;
+                            mvdWorkBufSize_ = 0;
+                            gotFirstSps_ = false;
                             return;
                         }
+                        mvdReady_ = true;
                         mvdWorkBufSize_ = neededWorkBuf;
                     }
                     streamTooLarge_ = false;
@@ -814,6 +854,9 @@ void StreamSession3DS::handleH264Frame(const SelkiesVideoPacket& pkt) {
 }
 
 void StreamSession3DS::handleJpegFrame(const SelkiesVideoPacket& pkt) {
+    // Declare C++ vectors BEFORE setjmp() so longjmp on corrupt JPEGs destroys them cleanly (no UB/leak!)
+    std::vector<uint16_t> rgb565;
+    std::vector<uint8_t> row;
     jpeg_decompress_struct cinfo{};
     StreamJpegErr jerr{};
     cinfo.err = jpeg_std_error(&jerr.pub);
@@ -838,8 +881,8 @@ void StreamSession3DS::handleJpegFrame(const SelkiesVideoPacket& pkt) {
     unsigned w = std::min<unsigned>(cinfo.output_width, kTexW);
     unsigned h = std::min<unsigned>(cinfo.output_height, kTexH);
 
-    std::vector<uint16_t> rgb565(static_cast<size_t>(w) * h);
-    std::vector<uint8_t> row(cinfo.output_width * 3);
+    rgb565.resize(static_cast<size_t>(w) * h);
+    row.resize(cinfo.output_width * 3);
     while (cinfo.output_scanline < h) {
         unsigned y = cinfo.output_scanline;
         JSAMPROW rp = row.data();

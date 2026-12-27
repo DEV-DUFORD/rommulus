@@ -301,16 +301,31 @@ void WebRtcTransport3DS::drainSignalingMessages() {
 }
 
 void WebRtcTransport3DS::sendStunChecks() {
-    if (remoteCandidates_.empty() || !gotOffer_) return;
+    if ((!hasPeerAddr_ && remoteCandidates_.empty()) || !gotOffer_) return;
     std::array<uint8_t, 12> tx{};
     u64 tick = svcGetSystemTick();
     for (int i = 0; i < 12; ++i) {
         tick = tick * 6364136223846793005ULL + 1442695040888963407ULL;
         tx[i] = static_cast<uint8_t>((tick >> 32) & 0xFF);
     }
+    lastStunTxId_ = tx;
+    hasLastStunTxId_ = true;
+
+    // Once ICE is nominated, send keepalives ONLY to the nominated peerAddr_ (without USE-CANDIDATE)
+    // so we never accidentally re-nominate a secondary candidate or drop peer-reflexive NAT pinholes!
+    if (iceNominated_ && hasPeerAddr_) {
+        auto keepalive = webrtc::buildStunBindingRequest(
+            tx, offer_.remoteUfrag, localUfrag_, offer_.remotePwd,
+            iceTieBreaker_, /*controlling=*/iceControlling_, /*useCandidate=*/false
+        );
+        sendUdpTo(keepalive.data(), keepalive.size(), peerAddr_);
+        lastStunCheckMs_ = osGetTime();
+        return;
+    }
+
     auto req = webrtc::buildStunBindingRequest(
         tx, offer_.remoteUfrag, localUfrag_, offer_.remotePwd,
-        0x3344530011223344ULL, /*controlling=*/true, /*useCandidate=*/true
+        iceTieBreaker_, /*controlling=*/iceControlling_, /*useCandidate=*/iceControlling_
     );
 
     auto isPrivateLanIp = [](const std::string& ip) {
@@ -323,6 +338,7 @@ void WebRtcTransport3DS::sendStunChecks() {
     // For the first 500ms of ICE, probe direct LAN host candidates first (zero NAT hairpin!)
     bool lanOnlyWindow = !iceNominated_ && iceStartMs_ != 0 && (osGetTime() - iceStartMs_) < 500;
     bool sentAny = false;
+    bool probedPeerAddr = false;
     for (int pass = 0; pass < 2; ++pass) {
         for (const auto& c : remoteCandidates_) {
             if (pass == 0 && lanOnlyWindow && !(c.type == "host" && isPrivateLanIp(c.ip))) continue;
@@ -331,11 +347,18 @@ void WebRtcTransport3DS::sendStunChecks() {
             dst.sin_family = AF_INET;
             dst.sin_port = htons(c.port);
             if (::inet_pton(AF_INET, c.ip.c_str(), &dst.sin_addr) == 1) {
+                if (hasPeerAddr_ && dst.sin_addr.s_addr == peerAddr_.sin_addr.s_addr && dst.sin_port == peerAddr_.sin_port) {
+                    probedPeerAddr = true;
+                }
                 sendUdpTo(req.data(), req.size(), dst);
                 sentAny = true;
             }
         }
         if (sentAny || !lanOnlyWindow) break;
+    }
+    // Also probe peer-reflexive (prflx) peerAddr_ learned from an inbound STUN check if not in remoteCandidates_
+    if (hasPeerAddr_ && !probedPeerAddr) {
+        sendUdpTo(req.data(), req.size(), peerAddr_);
     }
     lastStunCheckMs_ = osGetTime();
 }
@@ -437,7 +460,9 @@ bool WebRtcTransport3DS::runDtlsHandshake(std::string& errorOut, const WebRtcPro
         return false;
     }
 
-    if (mbedtls_ssl_config_defaults(&conf_, MBEDTLS_SSL_IS_CLIENT,
+    const bool actAsServer = (offer_.remoteSetup == "active");
+    if (mbedtls_ssl_config_defaults(&conf_,
+                                    actAsServer ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT,
                                     MBEDTLS_SSL_TRANSPORT_DATAGRAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0) {
         errorOut = "DTLS config defaults failed";
         return false;
@@ -454,6 +479,11 @@ bool WebRtcTransport3DS::runDtlsHandshake(std::string& errorOut, const WebRtcPro
     mbedtls_ssl_conf_dtls_srtp_protection_profiles(&conf_, kSrtpProfiles);
     mbedtls_ssl_conf_own_cert(&conf_, &gDtlsId.cert, &gDtlsId.key);
     mbedtls_ssl_conf_export_keys_ext_cb(&conf_, dtlsExportKeysCb, this);
+    if (actAsServer) {
+        // WebRTC validates peer reachability via ICE; disable mbedTLS HelloVerifyRequest dummy cookie callbacks
+        // (which otherwise unconditionally fail with MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE = -0x7080!).
+        mbedtls_ssl_conf_dtls_cookies(&conf_, nullptr, nullptr, nullptr);
+    }
 
     if (mbedtls_ssl_setup(&ssl_, &conf_) != 0) {
         errorOut = "DTLS ssl_setup failed";
@@ -464,6 +494,7 @@ bool WebRtcTransport3DS::runDtlsHandshake(std::string& errorOut, const WebRtcPro
     mbedtls_ssl_set_bio(&ssl_, this, dtlsBioSend, dtlsBioRecv, dtlsBioRecvTimeout);
 
     srtpKeysExported_ = false;
+    bool handshakeDone = false;
     u64 hsDeadline = osGetTime() + 10000ULL;
     while (osGetTime() < hsDeadline) {
         if (progress && !progress("DTLS-SRTP handshake...", 0.94f, "Securing H.264/Opus UDP")) {
@@ -471,15 +502,64 @@ bool WebRtcTransport3DS::runDtlsHandshake(std::string& errorOut, const WebRtcPro
             return false;
         }
         int rc = mbedtls_ssl_handshake(&ssl_);
-        if (rc == 0) break;
-        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE || rc == MBEDTLS_ERR_SSL_TIMEOUT) {
+        if (rc == 0) {
+            handshakeDone = true;
+            break;
+        }
+        if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
             continue;
+        }
+        if (rc == MBEDTLS_ERR_SSL_TIMEOUT) {
+            errorOut = "DTLS handshake timed out";
+            logRtc(errorOut);
+            return false;
         }
         char hex[32];
         std::snprintf(hex, sizeof(hex), "-0x%04X", -rc);
         errorOut = std::string("DTLS handshake failed (") + hex + ")";
         logRtc(errorOut);
         return false;
+    }
+
+    if (!handshakeDone) {
+        errorOut = "DTLS handshake deadline exceeded";
+        logRtc(errorOut);
+        return false;
+    }
+
+    // RFC 8122 §5 / RFC 8827: Verify peer DTLS certificate SHA-256 fingerprint against SDP a=fingerprint:sha-256
+    if (!offer_.remoteFingerprint.empty()) {
+        const mbedtls_x509_crt* peerCert = mbedtls_ssl_get_peer_cert(&ssl_);
+        if (!peerCert || !peerCert->raw.p || peerCert->raw.len == 0) {
+            errorOut = "DTLS peer provided no certificate";
+            logRtc(errorOut);
+            return false;
+        }
+        auto digest = Sha256Hasher::hash(peerCert->raw.p, peerCert->raw.len);
+        std::string actualFp;
+        actualFp.reserve(95);
+        static const char kHex[] = "0123456789ABCDEF";
+        for (size_t i = 0; i < digest.size(); ++i) {
+            if (i > 0) actualFp.push_back(':');
+            actualFp.push_back(kHex[(digest[i] >> 4) & 0x0F]);
+            actualFp.push_back(kHex[digest[i] & 0x0F]);
+        }
+        std::string expectedFp;
+        expectedFp.reserve(offer_.remoteFingerprint.size());
+        for (char c : offer_.remoteFingerprint) {
+            if (c >= 'a' && c <= 'z') expectedFp.push_back(static_cast<char>(c - 'a' + 'A'));
+            else if (c != ' ' && c != '\r' && c != '\n') expectedFp.push_back(c);
+        }
+        uint8_t fpDiff = (actualFp.size() == expectedFp.size()) ? 0u : 1u;
+        size_t cmpLen = std::min(actualFp.size(), expectedFp.size());
+        for (size_t i = 0; i < cmpLen; ++i) {
+            fpDiff |= static_cast<uint8_t>(actualFp[i] ^ expectedFp[i]);
+        }
+        if (fpDiff != 0) {
+            errorOut = "DTLS peer certificate fingerprint mismatch";
+            logRtc(errorOut);
+            return false;
+        }
     }
 
     if (!srtpKeysExported_) {
@@ -489,8 +569,13 @@ bool WebRtcTransport3DS::runDtlsHandshake(std::string& errorOut, const WebRtcPro
     }
 
     // RFC 5764 §4.2: client_write_key(16), server_write_key(16), client_write_salt(14), server_write_salt(14)
-    srtpSend_.init(srtpKeyBlock_ + 0, srtpKeyBlock_ + 32);
-    srtpRecv_.init(srtpKeyBlock_ + 16, srtpKeyBlock_ + 46);
+    if (actAsServer) {
+        srtpSend_.init(srtpKeyBlock_ + 16, srtpKeyBlock_ + 46);
+        srtpRecv_.init(srtpKeyBlock_ + 0,  srtpKeyBlock_ + 32);
+    } else {
+        srtpSend_.init(srtpKeyBlock_ + 0,  srtpKeyBlock_ + 32);
+        srtpRecv_.init(srtpKeyBlock_ + 16, srtpKeyBlock_ + 46);
+    }
 
     // Switch DTLS BIO to non-blocking reads for main UDP pump
     mbedtls_ssl_set_bio(&ssl_, this, dtlsBioSend, dtlsBioRecv, nullptr);
@@ -503,18 +588,28 @@ bool WebRtcTransport3DS::connect(
     const std::string& roomUrl,
     const WebstationSessionContext& ctx,
     const std::string& cookieHeader,
+    const std::string& bearerToken,
     int width,
     int height,
     int bitrateKbps,
+    int targetFps,
     std::string& errorOut,
     const WebRtcProgressFn& progress,
-    bool isJoiner
+    bool isJoiner,
+    bool allowInsecureTls
 ) {
     close();
     targetW_ = width;
     targetH_ = height;
     targetBitrateKbps_ = bitrateKbps;
+    targetFps_ = (targetFps <= 30) ? 30 : 60;
     isJoiner_ = isJoiner;
+    // RFC 8445 §6.1.1: SDP answerer starts as ICE CONTROLLED with a random 64-bit tie-breaker
+    iceControlling_ = false;
+    hasLastStunTxId_ = false;
+    u64 seed = svcGetSystemTick() ^ (osGetTime() * 0x9E3779B97F4A7C15ULL);
+    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+    iceTieBreaker_ = seed ^ (seed >> 17);
 
     if (progress && !progress("Generating DTLS certificate...", 0.87f, "ECDSA P-256")) {
         errorOut = "Cancelled";
@@ -542,7 +637,7 @@ bool WebRtcTransport3DS::connect(
         errorOut = "Cancelled";
         return false;
     }
-    if (!sigWs_.connect(sigUrl, "", cookieHeader, "", errorOut)) {
+    if (!sigWs_.connect(sigUrl, "", cookieHeader, bearerToken, errorOut, allowInsecureTls)) {
         logRtc("sigWs connect failed: " + errorOut);
         close();
         return false;
@@ -553,7 +648,7 @@ bool WebRtcTransport3DS::connect(
         std::string roomWsUrl = streaming::buildRoomWsUrl(roomUrl, ctx.userToken);
         std::string roomErr;
         if (!roomWsUrl.empty()) {
-            if (!roomWs_.connect(roomWsUrl, "", cookieHeader, "", roomErr)) {
+            if (!roomWs_.connect(roomWsUrl, "", cookieHeader, bearerToken, roomErr, allowInsecureTls)) {
                 logRtc("roomWs non-fatal connect error: " + roomErr);
             } else {
                 logRtc("roomWs connected!");
@@ -655,6 +750,14 @@ bool WebRtcTransport3DS::connect(
                         hasPeerAddr_ = true;
                         iceNominated_ = true;
                         logRtc("ICE nominated peer=" + ipv4ToString(from.sin_addr.s_addr) + ":" + std::to_string(ntohs(from.sin_port)));
+                    } else if (stun.type == webrtc::StunPacketType::BindingErrorResponse) {
+                        // RFC 8445 §7.2.5.1: Only flip role on 487 Role Conflict matching our latest txId
+                        // (prevents flip-flopping on multi-candidate 487 bursts and non-487 STUN error storms!)
+                        if (stun.errorCode == 487 && hasLastStunTxId_ && stun.txId == lastStunTxId_) {
+                            iceControlling_ = !iceControlling_;
+                            logRtc(std::string("ICE 487 role conflict -> flipping to ") + (iceControlling_ ? "CONTROLLING" : "CONTROLLED"));
+                            sendStunChecks();
+                        }
                     }
                 } else if (first >= 20 && first <= 63) {
                     // Server already initiated DTLS after our STUN check!
@@ -757,11 +860,20 @@ void WebRtcTransport3DS::sendPliKeyframeRequest() {
 void WebRtcTransport3DS::pumpDtlsApplicationData() {
     if (!dtlsReady_) return;
     uint8_t plain[4096];
-    while (!dtlsRxQueue_.empty()) {
+    // Drain ALL buffered & coalesced DTLS records until WANT_READ (a single UDP datagram can hold multiple records!)
+    for (;;) {
         LightLock_Lock(&dtlsWriteLock_);
         int n = mbedtls_ssl_read(&ssl_, plain, sizeof(plain));
         LightLock_Unlock(&dtlsWriteLock_);
-        if (n <= 0) break;
+        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            break;
+        }
+        if (n <= 0) {
+            // Peer sent close_notify (0 / MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) or fatal DTLS error
+            dtlsReady_ = false;
+            logRtc("DTLS closed/fatal read rc=" + std::to_string(n));
+            break;
+        }
 
         std::vector<std::vector<uint8_t>> replies;
         std::vector<std::string> texts;
@@ -814,7 +926,9 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
             sctpAssociatedMs_ = nowMs;
         } else if (nowMs - sctpAssociatedMs_ >= 1000) {
             sctpAssociatedMs_ = nowMs;
-            ctrlPkt = sctp_.buildOpenChannel(0, "input");
+            // RFC 8832 §6: DTLS client opens even streams (0), DTLS server opens odd streams (1)
+            uint16_t openSid = (offer_.remoteSetup == "active") ? 1u : 0u;
+            ctrlPkt = sctp_.buildOpenChannel(openSid, "input");
         }
     }
     LightLock_Unlock(&sctpLock_);
@@ -842,6 +956,9 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
             if (!srtcp.empty()) sendUdpTo(srtcp.data(), srtcp.size(), peerAddr_);
         }
         LightLock_Unlock(&rtcpSendLock_);
+        if (sigWs_.isConnected()) {
+            sigWs_.recvMessage(0);
+        }
         if (roomWs_.isConnected()) {
             roomWs_.recvMessage(0);
         }
@@ -852,7 +969,6 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
     pfd.fd = udpFd_;
     pfd.events = POLLIN;
     int pret = ::poll(&pfd, 1, timeoutMs);
-    if (pret <= 0) return true;
 
     // Drain ALL queued UDP packets directly with MSG_DONTWAIT (eliminates per-packet ::poll() IPC!)
     // BEFORE invoking mvdstdRenderVideoFrame so soc:U's UDP receive queue never overflows!
@@ -860,97 +976,111 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
     bool batchMarker = false;
     bool batchLoss = false;
 
-    for (int burst = 0; burst < 128; ++burst) {
-        sockaddr_in from{};
-        socklen_t flen = sizeof(from);
-        ssize_t n = ::recvfrom(udpFd_, udpBuf_.data(), udpBuf_.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &flen);
-        if (n <= 0) break;
-        if (static_cast<size_t>(n) > udpBuf_.size()) {
-            // soc:U reported truncated packet larger than buffer — discard safely instead of overrunning!
-            continue;
-        }
-
-        uint8_t first = udpBuf_[0];
-        if (first <= 3) {
-            // STUN keepalive
-            auto stun = webrtc::parseStunPacket(udpBuf_.data(), static_cast<size_t>(n));
-            if (stun.type == webrtc::StunPacketType::BindingRequest) {
-                auto resp = webrtc::buildStunBindingResponse(
-                    stun.txId, ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), localPwd_
-                );
-                sendUdpTo(resp.data(), resp.size(), from);
-            }
-        } else if (first >= 20 && first <= 63) {
-            // DTLS / SCTP DataChannel packet
-            dtlsRxQueue_.emplace_back(udpBuf_.data(), udpBuf_.data() + n);
-            pumpDtlsApplicationData();
-        } else if (first >= 128 && first <= 191 && n >= 12) {
-            // SRTP / SRTCP packet (RFC 5761 demux: PT 72..76 = RTCP)
-            uint8_t pt = udpBuf_[1] & 0x7Fu;
-            if (pt >= 72 && pt <= 76) continue;
-
-            webrtc::RtpHeaderInfo info;
-            if (!srtpRecv_.unprotectRtp(udpBuf_.data(), static_cast<size_t>(n), info)) continue;
-            const uint8_t* payload = udpBuf_.data() + info.headerLen;
-
-            if (static_cast<int>(info.payloadType) == offer_.videoH264Pt) {
-                if (offer_.videoSsrc == 0) offer_.videoSsrc = info.ssrc;
-                if (info.ssrc != offer_.videoSsrc) continue;
-                highestVideoSeq_ = info.seq;
-
-                auto emitOrdered = [&](const uint8_t* p, size_t plen, uint16_t s, bool mark, bool loss) {
-                    h264Dep_.pushRtpPayload(p, plen, s, batchNalus);
-                    if (mark) batchMarker = true;
-                    if (loss) batchLoss = true;
-                };
-
-                if (!hasNextVideoSeq_) {
-                    hasNextVideoSeq_ = true;
-                    nextVideoSeq_ = static_cast<uint16_t>(info.seq + 1);
-                    emitOrdered(payload, info.payloadLen, info.seq, info.marker, false);
-                } else {
-                    int16_t delta = static_cast<int16_t>(info.seq - nextVideoSeq_);
-                    if (delta == 0) {
-                        gapStartedMs_ = 0;
-                        emitOrdered(payload, info.payloadLen, info.seq, info.marker, false);
-                        nextVideoSeq_ = static_cast<uint16_t>(nextVideoSeq_ + 1);
-                        while (reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)].occupied &&
-                               reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)].seq == nextVideoSeq_) {
-                            auto& slot = reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)];
-                            slot.occupied = false;
-                            emitOrdered(slot.payload.data(), slot.payload.size(), slot.seq, slot.marker, false);
-                            nextVideoSeq_ = static_cast<uint16_t>(nextVideoSeq_ + 1);
-                        }
-                    } else if (delta > 0 && delta < kReorderSlots) {
-                        auto& slot = reorderBuf_[info.seq & (kReorderSlots - 1)];
-                        slot.occupied = true;
-                        slot.seq = info.seq;
-                        slot.marker = info.marker;
-                        slot.arrivedMs = osGetTime();
-                        slot.payload.assign(payload, payload + info.payloadLen);
-                        if (gapStartedMs_ == 0) gapStartedMs_ = slot.arrivedMs;
-                    } else if (delta >= kReorderSlots) {
-                        for (int i = 0; i < kReorderSlots; ++i) reorderBuf_[i].occupied = false;
-                        h264Dep_.reset();
-                        ++videoDropCount_;
-                        if (osGetTime() - lastPliMs_ >= 1200) sendPliKeyframeRequest();
-                        nextVideoSeq_ = static_cast<uint16_t>(info.seq + 1);
-                        gapStartedMs_ = 0;
-                        emitOrdered(payload, info.payloadLen, info.seq, info.marker, true);
-                    }
+    auto rearmGapTimer = [&]() {
+        u64 earliest = 0;
+        for (int i = 0; i < kReorderSlots; ++i) {
+            if (!reorderBuf_[i].occupied) continue;
+            if (static_cast<int16_t>(reorderBuf_[i].seq - nextVideoSeq_) > 0) {
+                if (earliest == 0 || reorderBuf_[i].arrivedMs < earliest) {
+                    earliest = reorderBuf_[i].arrivedMs;
                 }
-            } else if (static_cast<int>(info.payloadType) == offer_.audioOpusPt) {
-                if (onOpusAudio && info.payloadLen > 0) {
-                    onOpusAudio(payload, info.payloadLen);
+            }
+        }
+        gapStartedMs_ = earliest;
+    };
+
+    if (pret > 0) {
+        for (int burst = 0; burst < 128; ++burst) {
+            sockaddr_in from{};
+            socklen_t flen = sizeof(from);
+            ssize_t n = ::recvfrom(udpFd_, udpBuf_.data(), udpBuf_.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &flen);
+            if (n <= 0) break;
+            if (static_cast<size_t>(n) > udpBuf_.size()) {
+                // soc:U reported truncated packet larger than buffer — discard safely instead of overrunning!
+                continue;
+            }
+
+            uint8_t first = udpBuf_[0];
+            if (first <= 3) {
+                // STUN keepalive
+                auto stun = webrtc::parseStunPacket(udpBuf_.data(), static_cast<size_t>(n));
+                if (stun.type == webrtc::StunPacketType::BindingRequest) {
+                    auto resp = webrtc::buildStunBindingResponse(
+                        stun.txId, ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), localPwd_
+                    );
+                    sendUdpTo(resp.data(), resp.size(), from);
+                }
+            } else if (first >= 20 && first <= 63) {
+                // DTLS / SCTP DataChannel packet
+                dtlsRxQueue_.emplace_back(udpBuf_.data(), udpBuf_.data() + n);
+                pumpDtlsApplicationData();
+            } else if (first >= 128 && first <= 191 && n >= 12) {
+                // SRTP / SRTCP packet (RFC 5761 §4 demux: PT 64..95 reserved for RTCP, incl. rtcp-rsize 205..207)
+                uint8_t pt = udpBuf_[1] & 0x7Fu;
+                if (pt >= 64 && pt <= 95) continue;
+
+                webrtc::RtpHeaderInfo info;
+                if (!srtpRecv_.unprotectRtp(udpBuf_.data(), static_cast<size_t>(n), info)) continue;
+                const uint8_t* payload = udpBuf_.data() + info.headerLen;
+
+                if (static_cast<int>(info.payloadType) == offer_.videoH264Pt) {
+                    if (offer_.videoSsrc == 0) offer_.videoSsrc = info.ssrc;
+                    if (info.ssrc != offer_.videoSsrc) continue;
+                    highestVideoSeq_ = info.seq;
+
+                    auto emitOrdered = [&](const uint8_t* p, size_t plen, uint16_t s, bool mark, bool loss) {
+                        h264Dep_.pushRtpPayload(p, plen, s, batchNalus);
+                        if (mark) batchMarker = true;
+                        if (loss) batchLoss = true;
+                    };
+
+                    if (!hasNextVideoSeq_) {
+                        hasNextVideoSeq_ = true;
+                        nextVideoSeq_ = static_cast<uint16_t>(info.seq + 1);
+                        emitOrdered(payload, info.payloadLen, info.seq, info.marker, false);
+                    } else {
+                        int16_t delta = static_cast<int16_t>(info.seq - nextVideoSeq_);
+                        if (delta == 0) {
+                            emitOrdered(payload, info.payloadLen, info.seq, info.marker, false);
+                            nextVideoSeq_ = static_cast<uint16_t>(nextVideoSeq_ + 1);
+                            while (reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)].occupied &&
+                                   reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)].seq == nextVideoSeq_) {
+                                auto& slot = reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)];
+                                slot.occupied = false;
+                                emitOrdered(slot.payload.data(), slot.payload.size(), slot.seq, slot.marker, false);
+                                nextVideoSeq_ = static_cast<uint16_t>(nextVideoSeq_ + 1);
+                            }
+                            rearmGapTimer();
+                        } else if (delta > 0 && delta < kReorderSlots) {
+                            auto& slot = reorderBuf_[info.seq & (kReorderSlots - 1)];
+                            slot.occupied = true;
+                            slot.seq = info.seq;
+                            slot.marker = info.marker;
+                            slot.arrivedMs = osGetTime();
+                            slot.payload.assign(payload, payload + info.payloadLen);
+                            if (gapStartedMs_ == 0) gapStartedMs_ = slot.arrivedMs;
+                        } else if (delta >= kReorderSlots) {
+                            for (int i = 0; i < kReorderSlots; ++i) reorderBuf_[i].occupied = false;
+                            h264Dep_.reset();
+                            ++videoDropCount_;
+                            if (osGetTime() - lastPliMs_ >= 1200) sendPliKeyframeRequest();
+                            nextVideoSeq_ = static_cast<uint16_t>(info.seq + 1);
+                            gapStartedMs_ = 0;
+                            emitOrdered(payload, info.payloadLen, info.seq, info.marker, true);
+                        }
+                    }
+                } else if (static_cast<int>(info.payloadType) == offer_.audioOpusPt) {
+                    if (onOpusAudio && info.payloadLen > 0) {
+                        onOpusAudio(payload, info.payloadLen);
+                    }
                 }
             }
         }
     }
 
     // On LAN, real packet reordering resolves in <5ms; waiting 60ms caused visible multi-frame stalls!
-    // Skip any genuinely lost packet after 18ms and pace PLI requests to >=1200ms to prevent IDR storms.
+    // Run this check even when poll() timed out (pret == 0) so tail-of-frame losses never stall!
     if (gapStartedMs_ != 0 && (osGetTime() - gapStartedMs_) >= 18) {
-        gapStartedMs_ = 0;
         ++videoDropCount_;
         h264Dep_.reset();
         if (osGetTime() - lastPliMs_ >= 1200) sendPliKeyframeRequest();
@@ -976,6 +1106,7 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
                 nextVideoSeq_ = static_cast<uint16_t>(nextVideoSeq_ + 1);
             }
         }
+        rearmGapTimer();
     }
 
     // Submit all collected NALUs from this burst and render AT MOST ONCE so we never fall behind!

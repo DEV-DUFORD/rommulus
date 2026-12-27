@@ -36,13 +36,23 @@ public:
         const std::string& roomUrl,
         const WebstationSessionContext& ctx,
         const std::string& cookieHeader,
+        const std::string& bearerToken,
         int width,
         int height,
         int bitrateKbps,
+        int targetFps,
         std::string& errorOut,
         const WebRtcProgressFn& progress = nullptr,
-        bool isJoiner = false
+        bool isJoiner = false,
+        bool allowInsecureTls = false
     );
+
+    void setTargetQuality(int width, int height, int bitrateKbps, int targetFps) {
+        targetW_ = width;
+        targetH_ = height;
+        targetBitrateKbps_ = bitrateKbps;
+        targetFps_ = (targetFps <= 30) ? 30 : 60;
+    }
 
     void close();
     bool isConnected() const { return dtlsReady_ && udpFd_ >= 0; }
@@ -103,6 +113,10 @@ private:
     bool hasPeerAddr_ = false;
     sockaddr_in peerAddr_{};
     bool iceNominated_ = false;
+    bool iceControlling_ = false;
+    uint64_t iceTieBreaker_ = 0;
+    std::array<uint8_t, 12> lastStunTxId_{};
+    bool hasLastStunTxId_ = false;
     u64 lastStunCheckMs_ = 0;
     u64 lastPliMs_ = 0;
     u64 lastRrMs_ = 0;

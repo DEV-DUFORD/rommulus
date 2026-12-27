@@ -720,9 +720,9 @@ const std::vector<Installed3dsTitleInfo>& Platform3DS::scanInstalled3dsTitles(bo
         gInstalled3dsCache.clear();
         auto sdTids = listInstalled3dsTitles();
         for (uint64_t tid : sdTids) {
-            // Only real 3DS applications (00040000xxxxxxxx), skipping RomMulus itself
+            // Only real 3DS applications (00040000xxxxxxxx), skipping RomMulus itself (UniqueId 0x0F53D)
             if ((tid >> 32) != 0x00040000ULL) continue;
-            if (tid == 0x000400000F53D000ULL) continue;
+            if (tid == 0x0004000000F53D00ULL) continue;
 
             Installed3dsTitleInfo info;
             info.titleId = tid;
@@ -920,7 +920,7 @@ const std::vector<InstalledNdsRomInfo>& Platform3DS::scanInstalledNdsRoms(
             std::string name(ent->d_name);
             std::string full = dir + "/" + name;
             std::string lowExt = toLowerExt(name);
-            if (lowExt == ".nds") {
+            if (lowExt == ".nds" || lowExt == ".dsi") {
                 InstalledNdsRomInfo info;
                 info.fullPath = full;
                 size_t dot = name.rfind('.');
@@ -1270,18 +1270,33 @@ bool Platform3DS::install3dsGameFromRomm(
             return false;
         }
 
-        // Fetch first 0x200 bytes via Range
+        // Fetch first 0x200 bytes via Range (strictly capped so a non-Range 200 OK response can never OOM!)
         std::vector<uint8_t> ncsdHdr;
+        ncsdHdr.reserve(0x200);
+        bool hdrOverflow = false;
         auto hdrResp = api.streamRomFile(
             detail.id,
             fileName,
             [&](const uint8_t* data, size_t len) {
-                ncsdHdr.insert(ncsdHdr.end(), data, data + len);
+                if (ncsdHdr.size() >= 0x200) {
+                    hdrOverflow = true;
+                    return false;
+                }
+                size_t take = std::min(len, static_cast<size_t>(0x200) - ncsdHdr.size());
+                ncsdHdr.insert(ncsdHdr.end(), data, data + take);
+                if (take < len) {
+                    hdrOverflow = true;
+                    return false;
+                }
                 return true;
             },
             nullptr,
             0, 0x1FF
         );
+        if (hdrOverflow || (hdrResp.statusCode != 0 && hdrResp.statusCode != 206 && hdrResp.ok())) {
+            errorOut = "Server/proxy ignored HTTP Range request (need 206 Partial Content for .3ds)";
+            return false;
+        }
         if (!hdrResp.ok() || ncsdHdr.size() < 0x200) {
             errorOut = "Failed to fetch .3ds NCSD header from RomM";
             return false;
@@ -1321,11 +1336,28 @@ bool Platform3DS::install3dsGameFromRomm(
             std::vector<uint8_t> headerPeek;
             headerPeek.reserve(0x800);
             bool headerFlushed = false;
+            bool ncchChecked = false;
+            std::string earlyNcchErr;
             uint64_t partReceived = 0;
+            bool partOverflow = false;
             bool ioError = false;
 
             auto flushHeaderPeek = [&]() -> bool {
                 if (headerFlushed || headerPeek.empty()) return true;
+                // Validate NCCH & reject encrypted .3ds immediately after first 0x800 bytes
+                // instead of downloading a multi-GB partition first!
+                if (!ncchChecked) {
+                    std::string chkErr;
+                    if (!inspectNcchHeader(headerPeek.data(), headerPeek.size(), part, chkErr)) {
+                        earlyNcchErr = chkErr;
+                        return false;
+                    }
+                    if (!part.isDecrypted) {
+                        earlyNcchErr = "Encrypted .3ds ROM — decrypted .3ds or .cia required";
+                        return false;
+                    }
+                    ncchChecked = true;
+                }
                 if (part.index == 0) {
                     patchNcchForSdCia(headerPeek.data(), headerPeek.size());
                 }
@@ -1364,6 +1396,10 @@ bool Platform3DS::install3dsGameFromRomm(
                 detail.id,
                 fileName,
                 [&](const uint8_t* data, size_t len) -> bool {
+                    if (partReceived + len > part.byteSize) {
+                        partOverflow = true;
+                        return false;
+                    }
                     partReceived += len;
                     return partWriter.push(data, len);
                 },
@@ -1383,10 +1419,20 @@ bool Platform3DS::install3dsGameFromRomm(
             );
             bool partWriterOk = pResp.ok() ? partWriter.finish() : (partWriter.abort(), false);
             if (pResp.ok() && partWriterOk && !ioError && !headerFlushed) {
-                flushHeaderPeek();
+                if (!flushHeaderPeek()) partWriterOk = false;
             }
             std::fclose(out);
 
+            if (!earlyNcchErr.empty()) {
+                StorageManager::removeDirectoryRecursive(partDir);
+                errorOut = earlyNcchErr;
+                return false;
+            }
+            if (partOverflow || (pResp.statusCode != 0 && pResp.statusCode != 206 && pResp.ok())) {
+                StorageManager::removeDirectoryRecursive(partDir);
+                errorOut = "Server/proxy ignored HTTP Range request during .3ds partition download";
+                return false;
+            }
             if (!pResp.ok() || !partWriterOk || ioError || partReceived != part.byteSize) {
                 StorageManager::removeDirectoryRecursive(partDir);
                 errorOut = ioError ? "SD card full or write error"
@@ -1394,14 +1440,16 @@ bool Platform3DS::install3dsGameFromRomm(
                 return false;
             }
 
-            if (!inspectNcchHeader(headerPeek.data(), headerPeek.size(), part, errorOut)) {
-                StorageManager::removeDirectoryRecursive(partDir);
-                return false;
-            }
-            if (!part.isDecrypted) {
-                StorageManager::removeDirectoryRecursive(partDir);
-                errorOut = "Encrypted .3ds ROM — decrypted .3ds or .cia required";
-                return false;
+            if (!ncchChecked) {
+                if (!inspectNcchHeader(headerPeek.data(), headerPeek.size(), part, errorOut)) {
+                    StorageManager::removeDirectoryRecursive(partDir);
+                    return false;
+                }
+                if (!part.isDecrypted) {
+                    StorageManager::removeDirectoryRecursive(partDir);
+                    errorOut = "Encrypted .3ds ROM — decrypted .3ds or .cia required";
+                    return false;
+                }
             }
             if (part.index == 0) {
                 extractSmdhFromNcchFile(partFile, 0, part.smdhIcon);
@@ -1633,9 +1681,10 @@ bool Platform3DS::export3dsTitleSaveToZip(
     azaharEntries.emplace_back(metaPath, std::move(metaBytes));
     filesJson.push_back({{"path", metaPath}, {"kind", "save"}});
 
+    // Use deterministic created_at (0) so exporting an unmodified 3DS save produces an identical ZIP MD5
     nlohmann::json manifest = {
         {"version", 1},
-        {"created_at", static_cast<double>(std::time(nullptr))},
+        {"created_at", 0.0},
         {"session", {
             {"emulator", "azahar"},
             {"core", nullptr},
@@ -1902,6 +1951,12 @@ SaveSyncOutcome Platform3DS::sync3dsTitleSave(
         }
     }
 
+    // Never let syncSaveFile() fall back to stageZipPath's freshly-exported mtime ("now")
+    // when realSaveMtimeIso is unavailable (e.g. physical MEDIATYPE_GAME_CARD).
+    if (realSaveMtimeIso.empty()) {
+        realSaveMtimeIso = "1970-01-01T00:00:00Z";
+    }
+
     std::string emuTag = azaharCompatFormat ? "azahar" : "3ds-native";
     std::string effectiveSlot = azaharCompatFormat ? std::string(kUnslottedSaveSlot) : slot;
     std::string azaharBase = detail.fsName.empty() ? detail.title : detail.fsName;
@@ -1910,18 +1965,36 @@ SaveSyncOutcome Platform3DS::sync3dsTitleSave(
     std::string uploadName = azaharCompatFormat
         ? (StorageManager::sanitizeFileName(azaharBase) + ".saves.zip")
         : (uint64ToHex16(titleId) + "_save.zip");
-    outcome = sync.syncSaveFile(deviceId, detail.id, detail.title, effectiveSlot, emuTag, stageZipPath, uploadName, realSaveMtimeIso);
 
-    // If cloud save was downloaded, import it straight back into the 3DS title's ARCHIVE_USER_SAVEDATA!
-    if (outcome.status == SaveSyncOutcomeStatus::DownloadedFromServer && !outcome.downloadedBytes.empty()) {
-        std::string impErr;
-        if (!import3dsTitleSaveFromZip(titleId, outcome.downloadedBytes.data(), outcome.downloadedBytes.size(), impErr, mediaType)) {
-            StorageManager::removeFile(stageZipPath);
-            outcome.status = SaveSyncOutcomeStatus::OfflineOrFailed;
-            outcome.message = "Downloaded cloud save, but import failed: " + impErr;
-        } else {
-            outcome.message = "Cloud save restored to 3DS title!";
+    // Defer SaveReplicaRecord commit + confirmSaveDownloaded until import3dsTitleSaveFromZip succeeds,
+    // and store the canonical re-exported local ZIP MD5 so subsequent syncs don't see spurious hash drift!
+    PostDownloadApplyFn applyImport = [&](const std::string& zipPath, std::string& canonicalLocalMd5Out, std::string& errOut) -> bool {
+        std::vector<uint8_t> zipBytes;
+        if (!StorageManager::readFileBytes(zipPath, zipBytes) || zipBytes.empty()) {
+            errOut = "Downloaded cloud save archive is empty";
+            StorageManager::removeFile(zipPath);
+            return false;
         }
+        std::string impErr;
+        if (!import3dsTitleSaveFromZip(titleId, zipBytes.data(), zipBytes.size(), impErr, mediaType)) {
+            StorageManager::removeFile(zipPath);
+            errOut = "Downloaded cloud save, but import failed: " + impErr;
+            return false;
+        }
+        std::vector<uint8_t> reExport;
+        std::string reErr;
+        if (export3dsTitleSaveToZip(titleId, reExport, reErr, mediaType, azaharCompatFormat, detail.id, detail.title) && !reExport.empty()) {
+            canonicalLocalMd5Out = Md5Hasher::hashHex(reExport.data(), reExport.size());
+        }
+        return true;
+    };
+
+    outcome = sync.syncSaveFile(
+        deviceId, detail.id, detail.title, effectiveSlot, emuTag,
+        stageZipPath, uploadName, realSaveMtimeIso, applyImport
+    );
+    if (outcome.status == SaveSyncOutcomeStatus::DownloadedFromServer) {
+        outcome.message = "Cloud save restored to 3DS title!";
     }
     return outcome;
 }
@@ -1962,7 +2035,7 @@ bool Platform3DS::installNdsGameFromRomm(
     StorageManager::mkdirRecursive(settings.ndsSavesDir);
 
     std::string ext = toLowerExt(fileName);
-    if (ext == ".nds") {
+    if (ext == ".nds" || ext == ".dsi") {
         std::string destPath = settings.ndsRomsDir + "/" + StorageManager::sanitizeFileName(fileName);
         auto dl = api.downloadRomFile(detail.id, fileName, destPath, [&](int64_t d, int64_t t) {
             if (!progress) return true;
@@ -2180,20 +2253,82 @@ bool Platform3DS::launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::s
         StorageManager::writeFileAtomic(path, out);
     };
 
-    // 1. Configure nds-bootstrap.ini directly with the game & synced .sav path
-    StorageManager::mkdirRecursive("sdmc:/_nds");
-    setIniKeys("sdmc:/_nds/nds-bootstrap.ini", "[NDS-BOOTSTRAP]", {
-        {"NDS_PATH", twlRomPath},
-        {"SAV_PATH", twlSavPath},
-        {"BOOST_CPU", gIsNew3ds ? "1" : "0"},
-        {"BOOST_VRAM", "1"},
-        {"CONSOLE_MODEL", gIsNew3ds ? "2" : "0"}
-    });
-
     if (!isTwilightMenuInstalled()) {
         errorOut = "Install TWiLight Menu++ (via Universal-Updater) for direct nds-bootstrap DS launch";
         return false;
     }
+
+    // Pre-allocate a zero-filled .sav for retail .nds ROMs if missing or 0 bytes (skip .dsi DSiWare!):
+    // nds-bootstrap NEVER creates new .sav files when direct-booted via softResetParams.bin.
+    std::string lowRom = ndsRomPath;
+    for (char& c : lowRom) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    const bool isDsiWare = (lowRom.size() >= 4 && lowRom.compare(lowRom.size() - 4, 4, ".dsi") == 0);
+
+    std::string sdmcSavPath = resolvedSavPath;
+    if (sdmcSavPath.empty()) {
+        size_t s = ndsRomPath.rfind('/');
+        std::string romDir = (s == std::string::npos) ? "sdmc:/roms/nds" : ndsRomPath.substr(0, s);
+        sdmcSavPath = romDir + "/saves/" + stem + ".sav";
+    }
+    bool createdFreshSav = false;
+    if (!isDsiWare && StorageManager::fileSize(sdmcSavPath) <= 0) {
+        // Detect known >512 KB NDS save chips from the 4-byte ROM header game code at 0x0C
+        uint32_t targetSavBytes = 512u * 1024u;
+        if (FILE* rf = std::fopen(ndsRomPath.c_str(), "rb")) {
+            char hdr[16] = {0};
+            if (std::fread(hdr, 1, sizeof(hdr), rf) == sizeof(hdr)) {
+                std::string g3(hdr + 12, 3);
+                if (g3 == "UOR") {
+                    targetSavBytes = 32u * 1024u * 1024u; // WarioWare: D.I.Y. (32 MB NAND save)
+                } else if (g3 == "UXB" || g3 == "AXB") {
+                    targetSavBytes = 8u * 1024u * 1024u;  // Jam with the Band / Band Brothers DX (8 MB)
+                } else if (g3 == "VAA" || g3 == "BAQ" || g3 == "IMW" || g3 == "YFT") {
+                    targetSavBytes = 1024u * 1024u;       // Art Academy / Walk with Me! / Face Training (1 MB)
+                }
+            }
+            std::fclose(rf);
+        }
+
+        size_t savSlash = sdmcSavPath.rfind('/');
+        if (savSlash != std::string::npos) {
+            StorageManager::mkdirRecursive(sdmcSavPath.substr(0, savSlash));
+        }
+        if (FILE* sf = std::fopen(sdmcSavPath.c_str(), "wb")) {
+            static const uint8_t kZeroBlock[16384] = {0};
+            uint32_t rem = targetSavBytes;
+            bool ok = true;
+            while (rem > 0) {
+                uint32_t chunk = std::min<uint32_t>(rem, sizeof(kZeroBlock));
+                if (std::fwrite(kZeroBlock, 1, chunk, sf) != chunk) {
+                    ok = false;
+                    break;
+                }
+                rem -= chunk;
+            }
+            if (ok && std::fflush(sf) != 0) ok = false;
+            if (std::fclose(sf) != 0) ok = false;
+            if (ok) {
+                createdFreshSav = true;
+            } else {
+                StorageManager::removeFile(sdmcSavPath);
+            }
+        }
+        if (!createdFreshSav) {
+            errorOut = "Failed to allocate DS save file (SD card full or read-only)";
+            return false;
+        }
+    }
+
+    // 1. Configure nds-bootstrap.ini directly with the game & synced .sav path
+    //    CONSOLE_MODEL: 0=DSi, 1=DSi Dev, 2=Old 3DS/2DS, 3=New 3DS/2DS XL
+    StorageManager::mkdirRecursive("sdmc:/_nds");
+    setIniKeys("sdmc:/_nds/nds-bootstrap.ini", "[NDS-BOOTSTRAP]", {
+        {"NDS_PATH", twlRomPath},
+        {"SAV_PATH", isDsiWare ? "" : twlSavPath},
+        {"BOOST_CPU", gIsNew3ds ? "1" : "0"},
+        {"BOOST_VRAM", "1"},
+        {"CONSOLE_MODEL", gIsNew3ds ? "3" : "2"}
+    });
 
     // 2. Configure TWiLight Menu++ for ONE-SHOT direct-boot using nds-bootstrap's softResetParams.bin
     //    (keeps AUTORUNGAME = 0 so launching TWiLight Menu++ from the 3DS HOME Menu always opens its
@@ -2212,6 +2347,7 @@ bool Platform3DS::launchNdsViaTwilightMenu(const std::string& ndsRomPath, std::s
     StorageManager::writeFileAtomic("sdmc:/_nds/nds-bootstrap/softResetParams.bin", oneShotParams, sizeof(oneShotParams));
 
     if (!launch3dsTitle(kTwilightMenuTitleId, MEDIATYPE_NAND)) {
+        if (createdFreshSav) StorageManager::removeFile(sdmcSavPath);
         errorOut = "Failed jumping to nds-bootstrap / TWiLight Menu++";
         return false;
     }
@@ -2228,6 +2364,29 @@ SaveSyncOutcome Platform3DS::syncNdsGameSave(
 ) {
     StorageManager::mkdirRecursive(settings.ndsSavesDir);
     std::string savPath = ndsSavePathForRom(settings, ndsRomPath);
+    // Treat an untouched all-zero pre-allocated .sav placeholder as empty so we never upload
+    // blank zeros to RomM or trigger fake conflicts against a real cloud save!
+    int64_t expectedSize = StorageManager::fileSize(savPath);
+    if (expectedSize > 0) {
+        if (FILE* f = std::fopen(savPath.c_str(), "rb")) {
+            uint8_t buf[16384];
+            bool allZero = true;
+            int64_t totalRead = 0;
+            size_t nr = 0;
+            while ((nr = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+                totalRead += static_cast<int64_t>(nr);
+                for (size_t i = 0; i < nr; ++i) {
+                    if (buf[i] != 0) { allZero = false; break; }
+                }
+                if (!allZero) break;
+            }
+            bool readOk = (std::ferror(f) == 0 && totalRead == expectedSize);
+            std::fclose(f);
+            if (allZero && readOk) {
+                StorageManager::removeFile(savPath);
+            }
+        }
+    }
     std::string uploadName = stripExtension(ndsRomPath) + ".sav";
     return sync.syncSaveFile(deviceId, detail.id, detail.title, slot, "nds-bootstrap", savPath, uploadName);
 }

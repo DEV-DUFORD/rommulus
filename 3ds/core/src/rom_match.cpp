@@ -62,13 +62,39 @@ std::vector<std::string> tokenizeNormalizedTitle(const std::string& raw) {
             cur.clear();
         }
     };
-    for (unsigned char uc : clean) {
+    for (size_t i = 0; i < clean.size(); ++i) {
+        unsigned char uc = static_cast<unsigned char>(clean[i]);
         if (uc >= 'A' && uc <= 'Z') {
             cur.push_back(static_cast<char>(uc - 'A' + 'a'));
         } else if ((uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9')) {
             cur.push_back(static_cast<char>(uc));
         } else if (uc == '\'') {
             // Join contractions ("why'd" -> "whyd")
+        } else if (uc == 0xC3 && i + 1 < clean.size()) {
+            // Normalize UTF-8 Latin-1 accented letters ("Pokémon" -> "pokemon", "Café" -> "cafe", etc.)
+            unsigned char b2 = static_cast<unsigned char>(clean[i + 1]);
+            char mapped = 0;
+            if ((b2 >= 0x80 && b2 <= 0x85) || (b2 >= 0xA0 && b2 <= 0xA5)) mapped = 'a';
+            else if (b2 == 0x87 || b2 == 0xA7) mapped = 'c';
+            else if ((b2 >= 0x88 && b2 <= 0x8B) || (b2 >= 0xA8 && b2 <= 0xAB)) mapped = 'e';
+            else if ((b2 >= 0x8C && b2 <= 0x8F) || (b2 >= 0xAC && b2 <= 0xAF)) mapped = 'i';
+            else if (b2 == 0x91 || b2 == 0xB1) mapped = 'n';
+            else if ((b2 >= 0x92 && b2 <= 0x96) || b2 == 0x98 || (b2 >= 0xB2 && b2 <= 0xB6) || b2 == 0xB8) mapped = 'o';
+            else if ((b2 >= 0x99 && b2 <= 0x9C) || (b2 >= 0xB9 && b2 <= 0xBC)) mapped = 'u';
+            else if (b2 == 0x9D || b2 == 0xBD || b2 == 0xBF) mapped = 'y';
+            if (mapped != 0) {
+                cur.push_back(mapped);
+                ++i;
+            } else {
+                flush();
+                ++i;
+            }
+        } else if (uc == 0xE2 && i + 2 < clean.size() &&
+                   static_cast<unsigned char>(clean[i + 1]) == 0x80 &&
+                   (static_cast<unsigned char>(clean[i + 2]) == 0x98 ||
+                    static_cast<unsigned char>(clean[i + 2]) == 0x99)) {
+            // UTF-8 curly apostrophes (‘ / ’) -> join contractions just like ASCII '\''
+            i += 2;
         } else {
             flush();
         }
@@ -248,12 +274,25 @@ static bool isDistinctiveEditionOrNumberToken(const std::string& tok) {
         if (!std::isdigit(c)) { allDigits = false; break; }
     }
     if (allDigits) return true;
-    // Roman numerals & sequel/edition distinguishers that separate distinct games/saves
+    // Roman numerals & sequel/paired-edition distinguishers that separate distinct games/saves
     return tok == "ii" || tok == "iii" || tok == "iv" || tok == "vi" || tok == "vii" ||
            tok == "viii" || tok == "ix" || tok == "xi" || tok == "xii" ||
            tok == "dx" || tok == "ultra" || tok == "plus" || tok == "2d" || tok == "3d" ||
            tok == "hd" || tok == "ex" || tok == "x" || tok == "y" ||
-           tok == "apocalypse" || tok == "ultimate" || tok == "deluxe";
+           tok == "apocalypse" || tok == "ultimate" || tok == "deluxe" ||
+           tok == "overclocked" || tok == "reloaded" || tok == "remastered" || tok == "definitive" ||
+           tok == "red" || tok == "blue" || tok == "yellow" || tok == "green" ||
+           tok == "gold" || tok == "silver" || tok == "crystal" ||
+           tok == "ruby" || tok == "sapphire" || tok == "emerald" ||
+           tok == "diamond" || tok == "pearl" || tok == "platinum" ||
+           tok == "black" || tok == "white" || tok == "sun" || tok == "moon" ||
+           tok == "omega" || tok == "alpha" || tok == "heartgold" || tok == "soulsilver" ||
+           tok == "birthright" || tok == "conquest" || tok == "revelation" ||
+           tok == "time" || tok == "darkness" || tok == "sky" ||
+           tok == "pegasus" || tok == "leo" || tok == "dragon" ||
+           tok == "ninja" || tok == "saurian" || tok == "joker" ||
+           tok == "demo" || tok == "trial" || tok == "kiosk" ||
+           tok == "beta" || tok == "proto" || tok == "sample";
 }
 
 float scoreRomTitleSimilarity(const std::string& titleA, const std::string& titleB) {
@@ -266,8 +305,8 @@ float scoreRomTitleSimilarity(const std::string& titleA, const std::string& titl
     std::string jB = joinTokens(tB);
     if (jA == jB) return 1.0f;
 
-    // Reject sequel / edition mismatches ("Pokemon Black" vs "Pokemon Black 2",
-    // "New Super Mario Bros" vs "New Super Mario Bros 2", "Final Fantasy II" vs "III", etc.)
+    // Reject sequel / paired-edition mismatches ("Pokemon Black" vs "Pokemon Black 2",
+    // "Explorers of Time" vs "Explorers of Darkness", "Devil Survivor" vs "Devil Survivor Overclocked", etc.)
     std::set<std::string> sigA, sigB;
     for (const auto& t : tA) if (isDistinctiveEditionOrNumberToken(t)) sigA.insert(t);
     for (const auto& t : tB) if (isDistinctiveEditionOrNumberToken(t)) sigB.insert(t);
@@ -276,6 +315,8 @@ float scoreRomTitleSimilarity(const std::string& titleA, const std::string& titl
     // Deduplicate tokens before computing overlap so repeated words cannot inflate scores > 1.0
     std::set<std::string> setA(tA.begin(), tA.end());
     std::set<std::string> setB(tB.begin(), tB.end());
+    if (setA == setB) return 0.98f;
+
     size_t matches = 0;
     for (const auto& a : setA) {
         if (setB.count(a) > 0) ++matches;
@@ -283,15 +324,24 @@ float scoreRomTitleSimilarity(const std::string& titleA, const std::string& titl
     size_t minSz = std::min(setA.size(), setB.size());
     size_t maxSz = std::max(setA.size(), setB.size());
     if (matches == 0) return 0.0f;
-    float cover = static_cast<float>(matches) / static_cast<float>(minSz);
     float jaccard = static_cast<float>(matches) / static_cast<float>(maxSz);
 
-    // Token-boundary prefix match (only after sequel/edition parity passed!) for truncated SMDH short titles
-    if (matches == minSz && minSz >= 2 && jaccard >= 0.65f) {
-        return 0.88f + 0.08f * jaccard;
+    // Ordered token-subsequence match (only after sequel/edition parity passed!):
+    // handles leading/middle omissions like "The Legend of Zelda" vs "Legend of Zelda",
+    // "Pokemon Black 2" vs "Pokemon - Black Version 2", and shortened SMDH titles,
+    // while strictly rejecting 1-word substitutions (paired editions!).
+    const auto& shorter = (tA.size() <= tB.size()) ? tA : tB;
+    const auto& longer  = (tA.size() <= tB.size()) ? tB : tA;
+    bool isOrderedSubseq = (shorter.size() >= 2 && shorter.size() < longer.size());
+    if (isOrderedSubseq) {
+        size_t si = 0;
+        for (const auto& lt : longer) {
+            if (si < shorter.size() && lt == shorter[si]) ++si;
+        }
+        isOrderedSubseq = (si == shorter.size());
     }
-    if (minSz >= 2 && cover >= 0.80f && jaccard >= 0.60f) {
-        return 0.70f + 0.25f * jaccard;
+    if (isOrderedSubseq && matches == minSz && jaccard >= 0.65f) {
+        return 0.88f + 0.08f * jaccard;
     }
     return 0.0f;
 }
@@ -376,24 +426,41 @@ bool are3dsVariantTagsCompatible(
     const std::string& smdhShortTitle,
     const std::string& smdhLongTitle
 ) {
+    // Unstripped whole-word demo/special check (preserves parenthesized "(Demo)" in SMDH AND
+    // catches unparenthesized "Demo"/"Trial"/"Kiosk" in RomM names while never false-matching "Trials"/"Demon"!)
+    auto hasSpecialWholeWord = [](const std::string& text) -> bool {
+        std::string cur;
+        auto checkCur = [&]() -> bool {
+            if (cur.empty()) return false;
+            bool match = (cur == "demo" || cur == "trial" || cur == "preview" ||
+                          cur == "kiosk" || cur == "taikenban" || cur == "beta" ||
+                          cur == "proto" || cur == "prototype" || cur == "sample");
+            cur.clear();
+            return match;
+        };
+        for (unsigned char uc : text) {
+            if (uc >= 'A' && uc <= 'Z') cur.push_back(static_cast<char>(uc - 'A' + 'a'));
+            else if ((uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9')) cur.push_back(static_cast<char>(uc));
+            else if (checkCur()) return true;
+        }
+        return checkCur();
+    };
+
     std::string wantStem = stripExtension(romFsName);
     RomFileTags romTags = extractRomFileTags(wantStem.empty() ? romTitle : wantStem);
     if (!wantStem.empty()) {
         RomFileTags tTags = extractRomFileTags(romTitle);
         romTags.variants.insert(tTags.variants.begin(), tTags.variants.end());
     }
+    RomFileTags smdhTags = extractRomFileTags(smdhShortTitle + " " + smdhLongTitle);
 
-    // Whole-word token check so retail titles like "Trials and Tribulations" or "Demon" don't false-match!
-    auto smdhTokens = tokenizeNormalizedTitle(smdhShortTitle + " " + smdhLongTitle);
-    bool smdhIsDemo = false;
-    for (const auto& tok : smdhTokens) {
-        if (tok == "demo" || tok == "trial" || tok == "preview" || tok == "kiosk" || tok == "taikenban") {
-            smdhIsDemo = true;
-            break;
-        }
-    }
+    bool romIsSpecial = !romTags.variants.empty() ||
+                        hasSpecialWholeWord(romTitle) ||
+                        hasSpecialWholeWord(wantStem);
+    bool smdhIsDemo   = !smdhTags.variants.empty() ||
+                        hasSpecialWholeWord(smdhShortTitle) ||
+                        hasSpecialWholeWord(smdhLongTitle);
 
-    bool romIsSpecial = !romTags.variants.empty();
     if (romIsSpecial && !smdhIsDemo) return false;
     if (smdhIsDemo && !romIsSpecial) return false;
     return true;

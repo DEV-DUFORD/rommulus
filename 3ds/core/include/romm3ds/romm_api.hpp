@@ -50,6 +50,7 @@ public:
 
     void setOrigin(const std::string& origin) { origin_ = origin; }
     const std::string& origin() const { return origin_; }
+    std::string sessionCookie() const { return http_.sessionCookie(); }
     std::string lastTransferTag() const { return http_.lastTransferTag(); }
 
     // Auth & Server Discovery

@@ -150,29 +150,35 @@ AppSettings StorageManager::loadSettings() const {
 
     if (doc.contains("video") && doc["video"].is_object()) {
         const auto& v = doc["video"];
-        s.video.integerScaling = v.value("integerScaling", false);
-        s.video.sharpFilter = v.value("sharpFilter", false);
-        s.video.scanlinesEnabled = v.value("scanlinesEnabled", false);
-        s.video.stretchFull = v.value("stretchFull", false);
-        s.video.dimBottomScreen = v.value("dimBottomScreen", false);
-        s.video.enableStereo3dUi = v.value("enableStereo3dUi", true);
+        auto vBool = [&](const char* k, bool def) {
+            return (v.contains(k) && v[k].is_boolean()) ? v[k].get<bool>() : def;
+        };
+        s.video.integerScaling = vBool("integerScaling", false);
+        s.video.sharpFilter = vBool("sharpFilter", false);
+        s.video.scanlinesEnabled = vBool("scanlinesEnabled", false);
+        s.video.stretchFull = vBool("stretchFull", false);
+        s.video.dimBottomScreen = vBool("dimBottomScreen", false);
+        s.video.enableStereo3dUi = vBool("enableStereo3dUi", true);
     }
 
     if (doc.contains("controllerMappings") && doc["controllerMappings"].is_object()) {
         for (auto it = doc["controllerMappings"].begin(); it != doc["controllerMappings"].end(); ++it) {
             if (!it.value().is_object()) continue;
             const auto& m = it.value();
+            auto mInt = [&](const char* k, int def) {
+                return (m.contains(k) && m[k].is_number_integer()) ? m[k].get<int>() : def;
+            };
             ControllerMapping cm;
-            cm.mapA = m.value("A", cm.mapA);
-            cm.mapB = m.value("B", cm.mapB);
-            cm.mapX = m.value("X", cm.mapX);
-            cm.mapY = m.value("Y", cm.mapY);
-            cm.mapL = m.value("L", cm.mapL);
-            cm.mapR = m.value("R", cm.mapR);
-            cm.mapZL = m.value("ZL", cm.mapZL);
-            cm.mapZR = m.value("ZR", cm.mapZR);
-            cm.mapSelect = m.value("SELECT", cm.mapSelect);
-            cm.mapStart = m.value("START", cm.mapStart);
+            cm.mapA = mInt("A", cm.mapA);
+            cm.mapB = mInt("B", cm.mapB);
+            cm.mapX = mInt("X", cm.mapX);
+            cm.mapY = mInt("Y", cm.mapY);
+            cm.mapL = mInt("L", cm.mapL);
+            cm.mapR = mInt("R", cm.mapR);
+            cm.mapZL = mInt("ZL", cm.mapZL);
+            cm.mapZR = mInt("ZR", cm.mapZR);
+            cm.mapSelect = mInt("SELECT", cm.mapSelect);
+            cm.mapStart = mInt("START", cm.mapStart);
             s.controllerMappings[it.key()] = cm;
         }
     }
@@ -181,17 +187,20 @@ AppSettings StorageManager::loadSettings() const {
         for (auto it = doc["streamMappings"].begin(); it != doc["streamMappings"].end(); ++it) {
             if (!it.value().is_object()) continue;
             const auto& m = it.value();
+            auto mInt = [&](const char* k, int def) {
+                return (m.contains(k) && m[k].is_number_integer()) ? m[k].get<int>() : def;
+            };
             StreamButtonMapping sm = StreamButtonMapping::defaultForPlatform(it.key());
-            sm.mapA = m.value("A", sm.mapA);
-            sm.mapB = m.value("B", sm.mapB);
-            sm.mapX = m.value("X", sm.mapX);
-            sm.mapY = m.value("Y", sm.mapY);
-            sm.mapL = m.value("L", sm.mapL);
-            sm.mapR = m.value("R", sm.mapR);
-            sm.mapZL = m.value("ZL", sm.mapZL);
-            sm.mapZR = m.value("ZR", sm.mapZR);
-            sm.mapSelect = m.value("SELECT", sm.mapSelect);
-            sm.mapStart = m.value("START", sm.mapStart);
+            sm.mapA = mInt("A", sm.mapA);
+            sm.mapB = mInt("B", sm.mapB);
+            sm.mapX = mInt("X", sm.mapX);
+            sm.mapY = mInt("Y", sm.mapY);
+            sm.mapL = mInt("L", sm.mapL);
+            sm.mapR = mInt("R", sm.mapR);
+            sm.mapZL = mInt("ZL", sm.mapZL);
+            sm.mapZR = mInt("ZR", sm.mapZR);
+            sm.mapSelect = mInt("SELECT", sm.mapSelect);
+            sm.mapStart = mInt("START", sm.mapStart);
             s.streamMappings[it.key()] = sm;
         }
     }
@@ -266,20 +275,33 @@ std::vector<CachedRomRecord> StorageManager::loadCachedRoms() const {
     if (doc.is_discarded() || !doc.is_array()) return out;
     for (const auto& item : doc) {
         if (!item.is_object()) continue;
-        CachedRomRecord r;
-        r.romId = item.value("romId", int64_t(0));
-        r.title = item.value("title", "");
-        r.fsName = item.value("fsName", "");
-        r.platformSlug = item.value("platformSlug", "");
-        r.platformDisplayName = item.value("platformDisplayName", "");
-        r.localPath = item.value("localPath", "");
-        r.coverPath = item.value("coverPath", "");
-        r.fileSizeBytes = item.value("fileSizeBytes", int64_t(0));
-        r.cachedAtEpoch = item.value("cachedAtEpoch", int64_t(0));
-        r.isInstalled3ds = item.value("isInstalled3ds", false);
-        r.isInstalledNds = item.value("isInstalledNds", false);
-        r.titleId = item.value("titleId", "");
-        if (r.romId > 0) out.push_back(std::move(r));
+        try {
+            auto jStr = [&](const char* k) -> std::string {
+                return (item.contains(k) && item[k].is_string()) ? item[k].get<std::string>() : "";
+            };
+            auto jI64 = [&](const char* k) -> int64_t {
+                return (item.contains(k) && item[k].is_number_integer()) ? item[k].get<int64_t>() : 0;
+            };
+            auto jBool = [&](const char* k) -> bool {
+                return (item.contains(k) && item[k].is_boolean()) ? item[k].get<bool>() : false;
+            };
+            CachedRomRecord r;
+            r.romId = jI64("romId");
+            r.title = jStr("title");
+            r.fsName = jStr("fsName");
+            r.platformSlug = jStr("platformSlug");
+            r.platformDisplayName = jStr("platformDisplayName");
+            r.localPath = jStr("localPath");
+            r.coverPath = jStr("coverPath");
+            r.fileSizeBytes = jI64("fileSizeBytes");
+            r.cachedAtEpoch = jI64("cachedAtEpoch");
+            r.isInstalled3ds = jBool("isInstalled3ds");
+            r.isInstalledNds = jBool("isInstalledNds");
+            r.titleId = jStr("titleId");
+            if (r.romId > 0) out.push_back(std::move(r));
+        } catch (const json::exception&) {
+            continue;
+        }
     }
     return out;
 }
@@ -539,19 +561,32 @@ std::vector<SaveReplicaRecord> StorageManager::loadSaveReplicas() const {
     if (doc.is_discarded() || !doc.is_array()) return out;
     for (const auto& item : doc) {
         if (!item.is_object()) continue;
-        SaveReplicaRecord r;
-        r.romId = item.value("romId", int64_t(0));
-        r.slot = item.value("slot", "");
-        r.emulator = item.value("emulator", "");
-        r.localPath = item.value("localPath", "");
-        r.fileName = item.value("fileName", "");
-        r.contentMd5 = item.value("contentMd5", "");
-        r.fileSizeBytes = item.value("fileSizeBytes", int64_t(0));
-        r.updatedAtIso = item.value("updatedAtIso", "");
-        r.serverSaveId = item.value("serverSaveId", int64_t(0));
-        r.serverContentHash = item.value("serverContentHash", "");
-        r.pendingUpload = item.value("pendingUpload", false);
-        if (r.romId > 0) out.push_back(std::move(r));
+        try {
+            auto jStr = [&](const char* k) -> std::string {
+                return (item.contains(k) && item[k].is_string()) ? item[k].get<std::string>() : "";
+            };
+            auto jI64 = [&](const char* k) -> int64_t {
+                return (item.contains(k) && item[k].is_number_integer()) ? item[k].get<int64_t>() : 0;
+            };
+            auto jBool = [&](const char* k) -> bool {
+                return (item.contains(k) && item[k].is_boolean()) ? item[k].get<bool>() : false;
+            };
+            SaveReplicaRecord r;
+            r.romId = jI64("romId");
+            r.slot = jStr("slot");
+            r.emulator = jStr("emulator");
+            r.localPath = jStr("localPath");
+            r.fileName = jStr("fileName");
+            r.contentMd5 = jStr("contentMd5");
+            r.fileSizeBytes = jI64("fileSizeBytes");
+            r.updatedAtIso = jStr("updatedAtIso");
+            r.serverSaveId = jI64("serverSaveId");
+            r.serverContentHash = jStr("serverContentHash");
+            r.pendingUpload = jBool("pendingUpload");
+            if (r.romId > 0) out.push_back(std::move(r));
+        } catch (const json::exception&) {
+            continue;
+        }
     }
     return out;
 }

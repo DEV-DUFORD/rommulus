@@ -212,6 +212,8 @@ void RommApp3DS::drawProgressOverlayFrame(
     const std::string& detail,
     bool forceRedraw
 ) {
+    if (!running_) return;
+
     // Throttle VSync progress redraws to ~11 Hz (every 90ms) during active transfers
     // so the 8-dot spinner animates smoothly without stalling network sockets!
     static u64 sLastProgressDrawMs = 0;
@@ -227,8 +229,10 @@ void RommApp3DS::drawProgressOverlayFrame(
     progressDetail_ = detail;
 
     auto pal = paletteForTheme(settings_.theme);
+    if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW)) {
+        return;
+    }
     C2D_TextBufClear(textBuf_);
-    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 
     // Animated 8-dot circular loading spinner driven by real wall-clock ms so users always
     // see live motion confirming the 3DS is actively working/downloading and not frozen!
@@ -304,9 +308,14 @@ void RommApp3DS::renderFrame(bool nonBlocking) {
 
     if (sFrameLogCount < 2) logFrame(sFrameLogCount == 0 ? "7:f1_begin" : "11:f2_begin");
 
-    texCache_.beginFrame();
     if (!C3D_FrameBegin(nonBlocking ? C3D_FRAME_NONBLOCK : C3D_FRAME_SYNCDRAW)) {
         return; // GPU busy with prior frame — skip display submit and keep CPU emulating at 100%!
+    }
+    // Now that C3D_FrameBegin() completed gxCmdQueueWait(), safely reclaim deferred textures & upload new covers
+    // with ZERO extra VBlank stall (smooth 60 FPS)!
+    texCache_.beginFrame();
+    if (screen_ != AppScreen::Emulating && screen_ != AppScreen::Streaming) {
+        texCache_.pumpUploads();
     }
     C2D_TextBufClear(textBuf_);
 
@@ -341,6 +350,20 @@ void RommApp3DS::renderTopEye(C3D_RenderTarget* target, float iod) {
     C2D_TargetClear(target, pal.stageHi.toC2D());
     C2D_SceneBegin(target);
 
+    auto drawTopToast = [&]() {
+        if (toastFrames_ <= 0 || toastText_.empty()) return;
+        bool multiline = toastText_.size() > 50;
+        float h = multiline ? 36.0f : 22.0f;
+        float y = 232.0f - h;
+        C2D_DrawRectSolid(16, y, 0.90f, 368, h, pal.ink.withAlpha(244).toC2D());
+        C2D_DrawRectSolid(16, y, 0.91f, 368, 1.5f, pal.romm400.toC2D());
+        if (multiline) {
+            drawText(24, y + 4, 0.95f, 0.37f, pal.textPrimary, truncateText(toastText_, 110), 352.0f);
+        } else {
+            drawTextCentered(200, y + 4, 0.95f, 0.42f, pal.textPrimary, toastText_);
+        }
+    };
+
     if (screen_ == AppScreen::Emulating) {
         // Pure crisp black backdrop for native gameplay
         C2D_TargetClear(target, C2D_Color32(0, 0, 0, 255));
@@ -352,6 +375,7 @@ void RommApp3DS::renderTopEye(C3D_RenderTarget* target, float iod) {
             drawTextCentered(200, 104, 0.9f, 0.58f, pal.romm200, "PAUSED");
             drawTextCentered(200, 124, 0.9f, 0.38f, pal.textSecondary, "Use Bottom Screen Menu");
         }
+        drawTopToast();
         C2D_Flush();
         return;
     }
@@ -380,6 +404,7 @@ void RommApp3DS::renderTopEye(C3D_RenderTarget* target, float iod) {
             drawTextCentered(200, 104, 0.9f, 0.56f, pal.romm200, "STREAM PAUSED");
             drawTextCentered(200, 124, 0.9f, 0.38f, pal.textSecondary, "Use Bottom Screen Menu");
         }
+        drawTopToast();
         C2D_Flush();
         return;
     }
@@ -404,18 +429,7 @@ void RommApp3DS::renderTopEye(C3D_RenderTarget* target, float iod) {
     renderTopStatusBar(0.0f);
 
     // Toast banner floating cleanly at bottom of top screen (auto-expands for longer error details)
-    if (toastFrames_ > 0 && !toastText_.empty()) {
-        bool multiline = toastText_.size() > 50;
-        float h = multiline ? 36.0f : 22.0f;
-        float y = 232.0f - h;
-        C2D_DrawRectSolid(16, y, 0.90f, 368, h, pal.ink.withAlpha(244).toC2D());
-        C2D_DrawRectSolid(16, y, 0.91f, 368, 1.5f, pal.romm400.toC2D());
-        if (multiline) {
-            drawText(24, y + 4, 0.95f, 0.37f, pal.textPrimary, truncateText(toastText_, 110), 352.0f);
-        } else {
-            drawTextCentered(200, y + 4, 0.95f, 0.42f, pal.textPrimary, toastText_);
-        }
-    }
+    drawTopToast();
 
     C2D_Flush();
 }
@@ -1153,7 +1167,7 @@ void RommApp3DS::renderBottomRomList(
                    "Download (" + std::to_string(selCnt) + ")",
                    selCnt > 0,
                    selCnt > 0 ? pal.badgeSuccess() : pal.cardSurface(),
-                   ColorRGBA(255, 255, 255));
+                   selCnt > 0 ? ColorRGBA(255, 255, 255) : pal.textPrimary);
     } else {
         drawButton({4, 2, 54, 22}, "< Back", false, pal.cardSurface(), pal.romm200);
         drawText(62, 5, 0.5f, 0.42f, pal.textPrimary,
@@ -1369,10 +1383,11 @@ void RommApp3DS::renderBottomGameDetail() {
         btn3 = "Reset 3D View";
     }
     btn2 = detailIsFavorite_ ? "Unfavorite" : "Favorite";
+    ColorRGBA btn0Fg  = (btn0 == "Browse Only") ? pal.textPrimary : ColorRGBA(255, 255, 255);
     ColorRGBA btn3Col = (kind == SystemKind::NativeRetro && !detailRetroCached_) ? pal.romm600 : pal.cardSurface();
     ColorRGBA btn3Fg  = (kind == SystemKind::NativeRetro && !detailRetroCached_) ? ColorRGBA(255, 255, 255) : pal.textPrimary;
 
-    drawButton({10,  144, 146, 38}, btn0, detailActionSel_ == 0, btn0Col, ColorRGBA(255, 255, 255));
+    drawButton({10,  144, 146, 38}, btn0, detailActionSel_ == 0, btn0Col, btn0Fg);
     drawButton({164, 144, 146, 38}, btn1, detailActionSel_ == 1, btn1Col, ColorRGBA(255, 255, 255));
     drawButton({10,  190, 146, 34}, btn2, detailActionSel_ == 2, pal.cardSurface(), pal.textPrimary);
     drawButton({164, 190, 146, 34}, btn3, detailActionSel_ == 3, btn3Col, btn3Fg);

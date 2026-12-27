@@ -116,7 +116,13 @@ private:
     );
     void downloadRetroGame();
     void runBatchDownload(const std::vector<LibraryRom>& sourceList);
-    void launchRetroGame(const std::string& saveSlot, bool startFresh, int64_t specificServerSaveId = 0);
+    void launchRetroGame(
+        const std::string& saveSlot,
+        bool startFresh,
+        int64_t specificServerSaveId = 0,
+        const std::string& specificServerUpdatedAt = "",
+        const std::string& specificServerFileName = ""
+    );
     void install3dsGame();
     void launchInstalled3dsGame();
     void doLaunch3dsTitleNow();
@@ -347,6 +353,7 @@ private:
     bool emuFastForward_ = false;
     int emuPauseSel_ = 0;
     int emuStateSlot_ = 0;
+    int texCacheBusyHold_ = 0;
     int videoOptSel_ = 0;
     int controlsRemapSel_ = 0;
     std::string activeSaveSlot_ = kDefaultSaveSlot;

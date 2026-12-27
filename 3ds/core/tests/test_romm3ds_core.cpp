@@ -578,23 +578,48 @@ void testWebRtcProtocolStack() {
     CHECK(parsedResp.type == webrtc::StunPacketType::BindingSuccessResponse);
     CHECK(parsedResp.hasXorMapped && parsedResp.mappedIpv4Be == 0x0A000032u && parsedResp.mappedPort == 54321);
 
-    // 3. SRTP AES-128-CM round-trip (AES-CTR is involutory: unprotect(unprotect(x)) == x!)
+    // 3. SRTP AES-128-CM + HMAC-SHA1-80 round-trip & tamper rejection (must NOT corrupt ROC!)
     const uint8_t mKey[16]  = {0xE1,0xF9,0x7A,0x0D,0x3E,0x01,0x8B,0xE0,0xD6,0x4F,0xA3,0x2C,0x06,0xDE,0x41,0x39};
     const uint8_t mSalt[14] = {0x0E,0xC6,0x75,0xAD,0x49,0x8A,0xFE,0xEB,0xB6,0x96,0x0B,0x3A,0xAB,0xE6};
     webrtc::SrtpContext srtpA, srtpB;
     CHECK(srtpA.init(mKey, mSalt) && srtpB.init(mKey, mSalt));
-    std::vector<uint8_t> rtp = {
+    std::vector<uint8_t> rtpPlain = {
         0x80, 0xE6, 0x00, 0x07, 0x00, 0x01, 0x5F, 0x90, 0x12, 0x34, 0x56, 0x78, // RTP hdr (PT=102, M=1, seq=7)
-        0x65, 0x88, 0x84, 0x21, 0x43, 0x65, 0x87, 0x99,                         // payload
-        0,0,0,0,0,0,0,0,0,0                                                     // 10-byte dummy auth tag
+        0x65, 0x88, 0x84, 0x21, 0x43, 0x65, 0x87, 0x99                          // payload
     };
-    std::vector<uint8_t> origPayload(rtp.begin() + 12, rtp.begin() + 20);
-    webrtc::RtpHeaderInfo info1, info2;
-    CHECK(srtpA.unprotectRtp(rtp.data(), rtp.size(), info1)); // encrypts via CTR
-    CHECK(info1.payloadType == 102 && info1.marker && info1.seq == 7 && info1.payloadLen == 8);
-    CHECK(std::vector<uint8_t>(rtp.begin() + 12, rtp.begin() + 20) != origPayload);
-    CHECK(srtpB.unprotectRtp(rtp.data(), rtp.size(), info2)); // decrypts back to original!
-    CHECK(std::vector<uint8_t>(rtp.begin() + 12, rtp.begin() + 20) == origPayload);
+    std::vector<uint8_t> origPayload(rtpPlain.begin() + 12, rtpPlain.end());
+    auto srtpPkt = srtpA.protectRtp(rtpPlain.data(), rtpPlain.size());
+    CHECK(srtpPkt.size() == rtpPlain.size() + 10);
+    CHECK(std::vector<uint8_t>(srtpPkt.begin() + 12, srtpPkt.begin() + 20) != origPayload);
+
+    // Tampered tag or spoofed wraparound seq must fail authentication WITHOUT advancing ROC!
+    {
+        auto bad = srtpPkt;
+        bad.back() ^= 0x01;
+        webrtc::RtpHeaderInfo badInfo;
+        CHECK(!srtpB.unprotectRtp(bad.data(), bad.size(), badInfo));
+    }
+    webrtc::RtpHeaderInfo info2;
+    CHECK(srtpB.unprotectRtp(srtpPkt.data(), srtpPkt.size(), info2));
+    CHECK(info2.payloadType == 102 && info2.marker && info2.seq == 7 && info2.payloadLen == 8);
+    CHECK(std::vector<uint8_t>(srtpPkt.begin() + 12, srtpPkt.begin() + 20) == origPayload);
+    // Spoofed packet with seq=0 (diff < -32768 from seq=40000) & bad tag must not advance ROC
+    {
+        std::vector<uint8_t> rtp40k = rtpPlain;
+        rtp40k[2] = 0x9C; rtp40k[3] = 0x40; // seq=40000
+        auto p40k = srtpA.protectRtp(rtp40k.data(), rtp40k.size());
+        CHECK(srtpB.unprotectRtp(p40k.data(), p40k.size(), info2));
+        std::vector<uint8_t> spoof = rtpPlain;
+        spoof[2] = 0x00; spoof[3] = 0x01; // seq=1 -> diff=-39999 < -32768
+        spoof.resize(spoof.size() + 10, 0xAA);
+        CHECK(!srtpB.unprotectRtp(spoof.data(), spoof.size(), info2));
+        // Subsequent valid packet seq=40001 must still decrypt cleanly with ROC=0!
+        std::vector<uint8_t> rtp40k1 = rtpPlain;
+        rtp40k1[2] = 0x9C; rtp40k1[3] = 0x41;
+        auto p40k1 = srtpA.protectRtp(rtp40k1.data(), rtp40k1.size());
+        CHECK(srtpB.unprotectRtp(p40k1.data(), p40k1.size(), info2));
+        CHECK(std::vector<uint8_t>(p40k1.begin() + 12, p40k1.begin() + 20) == origPayload);
+    }
 
     auto pli = webrtc::buildRtcpPli(0x1111u, 0x12345678u);
     auto srtcpPli = srtpA.protectRtcp(pli.data(), pli.size());
@@ -987,6 +1012,383 @@ void testRomVariantMatching() {
     StorageManager::removeDirectoryRecursive(tmpBase);
 }
 
+void testRound2ReviewRegressions() {
+    // 1. Oversized port must fail cleanly instead of throwing std::out_of_range
+    {
+        auto u = normalizeServerAddress("192.168.1.10:99999999999");
+        CHECK(!u.valid);
+        auto u6 = normalizeServerAddress("[::1]:99999999999");
+        CHECK(!u6.valid);
+    }
+
+    // 2. Strict origin boundary in downloadBinary() (never match prefix-extended attacker host)
+    {
+        MockHttpClient http;
+        RommApiClient api(http);
+        api.setOrigin("https://romm.example.com");
+        api.downloadBinary("https://romm.example.com.attacker.com/assets/cover.webp");
+        api.downloadBinary("https://romm.example.com/assets/cover.webp");
+        CHECK(http.recorded.size() == 2);
+        CHECK(http.recorded[0].omitAuth == true);
+        CHECK(http.recorded[1].omitAuth == false);
+    }
+
+    // 3. Paired DS/3DS game editions must NEVER false-match in scoreRomTitleSimilarity()
+    CHECK(scoreRomTitleSimilarity(
+        "Pokemon Mystery Dungeon - Explorers of Time",
+        "Pokemon Mystery Dungeon - Explorers of Darkness") == 0.0f);
+    CHECK(scoreRomTitleSimilarity(
+        "Mega Man Star Force - Pegasus",
+        "Mega Man Star Force - Leo") == 0.0f);
+    CHECK(scoreRomTitleSimilarity(
+        "Mega Man Star Force 2 - Zerker x Ninja",
+        "Mega Man Star Force 2 - Zerker x Saurian") == 0.0f);
+    CHECK(scoreRomTitleSimilarity(
+        "Shin Megami Tensei - Devil Survivor",
+        "Shin Megami Tensei - Devil Survivor Overclocked") == 0.0f);
+
+    // 4. Sega CD core orders .cue before .bin so extracted BIN+CUE launches the .cue sheet
+    {
+        const CoreDescriptor* segacd = CoreManifest::coreForPlatformSlug("segacd");
+        CHECK(segacd != nullptr);
+        std::vector<std::string> files = {"/tmp/game/Track01.bin", "/tmp/game/Game.cue"};
+        CHECK(pickPrimaryRomFile(files, segacd->supportedExtensions) == "/tmp/game/Game.cue");
+    }
+
+    // 5. ZIP reader normalizes Windows backslash directory separators
+    {
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> src = {{"SubDir\\save.dat", {'O','K'}}};
+        std::vector<uint8_t> zbytes;
+        std::string zerr;
+        CHECK(createZipFromEntries(src, zbytes, zerr));
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> out;
+        CHECK(readZipEntriesFromMemory(zbytes.data(), zbytes.size(), out, zerr));
+        CHECK(out.size() == 1 && out[0].first == "SubDir/save.dat");
+    }
+
+    // 6. SCTP DataChannel retransmits missing TSN on SACK gap instead of dropping it
+    {
+        webrtc::SctpDataChannel clientDc, serverDc;
+        clientDc.reset(5000, 5000);
+        serverDc.reset(5000, 5000);
+        std::vector<std::vector<uint8_t>> replies;
+        std::vector<std::string> texts;
+        auto initPkt = clientDc.buildInit();
+        serverDc.onIncomingPacket(initPkt.data(), initPkt.size(), replies, texts);
+        CHECK(!replies.empty());
+        auto initAck = replies[0];
+        replies.clear();
+        clientDc.onIncomingPacket(initAck.data(), initAck.size(), replies, texts);
+        CHECK(!replies.empty());
+        auto cookieEcho = replies[0];
+        replies.clear();
+        serverDc.onIncomingPacket(cookieEcho.data(), cookieEcho.size(), replies, texts);
+        CHECK(!replies.empty());
+        auto cookieAck = replies[0];
+        replies.clear();
+        clientDc.onIncomingPacket(cookieAck.data(), cookieAck.size(), replies, texts);
+        auto openPkt = clientDc.buildOpenChannel(0, "input"); // TSN=1
+        CHECK(!clientDc.isChannelOpen());
+        serverDc.onIncomingPacket(openPkt.data(), openPkt.size(), replies, texts);
+        // Deliver server's DATA_CHANNEL_ACK + SACK to client so channel opens cleanly
+        for (const auto& rep : replies) {
+            std::vector<std::vector<uint8_t>> dummyReplies;
+            std::vector<std::string> dummyTexts;
+            clientDc.onIncomingPacket(rep.data(), rep.size(), dummyReplies, dummyTexts);
+        }
+        CHECK(clientDc.isChannelOpen());
+        replies.clear();
+        auto p2 = clientDc.buildSendText("js,b,0,10,1.000"); // TSN=2 (lost!)
+        auto p3 = clientDc.buildSendText("js,b,0,10,0.000"); // TSN=3 (arrived!)
+        (void)p2; (void)p3;
+        // Craft SACK from server: cumTsnAck=1, numGaps=1, gap [2..2] (TSN 3 acked, TSN 2 missing!)
+        std::vector<uint8_t> sackPkt(12 + 20, 0);
+        sackPkt[12] = 3; // SACK
+        sackPkt[15] = 20;
+        sackPkt[19] = 1; // cumTsnAck = 1
+        sackPkt[25] = 1; // numGaps = 1
+        sackPkt[29] = 2; // gap start = +2 (TSN 3)
+        sackPkt[31] = 2; // gap end = +2 (TSN 3)
+        clientDc.onIncomingPacket(sackPkt.data(), sackPkt.size(), replies, texts);
+        CHECK(replies.size() == 1);
+        CHECK(replies[0] == p2); // Retransmitted exact lost TSN=2 packet!
+    }
+
+    // 7. SaveSyncCoordinator: Download guard, Upload in-place overwrite & failed-first-upload guard,
+    //    and failed postDownloadApply rollback (must NOT upsert replica or confirmSaveDownloaded!)
+    {
+        std::string tmpBase = "/tmp/romm3ds_test_r2_" + std::to_string(std::time(nullptr));
+        StorageManager::removeDirectoryRecursive(tmpBase);
+        StorageManager storage(tmpBase);
+        storage.ensureDirectories();
+        MockHttpClient http;
+        RommApiClient api(http);
+        api.setOrigin("https://romm.example.com");
+        SaveSyncCoordinator coord(api, storage);
+
+        std::string savPath = storage.savePath(501, "autosave");
+        CHECK(StorageManager::writeFileAtomic(savPath, std::string("LOCAL_PROGRESS_V1")));
+
+        // 7a. SyncAction::Download with untracked local save -> ConflictNeedsChoice (no overwrite!)
+        http.responses["POST https://romm.example.com/api/sync/negotiate"] = {
+            200,
+            R"({"session_id":77,"operations":[{"rom_id":501,"save_id":900,"action":"download","slot":"autosave","file_name":"game.srm","server_updated_at":"2026-12-25T12:00:00Z","server_content_hash":"deadbeef"}]})",
+            {}, "", "", false, false
+        };
+        http.responses["POST https://romm.example.com/api/sync/sessions/77/complete"] = {200, "{}", {}, "", "", false, false};
+        auto outDl = coord.syncSaveFile("dev1", 501, "Game", "autosave", "mgba", savPath, "game.srm");
+        CHECK(outDl.status == SaveSyncOutcomeStatus::ConflictNeedsChoice);
+        std::string stillLocal;
+        CHECK(StorageManager::readFileText(savPath, stillLocal) && stillLocal == "LOCAL_PROGRESS_V1");
+
+        // 7b. SyncAction::Upload on in-place server overwrite (same save_id=900, different server_content_hash) -> ConflictNeedsChoice!
+        SaveReplicaRecord rep;
+        rep.romId = 501;
+        rep.slot = "autosave";
+        rep.emulator = "mgba";
+        rep.localPath = savPath;
+        rep.contentMd5 = "oldhash111";
+        rep.serverSaveId = 900;
+        rep.serverContentHash = "oldhash111";
+        storage.upsertSaveReplica(rep);
+        http.responses["POST https://romm.example.com/api/sync/negotiate"] = {
+            200,
+            R"({"session_id":78,"operations":[{"rom_id":501,"save_id":900,"action":"upload","slot":"autosave","file_name":"game.srm","server_updated_at":"2026-12-25T12:05:00Z","server_content_hash":"otherdevice999"}]})",
+            {}, "", "", false, false
+        };
+        http.responses["POST https://romm.example.com/api/sync/sessions/78/complete"] = {200, "{}", {}, "", "", false, false};
+        auto outUp = coord.syncSaveFile("dev1", 501, "Game", "autosave", "mgba", savPath, "game.srm");
+        CHECK(outUp.status == SaveSyncOutcomeStatus::ConflictNeedsChoice);
+
+        // 7c. Failed postDownloadApply in pullServerSave must NOT overwrite replica or call /downloaded!
+        http.recorded.clear();
+        http.responses["GET https://romm.example.com/api/saves/901/content?device_id=dev1"] = {
+            200, "CLOUD_ZIP_BYTES", {}, "", "", false, false
+        };
+        auto failPull = coord.pullServerSave(
+            "dev1", 501, "autosave", "3ds-native", 901, savPath, 0,
+            "2026-12-25T12:10:00Z", "save.zip",
+            [](const std::string&, std::string&, std::string& errOut) -> bool {
+                errOut = "Simulated FSUSER import failure";
+                return false;
+            }
+        );
+        CHECK(failPull.status == SaveSyncOutcomeStatus::OfflineOrFailed);
+        // Failed postDownloadApply must NOT overwrite localFilePath (staged to .download first!)
+        std::string preservedLocal;
+        CHECK(StorageManager::readFileText(savPath, preservedLocal) && preservedLocal == "LOCAL_PROGRESS_V1");
+        auto afterFailRep = storage.findSaveReplica(501, "autosave");
+        CHECK(afterFailRep.has_value() && afterFailRep->serverSaveId == 900); // Unchanged!
+        bool calledConfirm = false;
+        for (const auto& r : http.recorded) {
+            if (r.url.find("/downloaded") != std::string::npos) calledConfirm = true;
+        }
+        CHECK(!calledConfirm);
+
+        StorageManager::removeDirectoryRecursive(tmpBase);
+    }
+}
+
+void testRound3ReviewRegressions() {
+    // 1. STUN ERROR-CODE (0x0009) parsing for 487 Role Conflict vs other errors
+    {
+        std::vector<uint8_t> pkt(28, 0);
+        pkt[0] = 0x01; pkt[1] = 0x11; // Binding Error Response
+        pkt[2] = 0x00; pkt[3] = 0x08; // msgLen = 8
+        pkt[4] = 0x21; pkt[5] = 0x12; pkt[6] = 0xA4; pkt[7] = 0x42; // magic cookie
+        pkt[20] = 0x00; pkt[21] = 0x09; // ERROR-CODE
+        pkt[22] = 0x00; pkt[23] = 0x04; // attrLen = 4
+        pkt[26] = 0x04; pkt[27] = 87;   // class 4, num 87 => 487 Role Conflict
+        auto st = webrtc::parseStunPacket(pkt.data(), pkt.size());
+        CHECK(st.type == webrtc::StunPacketType::BindingErrorResponse);
+        CHECK(st.errorCode == 487);
+    }
+
+    // 2. Normalized origin matching (:443 / uppercase) & omitAuth on device auth endpoints
+    {
+        MockHttpClient http;
+        RommApiClient api(http);
+        api.setOrigin("https://romm.example.com/");
+        api.downloadBinary("https://ROMM.EXAMPLE.COM:443/assets/cover.webp");
+        api.downloadBinary("https://romm.example.com.evil.com/assets/cover.webp");
+        api.initiateDeviceAuth("3DS", "dev-uuid");
+        api.pollDeviceAuth("code123");
+        CHECK(http.recorded.size() == 4);
+        CHECK(http.recorded[0].omitAuth == false);
+        CHECK(http.recorded[1].omitAuth == true);
+        CHECK(http.recorded[2].omitAuth == true);
+        CHECK(http.recorded[3].omitAuth == true);
+    }
+
+    // 3. resolveRelativeUrl percent-encodes spaces in absolute URLs too
+    {
+        std::string u = resolveRelativeUrl("https://romm.example.com", "https://cdn.example.com/box art.png?ts=2026-12-25 12:00:00");
+        CHECK(u == "https://cdn.example.com/box%20art.png?ts=2026-12-25%2012:00:00");
+    }
+
+    // 4. UTF-8 "Pokémon" & legitimate title variants match while paired editions stay 0.0f
+    CHECK(scoreRomTitleSimilarity("Pok\xC3\xA9mon Sun", "Pokemon Sun") == 1.0f);
+    CHECK(scoreRomTitleSimilarity("Pok\xC3\xA9mon Mystery Dungeon: Explorers of Time",
+                                  "Pokemon Mystery Dungeon - Explorers of Time") == 1.0f);
+    CHECK(scoreRomTitleSimilarity("Pokemon Black 2", "Pokemon - Black Version 2") >= 0.88f);
+    CHECK(scoreRomTitleSimilarity("The Legend of Zelda: A Link Between Worlds",
+                                  "Legend of Zelda: A Link Between Worlds") >= 0.88f);
+    CHECK(scoreRomTitleSimilarity("Phoenix Wright: Ace Attorney - Trials and Tribulations",
+                                  "Phoenix Wright: Trials and Tribulations") >= 0.88f);
+    CHECK(scoreRomTitleSimilarity("Mega Man Star Force 3 - Black Ace",
+                                  "Mega Man Star Force 3 - Red Joker") == 0.0f);
+
+    // 5. parseNcsdHeader rejects oversized sizeShift & offset/size overflow
+    {
+        std::vector<uint8_t> bad(0x200, 0);
+        std::memcpy(bad.data() + 0x100, "NCSD", 4);
+        bad[0x188 + 6] = 25; // invalid sizeShift > 12
+        auto parsed = parseNcsdHeader(bad.data(), bad.size());
+        CHECK(!parsed.valid);
+    }
+
+    // 6. SaveSyncCoordinator forwards postDownloadApply on BOTH fallback download paths
+    {
+        std::string tmpBase = "/tmp/romm3ds_test_r3_" + std::to_string(std::time(nullptr));
+        StorageManager::removeDirectoryRecursive(tmpBase);
+        StorageManager storage(tmpBase);
+        storage.ensureDirectories();
+        MockHttpClient http;
+        RommApiClient api(http);
+        api.setOrigin("https://romm.example.com");
+        SaveSyncCoordinator coord(api, storage);
+
+        std::string savPath = storage.savePath(601, "autosave") + ".zip";
+        http.responses["POST https://romm.example.com/api/sync/negotiate"] = {
+            200, R"({"session_id":88,"operations":[]})", {}, "", "", false, false
+        };
+        http.responses["POST https://romm.example.com/api/sync/sessions/88/complete"] = {
+            200, "{}", {}, "", "", false, false
+        };
+        http.responses["GET https://romm.example.com/api/saves?rom_id=601"] = {
+            200, R"([{"id":950,"rom_id":601,"file_name":"game.saves.zip","emulator":"azahar","updated_at":"2026-12-25T15:00:00Z","content_hash":"abc"}])",
+            {}, "", "", false, false
+        };
+        http.responses["GET https://romm.example.com/api/saves/950/content?device_id=dev1"] = {
+            200, "ZIPDATA", {}, "", "", false, false
+        };
+        http.responses["POST https://romm.example.com/api/saves/950/downloaded"] = {
+            200, "{}", {}, "", "", false, false
+        };
+        bool applyCalled = false;
+        auto r = coord.syncSaveFile(
+            "dev1", 601, "3DS Game", kUnslottedSaveSlot, "azahar", savPath, "game.saves.zip", "",
+            [&](const std::string&, std::string& md5Out, std::string&) -> bool {
+                applyCalled = true;
+                md5Out = "canonical123";
+                return true;
+            }
+        );
+        CHECK(r.status == SaveSyncOutcomeStatus::DownloadedFromServer);
+        CHECK(applyCalled);
+
+        // 7. StorageManager survives null/wrong-typed JSON values without throwing type_error
+        CHECK(StorageManager::writeFileAtomic(
+            storage.configPath(),
+            std::string(R"({"serverOrigin":"https://ok.local","video":{"integerScaling":null,"sharpFilter":"yes"},"controllerMappings":{"gba":{"A":null}}})")
+        ));
+        auto s = storage.loadSettings();
+        CHECK(s.serverOrigin == "https://ok.local");
+        CHECK(s.video.integerScaling == false);
+        CHECK(StorageManager::writeFileAtomic(
+            storage.cachedRomsIndexPath(),
+            std::string(R"([{"romId":null,"title":123},{"romId":42,"title":"Valid","fileSizeBytes":null}])")
+        ));
+        auto roms = storage.loadCachedRoms();
+        CHECK(roms.size() == 1 && roms[0].romId == 42 && roms[0].title == "Valid");
+
+        StorageManager::removeDirectoryRecursive(tmpBase);
+    }
+}
+
+void testRound4ReviewRegressions() {
+    // 1. SctpDataChannel::buildOpenChannel() retries retransmit exact original packet (same TSN & SSN=0)
+    {
+        webrtc::SctpDataChannel clientDc, serverDc;
+        clientDc.reset(5000, 5000);
+        serverDc.reset(5000, 5000);
+        std::vector<std::vector<uint8_t>> replies;
+        std::vector<std::string> texts;
+        auto initPkt = clientDc.buildInit();
+        serverDc.onIncomingPacket(initPkt.data(), initPkt.size(), replies, texts);
+        auto initAck = replies[0]; replies.clear();
+        clientDc.onIncomingPacket(initAck.data(), initAck.size(), replies, texts);
+        auto cookieEcho = replies[0]; replies.clear();
+        serverDc.onIncomingPacket(cookieEcho.data(), cookieEcho.size(), replies, texts);
+        auto cookieAck = replies[0]; replies.clear();
+        clientDc.onIncomingPacket(cookieAck.data(), cookieAck.size(), replies, texts);
+
+        auto firstOpen  = clientDc.buildOpenChannel(0, "input");
+        auto retryOpen1 = clientDc.buildOpenChannel(0, "input");
+        auto retryOpen2 = clientDc.buildOpenChannel(0, "input");
+        CHECK(!firstOpen.empty());
+        CHECK(retryOpen1 == firstOpen);
+        CHECK(retryOpen2 == firstOpen);
+    }
+
+    // 2. parseH264SpsDimensions() rejects truncated SPS (no silent EOF zero reads!)
+    {
+        const uint8_t truncSps[] = {0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, 0xD9, 0x00};
+        int w = 0, h = 0;
+        CHECK(!webrtc::parseH264SpsDimensions(truncSps, sizeof(truncSps), w, h));
+    }
+
+    // 3. 3DS demo matching handles parenthesized "(Demo)" in SMDH & unparenthesized "Demo" in RomM
+    CHECK(!are3dsVariantTagsCompatible(
+        "Fire Emblem Awakening", "Fire Emblem Awakening (USA).3ds",
+        "Fire Emblem Awakening (Demo)", "Fire Emblem Awakening (Demo)"));
+    CHECK(are3dsVariantTagsCompatible(
+        "Fire Emblem Awakening", "Fire Emblem Awakening (USA) (Demo).3ds",
+        "Fire Emblem Awakening (Demo)", "Fire Emblem Awakening (Demo)"));
+    CHECK(!are3dsVariantTagsCompatible(
+        "Bravely Default Demo", "Bravely_Default_Demo.cia",
+        "Bravely Default", "Bravely Default"));
+    CHECK(are3dsVariantTagsCompatible(
+        "Bravely Default Demo", "Bravely_Default_Demo.cia",
+        "Bravely Default Demo", "Bravely Default Demo"));
+    CHECK(scoreRomTitleSimilarity("Bravely Default Demo", "Bravely Default") == 0.0f);
+
+    // 4. pullServerSave() .download staging finalizes cleanly over existing localFilePath with no leftovers
+    {
+        std::string tmpBase = "/tmp/romm3ds_test_r4_" + std::to_string(std::time(nullptr));
+        StorageManager::removeDirectoryRecursive(tmpBase);
+        StorageManager storage(tmpBase);
+        storage.ensureDirectories();
+        MockHttpClient http;
+        RommApiClient api(http);
+        api.setOrigin("https://romm.example.com");
+        SaveSyncCoordinator coord(api, storage);
+
+        std::string savPath = storage.savePath(701, "autosave") + ".zip";
+        CHECK(StorageManager::writeFileAtomic(savPath, std::string("OLD_SAVE")));
+        http.responses["GET https://romm.example.com/api/saves/960/content?device_id=dev1"] = {
+            200, "NEW_CLOUD_SAVE", {}, "", "", false, false
+        };
+        http.responses["POST https://romm.example.com/api/saves/960/downloaded"] = {
+            200, "{}", {}, "", "", false, false
+        };
+        auto r = coord.pullServerSave(
+            "dev1", 701, "autosave", "3ds-native", 960, savPath, 0,
+            "2026-12-25T22:00:00Z", "save.zip",
+            [](const std::string&, std::string& md5Out, std::string&) -> bool {
+                md5Out = "canon701";
+                return true;
+            }
+        );
+        CHECK(r.status == SaveSyncOutcomeStatus::DownloadedFromServer);
+        std::string content;
+        CHECK(StorageManager::readFileText(savPath, content) && content == "NEW_CLOUD_SAVE");
+        CHECK(!StorageManager::fileExists(savPath + ".download"));
+        CHECK(!StorageManager::fileExists(savPath + ".old"));
+        StorageManager::removeDirectoryRecursive(tmpBase);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1001,6 +1403,9 @@ int main() {
     testWebRtcProtocolStack();
     testUnslottedAzaharAndConflictTimestamps();
     testRomVariantMatching();
+    testRound2ReviewRegressions();
+    testRound3ReviewRegressions();
+    testRound4ReviewRegressions();
     std::cout << "ALL ROMM3DS CORE TESTS PASSED (" << gPassed << " assertions)\n";
     return 0;
 }

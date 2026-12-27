@@ -338,7 +338,17 @@ jobs:
 
       - name: Smoke test AppImage
         run: |
+          smoke_home="$(mktemp -d)"
+          trap 'rm -rf "$smoke_home"' EXIT
+          mkdir -p "$smoke_home/config" "$smoke_home/data" "$smoke_home/state" "$smoke_home/cache" "$smoke_home/run"
+          chmod 700 "$smoke_home/run"
           set +e
+          HOME="$smoke_home" \
+          XDG_CONFIG_HOME="$smoke_home/config" \
+          XDG_DATA_HOME="$smoke_home/data" \
+          XDG_STATE_HOME="$smoke_home/state" \
+          XDG_CACHE_HOME="$smoke_home/cache" \
+          XDG_RUNTIME_DIR="$smoke_home/run" \
           timeout 30 xvfb-run -a "dist/rommulus-$VERSION-linux-x86_64.AppImage"
           rc=$?
           set -e
@@ -941,13 +951,13 @@ jobs:
           set -euo pipefail
           flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
           flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ python3 curl unzip patch ca-certificates
+            cmake ninja-build make g++ python3 curl unzip xz-utils patch pkg-config ca-certificates
 
       - name: Set up devkitPro 3DS toolchain, mbedTLS DTLS-SRTP, makerom & bannertool
         run: |
           set -euo pipefail
           chmod +x 3ds/scripts/setup-3ds-toolchain.sh 3ds/scripts/build-3ds.sh
-          flock -w 600 /tmp/rommulus-ci-dkp.lock sudo env DEVKITPRO=/opt/devkitpro TOOLS_DIR=/usr/local/bin \
+          flock -x -w 600 /tmp/rommulus-ci-dkp.lock sudo env DEVKITPRO=/opt/devkitpro TOOLS_DIR=/usr/local/bin \
             ./3ds/scripts/setup-3ds-toolchain.sh
 
       - name: Build Nintendo 3DS .cia and .3dsx release artifacts
@@ -956,7 +966,7 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          ./3ds/scripts/build-3ds.sh
+          flock -s -w 600 /tmp/rommulus-ci-dkp.lock ./3ds/scripts/build-3ds.sh
           mkdir -p dist
           cp 3ds/dist/RomMulus.cia "dist/rommulus-${VERSION}-3ds.cia"
           cp 3ds/dist/RomMulus.3dsx "dist/rommulus-${VERSION}-3ds.3dsx"

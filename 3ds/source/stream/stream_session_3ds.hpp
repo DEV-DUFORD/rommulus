@@ -36,6 +36,7 @@ struct StreamLaunchParams {
     int targetFps = 60;
     bool isNew3ds = false;
     bool isJoiner = false;
+    bool allowInsecureTls = false;
 };
 
 class StreamSession3DS {
