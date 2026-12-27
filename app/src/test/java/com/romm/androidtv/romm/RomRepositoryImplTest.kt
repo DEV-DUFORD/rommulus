@@ -515,6 +515,35 @@ class RomRepositoryImplTest {
         }
 
         @Test
+        fun `a CHD with its cue sheet launches as the CHD alone`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("Game (USA).cue" to "game", "faq.txt" to "walkthrough", "Game (USA).chd" to "game")
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+            server.takeRequest()
+            assertThat(server.takeRequest().requestUrl!!.queryParameter("file_ids")).isEqualTo("3")
+        }
+
+        @Test
+        fun `a game of two CHDs with their cue sheets is still rejected`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("Disc 1.chd" to "game", "Disc 1.cue" to "game", "Disc 2.chd" to "game", "Disc 2.cue" to "game")
+                )
+            )
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isEqualTo(StagingOutcome.UnsupportedMultiFile(4))
+        }
+
+        @Test
         fun `a rom whose only file is not categorized as a game still launches`() {
             server.enqueue(MockResponse().setResponseCode(200).setBody(romJson("game.gb" to "translation")))
             server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
