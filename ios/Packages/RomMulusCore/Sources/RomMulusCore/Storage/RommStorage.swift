@@ -144,6 +144,7 @@ public final class RommStorage: @unchecked Sendable {
         static let enableHeavyCores = "romm.enable_heavy_interpreter_cores"
         static let videoOptions = "romm.video_options"
         static let streamBitrateKbps = "romm.stream_bitrate_kbps"
+        static let streamPacingMode = "romm.stream_pacing_mode"
         static let streamRumbleEnabled = "romm.stream_rumble_enabled"
         static let streamPauseShortcut = "romm.stream_pause_shortcut"
         static let psxBios = "romm.psx_bios_selection"
@@ -300,6 +301,17 @@ public final class RommStorage: @unchecked Sendable {
             if let newValue { defaults.set(newValue, forKey: Keys.streamBitrateKbps) }
             else { defaults.removeObject(forKey: Keys.streamBitrateKbps) }
         }
+    }
+
+    public var streamPacingMode: StreamPacingMode {
+        get {
+            guard let raw = defaults.string(forKey: Keys.streamPacingMode),
+                  let parsed = StreamPacingMode(rawValue: raw) else {
+                return .auto
+            }
+            return parsed
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.streamPacingMode) }
     }
 
     public var streamRumbleEnabled: Bool {

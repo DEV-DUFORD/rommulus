@@ -287,3 +287,33 @@ public struct StreamResolutionOption: Identifiable, Equatable, Hashable, Sendabl
         .init(label: "1920 × 1080 (16:9)", width: 1920, height: 1080),
     ]
 }
+
+/// Video frame pacing mode for iOS/iPadOS `WKWebView` WebRTC streams.
+/// Smooths periodic Wi-Fi / AWDL radio blackouts without penalizing clean networks in `.auto` mode.
+public enum StreamPacingMode: String, CaseIterable, Identifiable, Codable, Equatable, Hashable, Sendable {
+    case auto
+    case off
+    case smooth
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .auto: return "Auto (Default)"
+        case .off: return "Off (Lowest Latency)"
+        case .smooth: return "Smooth (Wi-Fi)"
+        }
+    }
+
+    /// Mode identifier consumed by the `RTCRtpScriptTransform` pacer worker.
+    public var workerMode: String {
+        switch self {
+        case .auto: return "auto"
+        case .off: return "off"
+        case .smooth: return "fixed"
+        }
+    }
+
+    /// Fixed pacing buffer target in milliseconds when `.smooth` is active.
+    public var fixedTargetMs: Int { 140 }
+}

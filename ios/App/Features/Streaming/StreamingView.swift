@@ -55,6 +55,7 @@ struct StreamingView: View {
     @State private var isLandscape = true
     @State private var selectedBitrateKbps: Int?
     @State private var selectedResolution: StreamResolutionOption = StreamResolutionOption.presets[0]
+    @State private var selectedPacingMode: StreamPacingMode
     @State private var rumbleEnabled: Bool
     @State private var participants: [StreamRoomParticipant] = []
     @State private var lastAutoAssignedHostPortCount: Int = 1
@@ -85,6 +86,7 @@ struct StreamingView: View {
         let saved = container.storage.touchLayoutOverride(layoutId: defaults.layoutId)
         _touchLayout = State(initialValue: TouchLayoutMigration.applyOrReset(defaults: defaults, saved: saved))
         _selectedBitrateKbps = State(initialValue: container.storage.streamBitrateKbps)
+        _selectedPacingMode = State(initialValue: container.storage.streamPacingMode)
         _rumbleEnabled = State(initialValue: container.storage.streamRumbleEnabled)
     }
 
@@ -158,6 +160,7 @@ struct StreamingView: View {
                                     url: url,
                                     allowedOrigin: RommServerAddress.webOrigin(from: url.absoluteString) ?? "",
                                     cookies: container.httpClient.cookies(for: url),
+                                    initialPacingMode: selectedPacingMode,
                                     bridge: webViewCoordinator,
                                     onParticipantsUpdated: { list in
                                         participants = list
@@ -405,6 +408,26 @@ struct StreamingView: View {
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(selectedResolution == res ? palette.romm500 : Color.white.opacity(0.15))
+                                    .font(.caption2.bold())
+                                }
+                            }
+                        }
+                    }
+
+                    // Wi-Fi Stutter Smoothing (WebRTC frame pacing for iPad/iOS AWDL Wi-Fi blackouts)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Wi-Fi Stutter Smoothing").font(.caption.bold()).foregroundStyle(.white.opacity(0.8))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(StreamPacingMode.allCases) { mode in
+                                    Button(mode.label) {
+                                        selectedPacingMode = mode
+                                        container.storage.streamPacingMode = mode
+                                        webViewCoordinator.evaluate(StreamPacingScript.setPacingModeJS(mode))
+                                        showToast("Stutter smoothing: \(mode.label)")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(selectedPacingMode == mode ? palette.romm500 : Color.white.opacity(0.15))
                                     .font(.caption2.bold())
                                 }
                             }
@@ -1008,6 +1031,7 @@ private struct StreamingWebView: UIViewRepresentable {
     let url: URL
     let allowedOrigin: String
     let cookies: [HTTPCookie]
+    let initialPacingMode: StreamPacingMode
     let bridge: StreamingWebViewBridge
     let onParticipantsUpdated: ([StreamRoomParticipant]) -> Void
 
@@ -1019,6 +1043,14 @@ private struct StreamingWebView: UIViewRepresentable {
         let controller = WKUserContentController()
         controller.addUserScript(WKUserScript(
             source: GamepadInjectionScript.buildGamepadOverride(allowedOrigin: allowedOrigin),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
+        controller.addUserScript(WKUserScript(
+            source: StreamPacingScript.buildWebRTCPacer(
+                allowedOrigin: allowedOrigin,
+                initialMode: initialPacingMode
+            ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         ))

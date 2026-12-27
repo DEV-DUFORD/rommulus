@@ -1,5 +1,6 @@
 import XCTest
 @testable import RomMulusCore
+import JavaScriptCore
 import zlib
 
 final class RomMulusCoreTests: XCTestCase {
@@ -371,5 +372,109 @@ final class RomMulusCoreTests: XCTestCase {
         appendU32(0x06054B50); appendU16(0); appendU16(0); appendU16(1); appendU16(1)
         appendU32(cdSize); appendU32(cdOffset); appendU16(0)
         return out
+    }
+
+    // MARK: - StreamPacingScript & Storage
+
+    func testStreamPacingModeStoragePersistence() throws {
+        let suiteName = "com.devduford.rommulus.tests.pacing.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("romm-pacing-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storage = try RommStorage(paths: AppPaths(baseDirectory: tempDir, cacheDirectory: tempDir), defaults: defaults)
+        XCTAssertEqual(storage.streamPacingMode, .auto)
+
+        storage.streamPacingMode = .smooth
+        XCTAssertEqual(storage.streamPacingMode, .smooth)
+
+        storage.streamPacingMode = .off
+        XCTAssertEqual(storage.streamPacingMode, .off)
+    }
+
+    func testStreamPacingScriptCompilesAndAttachesWorkerWithoutSyntaxErrors() throws {
+        let js = StreamPacingScript.buildWebRTCPacer(
+            allowedOrigin: "https://romm.example.com",
+            initialMode: .auto
+        )
+        let ctx = JSContext()!
+        var jsException: String?
+        ctx.exceptionHandler = { _, exc in
+            jsException = exc?.toString()
+        }
+
+        // Stub browser/WebRTC environment so both the outer wrapper and the Blob worker source
+        // are executed and syntax-checked inside JavaScriptCore.
+        ctx.evaluateScript("""
+        var window = this;
+        var document = {
+          location: { origin: 'https://romm.example.com' },
+          querySelectorAll: function() { return []; }
+        };
+        window.addEventListener = function() {};
+        var __capturedWorkerSource = null;
+        var __workerMessages = [];
+        var __revokedUrls = [];
+        function Blob(parts) { this.parts = parts; }
+        var URL = {
+          createObjectURL: function(b) { __capturedWorkerSource = b.parts.join(''); return 'blob:test-worker'; },
+          revokeObjectURL: function(u) { __revokedUrls.push(u); }
+        };
+        function Worker() {
+          this.postMessage = function(m) { __workerMessages.push(m); };
+          this.terminate = function() {};
+        }
+        function RTCRtpScriptTransform(worker, options) {
+          this.worker = worker;
+          this.options = options;
+        }
+        function RTCPeerConnection() {
+          this._listeners = {};
+          this.connectionState = 'connected';
+          this.addEventListener = function(name, fn) { this._listeners[name] = fn; };
+        }
+        window.RTCPeerConnection = RTCPeerConnection;
+        window.RTCRtpScriptTransform = RTCRtpScriptTransform;
+        window.Worker = Worker;
+        window.Blob = Blob;
+        """)
+        XCTAssertNil(jsException)
+
+        ctx.evaluateScript(js)
+        XCTAssertNil(jsException, "Outer StreamPacingScript failed to execute: \(jsException ?? "")")
+
+        // Trigger a video track event on the wrapped RTCPeerConnection and verify worker + transform attach.
+        ctx.evaluateScript("""
+        var pc = new window.RTCPeerConnection();
+        var receiver = { transform: null };
+        pc._listeners.track({ track: { kind: 'video' }, receiver: receiver });
+        """)
+        XCTAssertNil(jsException)
+        XCTAssertEqual(ctx.evaluateScript("receiver.transform instanceof RTCRtpScriptTransform")?.toBool(), true)
+        XCTAssertEqual(ctx.evaluateScript("receiver.transform.options.mode")?.toString(), "auto")
+        XCTAssertEqual(ctx.evaluateScript("__revokedUrls.length")?.toInt32(), 1)
+
+        // Verify the generated Blob worker JS parses cleanly with zero syntax errors.
+        let workerSrc = ctx.evaluateScript("__capturedWorkerSource")?.toString() ?? ""
+        XCTAssertFalse(workerSrc.isEmpty)
+        let workerCtx = JSContext()!
+        var workerException: String?
+        workerCtx.exceptionHandler = { _, exc in
+            workerException = exc?.toString()
+        }
+        workerCtx.evaluateScript("var self = this;")
+        workerCtx.evaluateScript(workerSrc)
+        XCTAssertNil(workerException, "Pacer worker JS failed to compile: \(workerException ?? "")")
+        XCTAssertEqual(workerCtx.evaluateScript("typeof self.onrtctransform")?.toString(), "function")
+        XCTAssertEqual(workerCtx.evaluateScript("typeof self.onmessage")?.toString(), "function")
+
+        // Verify live mode switching relays config into the worker.
+        ctx.evaluateScript(StreamPacingScript.setPacingModeJS(.smooth))
+        XCTAssertNil(jsException)
+        XCTAssertEqual(ctx.evaluateScript("__workerMessages[__workerMessages.length - 1].mode")?.toString(), "fixed")
+        XCTAssertEqual(ctx.evaluateScript("__workerMessages[__workerMessages.length - 1].targetMs")?.toInt32(), 140)
     }
 }
