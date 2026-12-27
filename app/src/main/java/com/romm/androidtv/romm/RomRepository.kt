@@ -207,8 +207,10 @@ class RomRepositoryImpl(
         }
 
         // Section 10: initial support explicitly rejects multi-file content with a clear message.
-        val file = rom.files.singleOrNull()
-            ?: return@withContext StagingOutcome.UnsupportedMultiFile(rom.files.size)
+        // RomM lists a game's walkthroughs, manuals and the like with its files; they don't count.
+        val gameFiles = rom.gameFiles.ifEmpty { rom.files }
+        val file = gameFiles.singleOrNull()
+            ?: return@withContext StagingOutcome.UnsupportedMultiFile(gameFiles.size)
 
         val coreId = resolveApprovedCoreId(rom.platformSlug)
             ?: return@withContext StagingOutcome.NoApprovedCore(rom.platformSlug)
