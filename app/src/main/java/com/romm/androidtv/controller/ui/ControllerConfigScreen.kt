@@ -64,6 +64,7 @@ import com.romm.androidtv.controller.config.BindingSlot
 import com.romm.androidtv.controller.config.ControllerHighlightRegion
 import com.romm.androidtv.controller.config.CoreControlId
 import com.romm.androidtv.controller.config.HighlightShape
+import com.romm.androidtv.controller.config.StickDeadzones
 import com.romm.androidtv.library.ui.RommTvColors
 import com.romm.androidtv.library.ui.tvButtonFocus
 import com.romm.androidtv.library.ui.tvFocusRing
@@ -85,6 +86,7 @@ fun ControllerConfigScreen(
     onAssignController: (playerIndex: Int, deviceId: Int?) -> Unit,
     onRowFocused: (controlId: CoreControlId) -> Unit,
     onRowSelected: (controlId: CoreControlId, bindingSlot: BindingSlot) -> Unit,
+    onCalibrateSticks: () -> Unit,
     onCaptureDialogDismiss: () -> Unit,
     onCaptureClear: () -> Unit,
     onConflictResolution: (resolution: ConflictResolution) -> Unit,
@@ -258,6 +260,8 @@ fun ControllerConfigScreen(
                     }
                 },
                 onRowSelected = { controlId, slot -> currentOnRowSelected(controlId, slot) },
+                stickDeadzones = state.selectedStickDeadzones,
+                onCalibrateSticks = onCalibrateSticks,
                 onResetAllRequest = onResetAllRequest,
                 onListLaidOut = { listLaidOut = true },
                 modifier = Modifier.weight(0.6f),
@@ -526,6 +530,8 @@ private fun BindingList(
     rowFocusRequesters: MutableMap<Pair<Int, BindingSlot>, FocusRequester>,
     onFocusChanged: (index: Int, slot: BindingSlot, isFocused: Boolean) -> Unit,
     onRowSelected: (CoreControlId, BindingSlot) -> Unit,
+    stickDeadzones: StickDeadzones?,
+    onCalibrateSticks: () -> Unit,
     onResetAllRequest: () -> Unit,
     onListLaidOut: () -> Unit,
     modifier: Modifier = Modifier,
@@ -567,6 +573,9 @@ private fun BindingList(
                     onFocusChanged = { slot, focused -> onFocusChanged(index, slot, focused) },
                     onMappingSelected = { slot -> onRowSelected(row.controlId, slot) },
                 )
+            }
+            item(key = "stick_deadzone") {
+                StickDeadzoneRow(deadzones = stickDeadzones, onClick = onCalibrateSticks)
             }
             item(key = "reset_all") {
                 ResetAllRow(onClick = onResetAllRequest)
@@ -666,6 +675,45 @@ private fun BindingCell(
                 contentDescription = "$controlLabel, ${slot.displayName}, $bindingLabel"
             },
     )
+}
+
+/** Shows the selected controller's stick deadzones, or that it has none connected, and opens the calibration. */
+@Composable
+private fun StickDeadzoneRow(deadzones: StickDeadzones?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(RommTvColors.NightLo)
+            .then(
+                if (isFocused) Modifier.border(3.dp, RommTvColors.Romm500, RoundedCornerShape(8.dp))
+                else Modifier,
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.stick_deadzone),
+                style = MaterialTheme.typography.bodyLarge,
+                color = RommTvColors.TextPrimary,
+            )
+            Text(
+                text = stringResource(R.string.stick_deadzone_scope),
+                style = MaterialTheme.typography.labelSmall,
+                color = RommTvColors.TextSecondary,
+            )
+        }
+        Text(
+            text = deadzones?.let { stringResource(R.string.stick_deadzone_values, it.left, it.right) }
+                ?: stringResource(R.string.stick_deadzone_no_controller),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (isFocused) RommTvColors.Romm300 else RommTvColors.TextSecondary,
+        )
+    }
 }
 
 @Composable

@@ -21,12 +21,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * [ControllerBindingDao] re-emit across processes.
  */
 @Database(
-    entities = [ControllerBindingEntity::class],
-    version = 2,
+    entities = [ControllerBindingEntity::class, StickDeadzoneEntity::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class ControllerConfigDatabase : RoomDatabase() {
     abstract fun controllerBindingDao(): ControllerBindingDao
+
+    abstract fun stickDeadzoneDao(): StickDeadzoneDao
 
     companion object {
         const val DB_NAME = "controller_config.db"
@@ -45,7 +47,7 @@ abstract class ControllerConfigDatabase : RoomDatabase() {
                     context.applicationContext,
                     ControllerConfigDatabase::class.java,
                     DB_NAME,
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .enableMultiInstanceInvalidation()
                     .build().also { instance = it }
             }
@@ -81,6 +83,21 @@ abstract class ControllerConfigDatabase : RoomDatabase() {
                 )
                 db.execSQL("DROP TABLE controller_bindings")
                 db.execSQL("ALTER TABLE controller_bindings_v2 RENAME TO controller_bindings")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                        CREATE TABLE stick_deadzones (
+                            controllerKey TEXT NOT NULL,
+                            leftPercent INTEGER NOT NULL,
+                            rightPercent INTEGER NOT NULL,
+                            PRIMARY KEY(controllerKey)
+                        )
+                    """.trimIndent(),
+                )
             }
         }
     }

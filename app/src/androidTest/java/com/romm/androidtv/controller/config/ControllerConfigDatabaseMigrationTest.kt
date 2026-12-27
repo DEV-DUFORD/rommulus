@@ -69,14 +69,20 @@ class ControllerConfigDatabaseMigrationTest {
             context,
             ControllerConfigDatabase::class.java,
             databaseName,
-        ).addMigrations(ControllerConfigDatabase.MIGRATION_1_2)
+        ).addMigrations(ControllerConfigDatabase.MIGRATION_1_2, ControllerConfigDatabase.MIGRATION_2_3)
             .build()
 
         val rows = runBlocking {
             database.controllerBindingDao().loadForCore("snes9x")
         }
+        val stickDeadzones = StickDeadzoneEntity("pad", leftPercent = 30, rightPercent = 15)
+        val storedStickDeadzones = runBlocking {
+            database.stickDeadzoneDao().upsert(stickDeadzones)
+            database.stickDeadzoneDao().load("pad")
+        }
         database.close()
 
+        assertEquals(stickDeadzones, storedStickDeadzones)
         assertEquals(1, rows.size)
         assertEquals(BindingSlot.PRIMARY.index, rows.single().bindingSlot)
         assertEquals(PhysicalBinding.Key(96), ControllerBindingCodec.decode(rows.single()))
