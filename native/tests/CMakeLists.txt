@@ -31,7 +31,7 @@ set(ROMM_PLAYER_SRC ${ROMM_NATIVE_ROOT}/player/src)
 set(ROMM_PLAYER_INCLUDE ${ROMM_NATIVE_ROOT}/player/include)
 
 # The neutral engine sources under test. The header-only units
-# (audio_ring_buffer.h, frame_scheduler.h, input_state.h, pixel_format.h)
+# (audio_ring_buffer.h, disc_tray.h, frame_scheduler.h, input_state.h, pixel_format.h)
 # are consumed directly by the test executables through the include paths
 # below. log.cpp/dynamic_library.cpp provide the registries the other units
 # link against; core_library.cpp is exercised through a fake
@@ -89,6 +89,7 @@ romm_add_engine_test(test_core_library)
 romm_add_engine_test(test_n64_rom)
 romm_add_engine_test(test_save_ram_persistence)
 romm_add_engine_test(test_serialized_state)
+romm_add_engine_test(test_disc_tray)
 
 function(romm_add_player_test name)
     add_executable(${name} ${name}.cpp)

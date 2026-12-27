@@ -48,7 +48,16 @@ data class CacheEntry(
     val fileName: String = "",
     /** Modification time captured when [contentHash] was verified. Zero marks a legacy entry. */
     val lastModifiedEpochMs: Long = 0,
-)
+    /** The files a playlist at [absolutePath] refers to, for a game on disc. Empty for a single file. */
+    val parts: List<CachedPart> = emptyList(),
+) {
+    /** What the entry takes on disk, its [parts] included. */
+    fun totalSizeBytes(): Long = sizeBytes + parts.sumOf { it.sizeBytes }
+}
+
+/** One of the files behind a [CacheEntry] that is a playlist. */
+@JsonClass(generateAdapter = false)
+data class CachedPart(val absolutePath: String, val sizeBytes: Long, val lastModifiedEpochMs: Long)
 
 @JsonClass(generateAdapter = false)
 internal data class CacheIndexJson(val entries: List<CacheEntry> = emptyList())

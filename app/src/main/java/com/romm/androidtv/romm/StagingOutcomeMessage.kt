@@ -15,7 +15,7 @@ object StagingOutcomeMessage {
         is StagingOutcome.NoApprovedCore ->
             "No approved emulator core for ${outcome.platformSlug}"
         is StagingOutcome.UnsupportedMultiFile ->
-            "This ROM has ${outcome.fileCount} files; only single-file ROMs are supported"
+            "This ROM has ${outcome.fileCount} files; only a single file or the discs of one game are supported"
         is StagingOutcome.UnsupportedArchiveFormat ->
             "Archive format .${outcome.extension} is not supported"
         is StagingOutcome.ArchiveExtractionFailed ->

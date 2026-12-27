@@ -114,6 +114,13 @@ public:
         return environment_.inputDescriptors();
     }
 
+    // The discs of the running game: how many its core knows, the one that is
+    // in, and a change to another. All count from 0 and are safe to call from
+    // any thread; see DiscTray for when a change takes effect.
+    unsigned discCount() const { return environment_.discTray().count(); }
+    unsigned discIndex() const { return environment_.discTray().index(); }
+    bool changeDisc(unsigned index) { return environment_.discTray().requestDisc(index); }
+
     // SRAM access — valid only while a core is loaded. Returns nullptr/0 if
     // the core exposes no save RAM region.
     void* memoryData(unsigned id);

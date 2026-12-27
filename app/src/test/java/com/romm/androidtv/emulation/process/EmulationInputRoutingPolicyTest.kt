@@ -10,6 +10,7 @@ class EmulationInputRoutingPolicyTest {
     fun `gameplay receives input only while no blocking overlay is visible`() {
         assertThat(shouldRouteGameplayInput(true, PauseOverlay.CLOSED, false)).isTrue()
         assertThat(shouldRouteGameplayInput(true, PauseOverlay.MENU, false)).isFalse()
+        assertThat(shouldRouteGameplayInput(true, PauseOverlay.DISCS, false)).isFalse()
         assertThat(shouldRouteGameplayInput(true, PauseOverlay.CONTROLLER_MENU, false)).isFalse()
         assertThat(shouldRouteGameplayInput(true, PauseOverlay.VIDEO_OPTIONS, false)).isFalse()
         assertThat(shouldRouteGameplayInput(true, PauseOverlay.CONTROLLER_SETTINGS, false)).isFalse()
@@ -22,6 +23,7 @@ class EmulationInputRoutingPolicyTest {
     fun `backgrounding gameplay opens pause menu without discarding an existing pause page`() {
         assertThat(pauseOverlayOnBackground(PauseOverlay.CLOSED)).isEqualTo(PauseOverlay.MENU)
         assertThat(pauseOverlayOnBackground(PauseOverlay.MENU)).isEqualTo(PauseOverlay.MENU)
+        assertThat(pauseOverlayOnBackground(PauseOverlay.DISCS)).isEqualTo(PauseOverlay.DISCS)
         assertThat(pauseOverlayOnBackground(PauseOverlay.CONTROLLER_MENU))
             .isEqualTo(PauseOverlay.CONTROLLER_MENU)
         assertThat(pauseOverlayOnBackground(PauseOverlay.VIDEO_OPTIONS))
