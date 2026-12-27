@@ -29,7 +29,6 @@ final class PhysicalGamepadManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in self?.refreshControllers() }
         }
-        GCController.startWirelessControllerDiscovery {}
     }
 
     deinit {
