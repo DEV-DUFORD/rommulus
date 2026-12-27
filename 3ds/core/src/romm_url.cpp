@@ -95,6 +95,16 @@ NormalizedServerAddress normalizeServerAddress(const std::string& rawInput) {
                 return result;
             }
             std::string portStr = authority.substr(closeBracket + 2);
+            if (portStr.empty() || portStr.size() > 5) {
+                result.errorMessage = "Invalid port number";
+                return result;
+            }
+            for (char c : portStr) {
+                if (!std::isdigit(static_cast<unsigned char>(c))) {
+                    result.errorMessage = "Invalid port number";
+                    return result;
+                }
+            }
             try {
                 result.port = std::stoi(portStr);
             } catch (...) {
@@ -111,13 +121,22 @@ NormalizedServerAddress normalizeServerAddress(const std::string& rawInput) {
                 result.errorMessage = "Empty port number";
                 return result;
             }
+            if (portStr.size() > 5) {
+                result.errorMessage = "Port out of range";
+                return result;
+            }
             for (char c : portStr) {
                 if (!std::isdigit(static_cast<unsigned char>(c))) {
                     result.errorMessage = "Invalid port number";
                     return result;
                 }
             }
-            result.port = std::stoi(portStr);
+            try {
+                result.port = std::stoi(portStr);
+            } catch (...) {
+                result.errorMessage = "Invalid port number";
+                return result;
+            }
         } else {
             result.host = toLowerCopy(authority);
         }
@@ -177,8 +196,19 @@ std::string resolveRelativeUrl(const std::string& origin, const std::string& rel
     std::string trimmed = trimWhitespace(relativeOrAbsolute);
     if (trimmed.empty()) return "";
 
+    // Percent-encode spaces inside URLs (RomM timestamps like ?ts=2026-12-12 16:44:13)
+    auto encodeSpaces = [](const std::string& s) {
+        std::string encoded;
+        encoded.reserve(s.size() + 8);
+        for (unsigned char c : s) {
+            if (c == ' ') encoded.append("%20");
+            else encoded.push_back(static_cast<char>(c));
+        }
+        return encoded;
+    };
+
     if (trimmed.rfind("http://", 0) == 0 || trimmed.rfind("https://", 0) == 0) {
-        return trimmed;
+        return encodeSpaces(trimmed);
     }
 
     // Reject file:// or protocol-relative // URLs
@@ -192,16 +222,7 @@ std::string resolveRelativeUrl(const std::string& origin, const std::string& rel
     }
     if (cleanOrigin.empty()) return "";
 
-    // Percent-encode spaces inside query strings (RomM timestamps like ?ts=2026-12-12 16:44:13)
-    std::string encoded;
-    encoded.reserve(trimmed.size() + 8);
-    for (unsigned char c : trimmed) {
-        if (c == ' ') {
-            encoded.append("%20");
-        } else {
-            encoded.push_back(static_cast<char>(c));
-        }
-    }
+    std::string encoded = encodeSpaces(trimmed);
 
     if (encoded.front() == '/') {
         return cleanOrigin + encoded;

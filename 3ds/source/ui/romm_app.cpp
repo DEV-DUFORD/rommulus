@@ -110,6 +110,11 @@ void RommApp3DS::onAptHook(APT_HookType hook) {
                 emu_.setAudioPaused(true);
                 emu_.flushSaveRam();
             }
+            if (screen_ == AppScreen::Streaming && stream_.isActive()) {
+                streamTouchL3_ = false;
+                streamTouchR3_ = false;
+                stream_.releaseAllInputs();
+            }
             Platform3DS::setBottomBacklight(true);
             break;
         case APTHOOK_ONWAKEUP:
@@ -117,7 +122,12 @@ void RommApp3DS::onAptHook(APT_HookType hook) {
             Platform3DS::ensureWifiConnectedAsync();
             http_.tryClosePersistentHandle();
             texCache_.resetHttpHandle();
-            texCache_.setPaused(false);
+            if (screen_ != AppScreen::Streaming && screen_ != AppScreen::Emulating && texCacheBusyHold_ <= 0) {
+                texCache_.setPaused(false);
+            }
+            if (screen_ == AppScreen::Streaming) {
+                streamBottomDirty_ = true;
+            }
             if (emu_.isRunning() && !emuPaused_) {
                 emu_.setAudioPaused(false);
                 if (settings_.video.dimBottomScreen) {
@@ -168,7 +178,6 @@ void RommApp3DS::shutdown() {
     }
 
     stream_.stop();
-    if (topWideMode_) setTopScreenWideMode(false);
     emu_.stop(true);
     Platform3DS::setBottomBacklight(true);
 
@@ -177,7 +186,8 @@ void RommApp3DS::shutdown() {
     storage_.saveCoverCacheBytes();
     http_.closePersistentHandle();
     box3d_.shutdown();
-    texCache_.clearGpuCache();
+    // Release all GPU textures without GSP/VBlank waits (HOME Menu owns GSP rights during exit!)
+    texCache_.releaseAllGpuResources();
 
     if (textBuf_) {
         C2D_TextBufDelete(textBuf_);
@@ -194,7 +204,12 @@ void RommApp3DS::configureHttpFromSettings() {
     http_.setBearerToken(settings_.bearerToken);
     http_.setSessionCookie(settings_.sessionCookie);
     http_.setAllowInsecureTls(settings_.allowInsecureTls);
-    texCache_.configureAuth(settings_.serverOrigin, settings_.bearerToken, settings_.sessionCookie);
+    texCache_.configureAuth(
+        settings_.serverOrigin,
+        settings_.bearerToken,
+        settings_.sessionCookie,
+        settings_.allowInsecureTls
+    );
 }
 
 void RommApp3DS::showToast(const std::string& msg, int durationFrames) {
@@ -268,11 +283,12 @@ void RommApp3DS::attemptAutoLogin() {
     ApiResult<VerifiedUser> me;
     runWithSpinner("RomMulus 3DS", "Connecting to RomM...", 0.35f, settings_.serverOrigin, [&]() {
         me = api_.verifySession();
-        if (!me.success && !me.authExpired) {
+        if (!me.success && !me.authExpired && running_) {
             svcSleepThread(600000000LL);
             me = api_.verifySession();
         }
     });
+    if (!running_) return;
     if (me.success) {
         runWithSpinner("RomMulus 3DS", "Finishing sign-in...", 0.50f, me.value.username, [&]() {
             bool dirty = false;
@@ -307,7 +323,9 @@ void RommApp3DS::attemptAutoLogin() {
                 storage_.saveSettings(settings_);
             }
         });
+        if (!running_) return;
         loadInitialLibrary();
+        if (!running_) return;
         screen_ = AppScreen::Library;
         showToast("Connected as " + settings_.username);
     } else if (!localRoms_.empty() && !me.authExpired) {
@@ -389,11 +407,14 @@ void RommApp3DS::loadInitialLibrary() {
         auto cols = api_.fetchCollections();
         if (cols.success) collections_ = std::move(cols.value);
     });
+    if (!running_) return;
 
     // Automatically download any missing retro BIOS files available on the user's RomM server
     autoDownloadAvailableBios();
+    if (!running_) return;
     // Auto-detect pre-installed 3DS titles & TWiLight Menu++ DS ROMs into the Local library
     syncPreinstalledTitlesToLocal();
+    if (!running_) return;
 
     // Default to Recently Added if Continue Playing is empty
     homeShelf_ = continuePlaying_.empty() ? 1 : 0;
@@ -555,7 +576,7 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
     if (plat3dsId != 0) {
         for (uint64_t tid : Platform3DS::listInstalled3dsTitles()) {
             if ((tid >> 32) != 0x00040000ULL) continue;
-            if (tid == 0x000400000F53D000ULL) continue;
+            if (tid == 0x0004000000F53D00ULL) continue;
             sdAppTids.push_back(tid);
         }
     }
@@ -575,20 +596,14 @@ void RommApp3DS::syncPreinstalledTitlesToLocal() {
             if (tid != 0) knownTids.insert(tid);
         }
         if (rec.isInstalledNds && !rec.localPath.empty()) {
-            const InstalledNdsRomInfo* localInfo = nullptr;
+            bool existsOnDisk = false;
             for (const auto& n : installedNds) {
                 if (n.fullPath == rec.localPath) {
-                    localInfo = &n;
+                    existsOnDisk = true;
                     break;
                 }
             }
-            if (!localInfo) {
-                continue;
-            }
-            if (rec.fsName.empty() ||
-                scoreNdsRomMatch(rec.title, rec.fsName, localInfo->fileStem, localInfo->headerTitle) < 0.80f) {
-                storage_.removeCachedRom(rec.romId);
-                knownRomIds.erase(rec.romId);
+            if (!existsOnDisk) {
                 continue;
             }
             knownNdsPaths.insert(rec.localPath);
@@ -936,6 +951,8 @@ void RommApp3DS::startQrDeviceAuth() {
         return;
     }
     settings_.serverOrigin = norm.origin;
+    settings_.bearerToken.clear();
+    settings_.sessionCookie.clear();
     configureHttpFromSettings();
     onboardingError_.clear();
 
@@ -1205,6 +1222,10 @@ bool RommApp3DS::downloadRetroRomToCache(
         errorOut = "No downloadable file on RomM";
         return false;
     }
+    // Multi-file ROMs (e.g. Sega CD / PCE-CD cue+bin directories) are served by RomM as <fsName>.zip
+    if (rom.hasMultipleFiles && !isArchiveExtension(fileName)) {
+        fileName += ".zip";
+    }
 
     std::string cacheDir = storage_.romCacheDir(rom.id);
     StorageManager::mkdirRecursive(cacheDir);
@@ -1213,6 +1234,7 @@ bool RommApp3DS::downloadRetroRomToCache(
     std::string dlStage = progressPrefix.empty() ? "Downloading ROM..." : (progressPrefix + " Downloading...");
     u64 dlStartMs = osGetTime();
     auto dlResp = api_.downloadRomFile(rom.id, fileName, dlPath, [&](int64_t dl, int64_t tot) -> bool {
+        if (!aptMainLoop() || !running_) return false;
         int64_t denom = tot > 0 ? tot : rom.fileSizeBytes;
         float p = denom > 0 ? static_cast<float>(dl) / static_cast<float>(denom) : 0.0f;
         u64 elapsedMs = std::max<u64>(1, osGetTime() - dlStartMs);
@@ -1234,7 +1256,8 @@ bool RommApp3DS::downloadRetroRomToCache(
     std::string romPath = dlPath;
     if (isArchiveExtension(dlPath)) {
         // Free HTTP TLS buffers and GPU covers so libarchive 7z/LZMA2 gets max contiguous heap on Old 2DS!
-        texCache_.setPaused(true);
+        ++texCacheBusyHold_;
+        texCache_.waitUntilIdle();
         texCache_.clearPending();
         texCache_.clearGpuCache();
         http_.closePersistentHandle();
@@ -1242,7 +1265,8 @@ bool RommApp3DS::downloadRetroRomToCache(
         drawProgressOverlayFrame(rom.title, extStage, 0.85f, fileName);
         auto ext = extractArchive(dlPath, cacheDir + "/extracted", core->supportedExtensions);
         StorageManager::removeFile(dlPath);
-        texCache_.setPaused(false);
+        --texCacheBusyHold_;
+        if (texCacheBusyHold_ <= 0) texCache_.setPaused(false);
         if (!ext.success || ext.primaryRomPath.empty()) {
             StorageManager::removeDirectoryRecursive(cacheDir);
             errorOut = "Extract failed: " + ext.errorMessage;
@@ -1324,12 +1348,17 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
     bool cancelled = false;
     const int total = static_cast<int>(queue.size());
 
-    texCache_.setPaused(true);
+    ++texCacheBusyHold_;
+    texCache_.waitUntilIdle();
     texCache_.clearPending();
     texCache_.clearGpuCache();
     http_.closePersistentHandle();
 
     for (int i = 0; i < total; ++i) {
+        if (!aptMainLoop() || !running_) {
+            cancelled = true;
+            break;
+        }
         const auto& item = queue[i];
         std::string prefix = "[" + std::to_string(i + 1) + "/" + std::to_string(total) + "]";
 
@@ -1346,6 +1375,7 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
         }
 
         auto detRes = api_.fetchRomDetail(item.id);
+        if (!running_) { cancelled = true; break; }
         if (!detRes.success) {
             ++failed;
             continue;
@@ -1360,7 +1390,7 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
                 ++completed;
                 // Pre-pull cloud save if none exists locally yet
                 const auto* core = CoreManifest::coreForPlatformSlug(rom.platformSlug);
-                if (core && settings_.autoSyncSaves && !settings_.deviceId.empty()) {
+                if (core && settings_.autoSyncSaves && !settings_.deviceId.empty() && running_) {
                     std::string savPath = storage_.savePath(rom.id, kDefaultSaveSlot);
                     if (!StorageManager::fileExists(savPath)) {
                         saveSync_.syncSaveFile(
@@ -1369,7 +1399,7 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
                         );
                     }
                 }
-            } else if (itemCancelled) {
+            } else if (itemCancelled || !running_) {
                 cancelled = true;
                 break;
             } else {
@@ -1381,6 +1411,7 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
             bool ok = Platform3DS::installNdsGameFromRomm(
                 api_, storage_, settings_, rom,
                 [&](const std::string& stage, float frac, const std::string& det) -> bool {
+                    if (!aptMainLoop() || !running_) { itemCancelled = true; return false; }
                     drawProgressOverlayFrame(rom.title, prefix + " " + stage, frac, det, false);
                     hidScanInput();
                     if (hidKeysDown() & KEY_B) { itemCancelled = true; return false; }
@@ -1402,7 +1433,7 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
                 rec.isInstalledNds = true;
                 storage_.upsertCachedRom(rec);
                 ++completed;
-            } else if (itemCancelled) {
+            } else if (itemCancelled || !running_) {
                 cancelled = true;
                 break;
             } else {
@@ -1417,6 +1448,7 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
             bool ok = Platform3DS::install3dsGameFromRomm(
                 api_, storage_, rom,
                 [&](const std::string& stage, float frac, const std::string& det) -> bool {
+                    if (!aptMainLoop() || !running_) { itemCancelled = true; return false; }
                     u64 nowMs = osGetTime();
                     if (stage != lastStage || (nowMs - lastDrawMs) >= 90) {
                         lastStage = stage;
@@ -1455,7 +1487,8 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
         }
     }
 
-    texCache_.setPaused(false);
+    --texCacheBusyHold_;
+    if (texCacheBusyHold_ <= 0) texCache_.setPaused(false);
     refreshLocalLibrary();
 
     std::string summary;
@@ -1473,7 +1506,13 @@ void RommApp3DS::runBatchDownload(const std::vector<LibraryRom>& sourceList) {
     showToast(summary, 240);
 }
 
-void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, int64_t specificServerSaveId) {
+void RommApp3DS::launchRetroGame(
+    const std::string& saveSlot,
+    bool startFresh,
+    int64_t specificServerSaveId,
+    const std::string& specificServerUpdatedAt,
+    const std::string& specificServerFileName
+) {
     const auto* core = CoreManifest::coreForPlatformSlug(detail_.platformSlug);
     if (!core) {
         showToast("No built-in 3DS core for " + detail_.platformDisplayName);
@@ -1512,9 +1551,14 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
         StorageManager::removeFile(localSavePath);
     } else if (specificServerSaveId > 0) {
         drawProgressOverlayFrame(detail_.title, "Downloading selected cloud save...", 0.9f, "");
-        auto pull = saveSync_.pullServerSave(settings_.deviceId, detail_.id, activeSaveSlot_, core->coreId, specificServerSaveId, localSavePath);
+        auto pull = saveSync_.pullServerSave(
+            settings_.deviceId, detail_.id, activeSaveSlot_, core->coreId,
+            specificServerSaveId, localSavePath, 0,
+            specificServerUpdatedAt, specificServerFileName
+        );
         if (pull.status != SaveSyncOutcomeStatus::DownloadedFromServer) {
-            showToast(pull.message);
+            showToast(pull.message, 240);
+            return;
         }
     } else if (settings_.autoSyncSaves && !settings_.deviceId.empty()) {
         drawProgressOverlayFrame(detail_.title, "Syncing cloud save...", 0.9f, "Slot: " + activeSaveSlot_);
@@ -1569,16 +1613,21 @@ void RommApp3DS::launchRetroGame(const std::string& saveSlot, bool startFresh, i
         : CoreManifest::defaultMappingForSystem(canonical);
 
     drawProgressOverlayFrame(detail_.title, "Starting " + cfg.coreDisplayName + "...", 1.0f, "");
-    // Free GPU cover textures before launching native core so Old 3DS/2DS has full linear heap
-    // (e.g. snes9x2002's 4MB linear framebuffer); .p3d SD cache reloads covers in ~8ms on exit!
+    // Stop cover worker & free GPU cover textures before launching native core so Old 3DS/2DS
+    // has full linear & regular heap (e.g. snes9x2002's 4MB linear framebuffer)!
+    ++texCacheBusyHold_;
+    texCache_.waitUntilIdle();
     texCache_.clearPending();
     texCache_.clearGpuCache();
 
     std::string err;
     if (!emu_.start(cfg, err)) {
+        --texCacheBusyHold_;
+        if (texCacheBusyHold_ <= 0) texCache_.setPaused(false);
         showToast("Launch failed: " + err, 240);
         return;
     }
+    --texCacheBusyHold_;
 
     // Disable stereoscopic parallax barrier during 2D native emulation so the right eye
     // never stays frozen on the previous Game Detail 3D box if the physical 3D slider is up!
@@ -1618,7 +1667,8 @@ void RommApp3DS::install3dsGame() {
     std::string err;
     u64 lastDrawMs = 0;
     std::string lastStage;
-    texCache_.setPaused(true);
+    ++texCacheBusyHold_;
+    texCache_.waitUntilIdle();
     texCache_.clearPending();
     texCache_.clearGpuCache();
     http_.closePersistentHandle();
@@ -1627,6 +1677,7 @@ void RommApp3DS::install3dsGame() {
         storage_,
         detail_,
         [&](const std::string& stage, float frac, const std::string& det) -> bool {
+            if (!aptMainLoop() || !running_) return false;
             u64 nowMs = osGetTime();
             if (stage != lastStage || (nowMs - lastDrawMs) >= 90) {
                 lastStage = stage;
@@ -1639,7 +1690,8 @@ void RommApp3DS::install3dsGame() {
         err,
         &installedTid
     );
-    texCache_.setPaused(false);
+    --texCacheBusyHold_;
+    if (texCacheBusyHold_ <= 0) texCache_.setPaused(false);
 
     if (!ok) {
         showToast("3DS Install failed: " + err, 720);
@@ -1699,8 +1751,8 @@ void RommApp3DS::launchInstalled3dsGame() {
         return;
     }
 
-    // Automatically sync cloud save before jumping to the installed 3DS title
-    if (!settings_.deviceId.empty()) {
+    // Automatically sync cloud save before jumping to the installed 3DS title (respecting Auto-Sync setting)
+    if (settings_.autoSyncSaves && !settings_.deviceId.empty()) {
         SaveSyncOutcome res;
         runWithSpinner(detail_.title, "Syncing 3DS Save...", 0.45f, uint64ToHex16(detail3dsTitleId_), [&]() {
             res = Platform3DS::sync3dsTitleSave(
@@ -1708,6 +1760,7 @@ void RommApp3DS::launchInstalled3dsGame() {
                 detail3dsMediaType_, settings_.azaharCompat3dsSaves
             );
         });
+        if (!running_) return;
         if (res.status == SaveSyncOutcomeStatus::ConflictNeedsChoice) {
             pendingConflict_ = res.conflict;
             pendingConflictLocalPath_ = storage_.savePath(detail_.id, kDefaultSaveSlot) + ".zip";
@@ -1793,7 +1846,8 @@ void RommApp3DS::uninstall3dsGame() {
 void RommApp3DS::installNdsGame() {
     std::string installedPath;
     std::string err;
-    texCache_.setPaused(true);
+    ++texCacheBusyHold_;
+    texCache_.waitUntilIdle();
     texCache_.clearPending();
     texCache_.clearGpuCache();
     http_.closePersistentHandle();
@@ -1803,6 +1857,7 @@ void RommApp3DS::installNdsGame() {
         settings_,
         detail_,
         [&](const std::string& stage, float frac, const std::string& det) -> bool {
+            if (!aptMainLoop() || !running_) return false;
             drawProgressOverlayFrame(detail_.title, stage, frac, det, false);
             hidScanInput();
             return !(hidKeysDown() & KEY_B);
@@ -1810,7 +1865,8 @@ void RommApp3DS::installNdsGame() {
         installedPath,
         err
     );
-    texCache_.setPaused(false);
+    --texCacheBusyHold_;
+    if (texCacheBusyHold_ <= 0) texCache_.setPaused(false);
     if (!ok) {
         showToast("DS Install failed: " + err, 260);
         return;
@@ -1863,6 +1919,7 @@ void RommApp3DS::launchInstalledNdsGame() {
         runWithSpinner(detail_.title, "Syncing DS Save before launch...", 0.4f, detailNdsPath_, [&]() {
             res = Platform3DS::syncNdsGameSave(saveSync_, settings_, settings_.deviceId, detail_, detailNdsPath_, kDefaultSaveSlot);
         });
+        if (!running_) return;
         if (res.status == SaveSyncOutcomeStatus::ConflictNeedsChoice) {
             pendingConflict_ = res.conflict;
             pendingConflictLocalPath_ = Platform3DS::ndsSavePathForRom(settings_, detailNdsPath_);
@@ -1904,6 +1961,32 @@ void RommApp3DS::syncNdsGameSave() {
 void RommApp3DS::handleConflictResolution(ConflictChoice choice) {
     modal_ = ActiveModal::None;
     SaveSyncOutcome res;
+    PostDownloadApplyFn apply3dsImport;
+    if (pendingConflictIs3ds_ && choice == ConflictChoice::KeepServer) {
+        apply3dsImport = [&](const std::string& zipPath, std::string& canonicalLocalMd5Out, std::string& errOut) -> bool {
+            std::vector<uint8_t> zipBytes;
+            if (!StorageManager::readFileBytes(zipPath, zipBytes) || zipBytes.empty()) {
+                errOut = "Downloaded cloud save archive is empty";
+                StorageManager::removeFile(zipPath);
+                return false;
+            }
+            std::string impErr;
+            if (!Platform3DS::import3dsTitleSaveFromZip(pendingConflict3dsTid_, zipBytes.data(), zipBytes.size(), impErr, detail3dsMediaType_)) {
+                StorageManager::removeFile(zipPath);
+                errOut = "3DS save restore failed: " + impErr;
+                return false;
+            }
+            std::vector<uint8_t> reExport;
+            std::string reErr;
+            if (Platform3DS::export3dsTitleSaveToZip(
+                    pendingConflict3dsTid_, reExport, reErr, detail3dsMediaType_,
+                    settings_.azaharCompat3dsSaves, pendingConflict_.romId, pendingConflict_.romTitle) && !reExport.empty()) {
+                canonicalLocalMd5Out = Md5Hasher::hashHex(reExport.data(), reExport.size());
+            }
+            return true;
+        };
+    }
+
     runWithSpinner(
         pendingConflict_.romTitle,
         "Resolving save conflict...",
@@ -1916,17 +1999,19 @@ void RommApp3DS::handleConflictResolution(ConflictChoice choice) {
                 pendingConflictEmuTag_,
                 pendingConflictLocalPath_,
                 pendingConflictUploadName_,
-                choice
+                choice,
+                apply3dsImport
             );
         }
     );
+    if (!running_) return;
 
     bool launch3dsAfter = pendingConflictIs3ds_ && pendingConflictLaunch3ds_;
     bool launchNdsAfter = !pendingConflictIs3ds_ && pendingConflictLaunchNds_;
     pendingConflictLaunch3ds_ = false;
     pendingConflictLaunchNds_ = false;
 
-    // Never launch a game with an unresolved save if conflict upload/download failed!
+    // Never launch a game with an unresolved save if conflict upload/download/import failed!
     if (res.status == SaveSyncOutcomeStatus::OfflineOrFailed ||
         res.status == SaveSyncOutcomeStatus::AuthExpired) {
         showToast(res.message, 240);
@@ -1934,12 +2019,7 @@ void RommApp3DS::handleConflictResolution(ConflictChoice choice) {
     }
 
     if (pendingConflictIs3ds_ && choice == ConflictChoice::KeepServer &&
-        res.status == SaveSyncOutcomeStatus::DownloadedFromServer && !res.downloadedBytes.empty()) {
-        std::string impErr;
-        if (!Platform3DS::import3dsTitleSaveFromZip(pendingConflict3dsTid_, res.downloadedBytes.data(), res.downloadedBytes.size(), impErr, detail3dsMediaType_)) {
-            showToast("3DS save restore failed: " + impErr, 240);
-            return;
-        }
+        res.status == SaveSyncOutcomeStatus::DownloadedFromServer) {
         showToast("Cloud save restored to 3DS!", 220);
         if (launch3dsAfter) doLaunch3dsTitleNow();
         return;
@@ -2016,6 +2096,7 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
                 filterVisibleRoms(continuePlaying_);
             }
         });
+        if (!running_) return;
         showToast(res.message, 180);
     }
 
@@ -2029,7 +2110,7 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
         }
     }
 
-    if (Platform3DS::has3dScreen()) {
+    if (running_ && Platform3DS::has3dScreen()) {
         C3D_FrameSync();
         gfxSet3D(settings_.video.enableStereo3dUi);
     }
@@ -2037,6 +2118,9 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
     emuPaused_ = false;
     modal_ = ActiveModal::None;
     screen_ = AppScreen::GameDetail;
+    if (texCacheBusyHold_ <= 0) {
+        texCache_.setPaused(false);
+    }
 }
 
 void RommApp3DS::launchRemoteStream() {
@@ -2122,24 +2206,30 @@ void RommApp3DS::launchRemoteStream() {
     lp.bitrateKbps = kBitrates[streamBitrateIdx_];
     lp.targetFps = streamTargetFps_;
     lp.isNew3ds = telemetry_.isNew3ds;
+    lp.allowInsecureTls = settings_.allowInsecureTls;
 
     std::string err;
     auto onStreamProgress = [&](const std::string& stage, float frac, const std::string& det) -> bool {
+        if (!aptMainLoop() || !running_) return false;
         drawProgressOverlayFrame(detail_.title, stage, frac, det + " (B: cancel)", true);
         hidScanInput();
         return !(hidKeysDown() & KEY_B);
     };
     // Wait for any in-flight cover download to stop & flush stale sockets before WebRTC ICE/DTLS + MVD!
+    ++texCacheBusyHold_;
     texCache_.waitUntilIdle();
+    texCache_.resetHttpHandle();
     texCache_.clearPending();
     texCache_.clearGpuCache();
     http_.tryClosePersistentHandle();
     if (!stream_.start(api_, lp, err, onStreamProgress)) {
-        texCache_.setPaused(false);
+        --texCacheBusyHold_;
+        if (texCacheBusyHold_ <= 0) texCache_.setPaused(false);
         api_.releaseStreamSession(claim.platform, false, claim.container, claim.claimedAt);
         showToast("Stream failed: " + err, 300);
         return;
     }
+    --texCacheBusyHold_;
 
     streamPaused_ = false;
     streamWaitForNeutralInput_ = false;
@@ -2188,6 +2278,7 @@ void RommApp3DS::finishStreamingAndExit(bool saveAndExit) {
     }
 
     streamPaused_ = false;
+    modal_ = ActiveModal::None;
     screen_ = AppScreen::GameDetail;
 }
 
@@ -2235,11 +2326,6 @@ void RommApp3DS::run() {
         hidCircleRead(&cpad);
         circlePosition cstick{};
         hidCstickRead(&cstick);
-
-        // Background texture upload pump (skip during active emulation/streaming for zero frame jitter!)
-        if (screen_ != AppScreen::Emulating && screen_ != AppScreen::Streaming) {
-            texCache_.pumpUploads();
-        }
 
         // Refresh system telemetry every 2 seconds (skip during active emulation so IPC doesn't jitter frame pacing)
         if (screen_ != AppScreen::Emulating && ++telemetryFrameCounter_ >= 120) {
@@ -2700,7 +2786,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             int count = static_cast<int>(platforms_.size());
             if (kDown & KEY_DUP && platSel_ > 0) --platSel_;
             if (kDown & KEY_DDOWN && platSel_ + 1 < count) ++platSel_;
-            if (tap && ty >= 30.0f && ty < 204.0f) {
+            if (tap && ty >= 30.0f && ty < 198.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + platScroll_;
                 if (row >= 0 && row < count) {
                     if (row == platSel_) loadPlatformRoms(platforms_[row].id, platforms_[row].displayName, 0);
@@ -2716,7 +2802,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
             int count = static_cast<int>(collections_.size());
             if (kDown & KEY_DUP && colSel_ > 0) --colSel_;
             if (kDown & KEY_DDOWN && colSel_ + 1 < count) ++colSel_;
-            if (tap && ty >= 30.0f && ty < 204.0f) {
+            if (tap && ty >= 30.0f && ty < 198.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + colScroll_;
                 if (row >= 0 && row < count) {
                     if (row == colSel_) loadCollectionRoms(collections_[row].id, collections_[row].name);
@@ -2776,7 +2862,7 @@ void RommApp3DS::handleLibraryInput(u32 kDown, float tx, float ty, bool tap, con
                 localScroll_ = std::min(std::max(0, count - kPageRows), (localSel_ / kPageRows) * kPageRows);
                 return;
             }
-            if (tap && ty >= 30.0f && ty < 204.0f) {
+            if (tap && ty >= 30.0f && ty < 198.0f) {
                 int row = static_cast<int>((ty - 30.0f) / 28.0f) + localScroll_;
                 if (row >= 0 && row < count) {
                     if (row == localSel_) openGameDetailById(localRoms_[row].romId);
@@ -3104,6 +3190,7 @@ void RommApp3DS::handleEmulatingInput(
         if (pauseChord) {
             emuPaused_ = true;
             emuPauseSel_ = 0;
+            emu_.setAudioPaused(true);
             Platform3DS::setBottomBacklight(true);
             return;
         }
@@ -3122,6 +3209,7 @@ void RommApp3DS::handleEmulatingInput(
             if (rPause.contains(tx, ty)) {
                 emuPaused_ = true;
                 emuPauseSel_ = 0;
+                emu_.setAudioPaused(true);
             } else if (rQSave.contains(tx, ty)) {
                 if (emu_.saveStateToFile(storage_.statePath(emu_.config().romId, emuStateSlot_))) {
                     showToast("Saved State Slot " + std::to_string(emuStateSlot_));
@@ -3143,6 +3231,7 @@ void RommApp3DS::handleEmulatingInput(
 
     auto resumeEmulation = [&]() {
         emuPaused_ = false;
+        emu_.setAudioPaused(false);
         if (settings_.video.dimBottomScreen) {
             Platform3DS::setBottomBacklight(false);
         }
@@ -3461,7 +3550,13 @@ void RommApp3DS::handleModalInput(u32 kDown, float tx, float ty, bool tap) {
             } else if (chosen >= 2 && chosen < totalRows) {
                 const auto& sv = detailServerSaves_[chosen - 2];
                 modal_ = ActiveModal::None;
-                launchRetroGame(sv.slot.empty() ? kDefaultSaveSlot : sv.slot, false, sv.saveId);
+                launchRetroGame(
+                    sv.slot.empty() ? kDefaultSaveSlot : sv.slot,
+                    false,
+                    sv.saveId,
+                    sv.updatedAtIso,
+                    sv.fileName
+                );
             }
             break;
         }

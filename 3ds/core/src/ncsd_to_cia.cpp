@@ -109,13 +109,22 @@ NcsdHeaderInfo parseNcsdHeader(const uint8_t* data, size_t len) {
         return info;
     }
 
-    uint32_t mediaSizeUnits = readLe32(data + 0x104);
-    info.totalMediaSizeBytes = static_cast<uint64_t>(mediaSizeUnits) * 0x200ULL;
-    info.titleId = readLe64(data + 0x108);
-
-    // Media unit size is 0x200 << flags[6] (normally flags[6] == 0 -> 0x200 bytes)
+    // Media unit size is 0x200 << flags[6] (valid 3DS shifts are 0..3; cap safely at 12 to prevent overflow)
     uint8_t sizeShift = data[0x188 + 6];
-    uint64_t mediaUnit = 0x200ULL << (sizeShift & 0x1F);
+    if (sizeShift > 12) {
+        info.errorMessage = "Invalid NCSD media unit size shift";
+        return info;
+    }
+    uint64_t mediaUnit = 0x200ULL << sizeShift;
+    constexpr uint64_t kMaxValidOffset = static_cast<uint64_t>(INT64_MAX);
+
+    uint32_t mediaSizeUnits = readLe32(data + 0x104);
+    if (mediaSizeUnits > kMaxValidOffset / mediaUnit) {
+        info.errorMessage = "NCSD total media size overflow";
+        return info;
+    }
+    info.totalMediaSizeBytes = static_cast<uint64_t>(mediaSizeUnits) * mediaUnit;
+    info.titleId = readLe64(data + 0x108);
 
     // Include only game partitions 0 (Main CXI), 1 (Manual CFA), 2 (DLP Child CFA).
     // Intentionally skip partitions 6 & 7 (New3DS/Old3DS system firmware update partitions).
@@ -124,10 +133,21 @@ NcsdHeaderInfo parseNcsdHeader(const uint8_t* data, size_t len) {
         uint32_t szUnits = readLe32(data + 0x120 + i * 8 + 4);
         if (szUnits == 0) continue;
 
+        if (offUnits > kMaxValidOffset / mediaUnit || szUnits > kMaxValidOffset / mediaUnit) {
+            info.errorMessage = "NCSD partition offset/size overflow";
+            return info;
+        }
+        uint64_t byteOffset = static_cast<uint64_t>(offUnits) * mediaUnit;
+        uint64_t byteSize = static_cast<uint64_t>(szUnits) * mediaUnit;
+        if (byteOffset > kMaxValidOffset - byteSize) {
+            info.errorMessage = "NCSD partition range exceeds 64-bit limit";
+            return info;
+        }
+
         NcsdPartitionInfo part;
         part.index = i;
-        part.byteOffset = static_cast<uint64_t>(offUnits) * mediaUnit;
-        part.byteSize = static_cast<uint64_t>(szUnits) * mediaUnit;
+        part.byteOffset = byteOffset;
+        part.byteSize = byteSize;
         part.contentId = i;
         info.gamePartitions.push_back(std::move(part));
     }
@@ -262,6 +282,10 @@ bool buildCiaMetadata(
         }
         if (!p.hasHash) {
             errorOut = "Partition SHA-256 hash not computed";
+            return false;
+        }
+        if (p.byteSize > UINT64_MAX - totalContent) {
+            errorOut = "CIA total content size overflow";
             return false;
         }
         totalContent += p.byteSize;

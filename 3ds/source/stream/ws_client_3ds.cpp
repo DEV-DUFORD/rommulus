@@ -1,11 +1,28 @@
 #include "ws_client_3ds.hpp"
 #include "romm3ds/crypto_utils.hpp"
+#include <mbedtls/sha1.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <poll.h>
 
 namespace romm3ds {
+
+namespace {
+bool hasCrLf(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c == '\r' || c == '\n' || c == '\0') return true;
+    }
+    return false;
+}
+bool hasCrLfOrSpace(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c <= 0x20 || c == 0x7F) return true;
+    }
+    return false;
+}
+} // namespace
 
 WsClient3DS::WsClient3DS() {
     LightLock_Init(&ioLock_);
@@ -21,13 +38,20 @@ bool WsClient3DS::connect(
     const std::string& subprotocols,
     const std::string& cookieHeader,
     const std::string& bearerToken,
-    std::string& errorOut
+    std::string& errorOut,
+    bool allowInsecureTls
 ) {
     close();
 
     auto parsed = streaming::parseWebSocketUrl(wsUrl);
     if (!parsed.valid) {
         errorOut = "Invalid WebSocket URL";
+        return false;
+    }
+    if (hasCrLfOrSpace(parsed.host) || hasCrLfOrSpace(parsed.pathAndQuery) ||
+        hasCrLf(parsed.originHeader) || hasCrLf(subprotocols) ||
+        hasCrLf(cookieHeader) || hasCrLf(bearerToken)) {
+        errorOut = "Rejected invalid characters in WebSocket headers/URL";
         return false;
     }
 
@@ -51,8 +75,14 @@ bool WsClient3DS::connect(
     curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl_, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 0L);
+    if (allowInsecureTls) {
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 0L);
+    } else {
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 2L);
+        curl_easy_setopt(curl_, CURLOPT_CAINFO, "romfs:/cacert.pem");
+    }
 #ifndef ROMM3DS_APP_VERSION
 #define ROMM3DS_APP_VERSION "0.5.2"
 #endif
@@ -108,9 +138,11 @@ bool WsClient3DS::connect(
     }
 
     std::string respHdr;
-    respHdr.reserve(512);
+    respHdr.reserve(1024);
     uint8_t ch = 0;
-    while (respHdr.size() < 4096) {
+    bool foundHeaderEnd = false;
+    constexpr size_t kMaxUpgradeHdrBytes = 16384;
+    while (respHdr.size() < kMaxUpgradeHdrBytes) {
         int r = rawReadExact(&ch, 1, 6000);
         if (r != 1) {
             close();
@@ -120,15 +152,58 @@ bool WsClient3DS::connect(
         respHdr.push_back(static_cast<char>(ch));
         if (respHdr.size() >= 4 &&
             respHdr.compare(respHdr.size() - 4, 4, "\r\n\r\n") == 0) {
+            foundHeaderEnd = true;
             break;
         }
     }
+    if (!foundHeaderEnd) {
+        close();
+        errorOut = "WS upgrade response headers too large";
+        return false;
+    }
 
-    if (respHdr.find(" 101 ") == std::string::npos) {
-        size_t eol = respHdr.find('\r');
-        std::string statusLine = (eol == std::string::npos) ? respHdr : respHdr.substr(0, eol);
+    size_t eol = respHdr.find("\r\n");
+    std::string statusLine = (eol == std::string::npos) ? respHdr : respHdr.substr(0, eol);
+    if (statusLine.size() < 12 ||
+        statusLine.rfind("HTTP/1.1 ", 0) != 0 ||
+        statusLine.compare(9, 3, "101") != 0 ||
+        (statusLine.size() > 12 && statusLine[12] != ' ')) {
         close();
         errorOut = "WS rejected: " + statusLine;
+        return false;
+    }
+
+    // Verify RFC 6455 Sec-WebSocket-Accept header
+    std::string magic = wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    unsigned char sha1Out[20]{};
+    mbedtls_sha1_ret(reinterpret_cast<const unsigned char*>(magic.data()), magic.size(), sha1Out);
+    std::string expectedAccept = base64Encode(sha1Out, sizeof(sha1Out));
+    bool acceptOk = false;
+    size_t pos = (eol == std::string::npos) ? respHdr.size() : (eol + 2);
+    while (pos < respHdr.size()) {
+        size_t next = respHdr.find("\r\n", pos);
+        if (next == std::string::npos || next == pos) break;
+        std::string line = respHdr.substr(pos, next - pos);
+        pos = next + 2;
+        size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string name = line.substr(0, colon);
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (name == "sec-websocket-accept") {
+            std::string val = line.substr(colon + 1);
+            size_t a = 0;
+            while (a < val.size() && (val[a] == ' ' || val[a] == '\t')) ++a;
+            size_t b = val.size();
+            while (b > a && (val[b - 1] == ' ' || val[b - 1] == '\t')) --b;
+            if (val.substr(a, b - a) == expectedAccept) {
+                acceptOk = true;
+            }
+            break;
+        }
+    }
+    if (!acceptOk) {
+        close();
+        errorOut = "WS invalid Sec-WebSocket-Accept";
         return false;
     }
 
@@ -284,11 +359,19 @@ WsMessage WsClient3DS::recvMessage(int timeoutMs) {
         return msg;
     }
 
+    constexpr uint64_t kMaxMsgBytes = 2ULL * 1024ULL * 1024ULL;
     uint8_t accumOpcode = 0;
+    bool inFragment = false;
     while (connected_) {
         uint8_t hdr[2];
-        int r = rawReadExact(hdr, 2, msg.data.empty() ? timeoutMs : 2000);
+        int r = rawReadExact(hdr, 2, inFragment ? 2000 : timeoutMs);
         if (r == 0) {
+            if (inFragment) {
+                // Mid-fragment timeout leaves framing unsynchronized -> fail connection cleanly
+                connected_ = false;
+                msg.type = WsMessageType::Error;
+                return msg;
+            }
             msg.type = WsMessageType::None;
             return msg;
         }
@@ -321,7 +404,14 @@ WsMessage WsClient3DS::recvMessage(int timeoutMs) {
             return msg;
         }
 
-        if (payLen > 2 * 1024 * 1024ULL) {
+        const bool isControl = (opcode >= 0x8);
+        // RFC 6455 §5.5: Control frames MUST NOT be fragmented (FIN=1) and payload MUST be <= 125 bytes
+        if (isControl && (!fin || payLen > 125)) {
+            connected_ = false;
+            msg.type = WsMessageType::Error;
+            return msg;
+        }
+        if (payLen > kMaxMsgBytes || (!isControl && msg.data.size() > kMaxMsgBytes - payLen)) {
             connected_ = false;
             msg.type = WsMessageType::Error;
             return msg;
@@ -352,15 +442,32 @@ WsMessage WsClient3DS::recvMessage(int timeoutMs) {
             continue;
         }
 
-        if (opcode != 0x0) {
+        if (opcode == 0x0) {
+            if (!inFragment) {
+                connected_ = false;
+                msg.type = WsMessageType::Error;
+                return msg;
+            }
+        } else if (opcode == 0x1 || opcode == 0x2) {
+            if (inFragment) {
+                connected_ = false;
+                msg.type = WsMessageType::Error;
+                return msg;
+            }
             accumOpcode = opcode;
+        } else {
+            connected_ = false;
+            msg.type = WsMessageType::Error;
+            return msg;
         }
+
         msg.data.insert(msg.data.end(), frameData.begin(), frameData.end());
 
         if (fin) {
             msg.type = (accumOpcode == 0x1) ? WsMessageType::Text : WsMessageType::Binary;
             return msg;
         }
+        inFragment = true;
     }
 
     msg.type = WsMessageType::Closed;

@@ -34,7 +34,8 @@ public:
         const std::string& subprotocols,
         const std::string& cookieHeader,
         const std::string& bearerToken,
-        std::string& errorOut
+        std::string& errorOut,
+        bool allowInsecureTls = false
     );
 
     void close();

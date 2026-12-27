@@ -80,9 +80,9 @@ private:
     bool active_ = false;
     bool gameLoaded_ = false;
 
-    // Video texture (512x256 RGB565 in VRAM, tiled via GX_DisplayTransfer)
+    // Video texture (512x512 RGB565 in linear FCRAM — accommodates interlaced 448/480p SNES/Genesis & PAL 288-312p!)
     static constexpr unsigned kTexWidth = 512;
-    static constexpr unsigned kTexHeight = 256;
+    static constexpr unsigned kTexHeight = 512;
     C3D_Tex videoTex_{};
     Tex3DS_SubTexture subTex_{};
     C2D_Image videoImg_{};

@@ -682,6 +682,11 @@ ParsedStunPacket parseStunPacket(const uint8_t* data, size_t len) {
         if (pos + attrLen > end) break;
         if (attrType == 0x0006u) {
             out.username.assign(reinterpret_cast<const char*>(data + pos), attrLen);
+        } else if (attrType == 0x0009u && attrLen >= 4) {
+            // RFC 5389 §15.6 ERROR-CODE: class (bits 0..2 of byte 2) * 100 + number (byte 3)
+            int errClass = data[pos + 2] & 0x07u;
+            int errNum = data[pos + 3];
+            out.errorCode = errClass * 100 + errNum;
         } else if (attrType == 0x0020u && attrLen >= 8 && data[pos + 1] == 0x01) {
             out.hasXorMapped = true;
             out.mappedPort = static_cast<uint16_t>(readBe16(data + pos + 2) ^ 0x2112u);
@@ -781,6 +786,89 @@ SrtpContext::SsrcState& SrtpContext::stateForSsrc(uint32_t ssrc) {
     return ssrcStates_.back();
 }
 
+std::vector<uint8_t> SrtpContext::protectRtp(const uint8_t* rtpPlain, size_t len) {
+    if (!ready_ || !rtpPlain || len < 12) return {};
+    if ((rtpPlain[0] >> 6) != 2) return {};
+
+    bool hasExt = (rtpPlain[0] & 0x10u) != 0;
+    uint8_t cc = rtpPlain[0] & 0x0Fu;
+    size_t hdrLen = 12u + static_cast<size_t>(cc) * 4u;
+    if (hdrLen > len) return {};
+    if (hasExt) {
+        if (hdrLen + 4 > len) return {};
+        uint16_t extWords = readBe16(rtpPlain + hdrLen + 2);
+        hdrLen += 4u + static_cast<size_t>(extWords) * 4u;
+        if (hdrLen > len) return {};
+    }
+
+    uint16_t seq = readBe16(rtpPlain + 2);
+    uint32_t ssrc = readBe32(rtpPlain + 8);
+    SsrcState& st = stateForSsrc(ssrc);
+    uint32_t v = st.roc;
+    if (!st.initialized) {
+        st.maxSeq = seq;
+        st.roc = 0;
+        st.initialized = true;
+        v = 0;
+    } else {
+        int32_t diff = static_cast<int32_t>(seq) - static_cast<int32_t>(st.maxSeq);
+        if (diff > 32768) {
+            v = (st.roc > 0) ? (st.roc - 1) : 0;
+        } else if (diff < -32768) {
+            v = st.roc + 1;
+            st.roc = v;
+            st.maxSeq = seq;
+        } else if (seq > st.maxSeq) {
+            st.maxSeq = seq;
+        }
+    }
+
+    std::vector<uint8_t> out(rtpPlain, rtpPlain + len);
+    uint64_t pktIndex = (static_cast<uint64_t>(v) << 16) | seq;
+    uint8_t iv[16]{};
+    std::memcpy(iv, rtpSalt_, 14);
+    iv[4]  ^= static_cast<uint8_t>((ssrc >> 24) & 0xFF);
+    iv[5]  ^= static_cast<uint8_t>((ssrc >> 16) & 0xFF);
+    iv[6]  ^= static_cast<uint8_t>((ssrc >> 8) & 0xFF);
+    iv[7]  ^= static_cast<uint8_t>(ssrc & 0xFF);
+    iv[8]  ^= static_cast<uint8_t>((pktIndex >> 40) & 0xFF);
+    iv[9]  ^= static_cast<uint8_t>((pktIndex >> 32) & 0xFF);
+    iv[10] ^= static_cast<uint8_t>((pktIndex >> 24) & 0xFF);
+    iv[11] ^= static_cast<uint8_t>((pktIndex >> 16) & 0xFF);
+    iv[12] ^= static_cast<uint8_t>((pktIndex >> 8) & 0xFF);
+    iv[13] ^= static_cast<uint8_t>(pktIndex & 0xFF);
+
+    if (len > hdrLen) {
+        aes128CtrCryptPreExpanded(false, iv, out.data() + hdrLen, len - hdrLen);
+    }
+
+    uint8_t kPad[64]{};
+    std::memcpy(kPad, rtpAuthKey_, 20);
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; ++i) {
+        ipad[i] = kPad[i] ^ 0x36u;
+        opad[i] = kPad[i] ^ 0x5Cu;
+    }
+    uint8_t rocBe[4] = {
+        static_cast<uint8_t>((v >> 24) & 0xFF),
+        static_cast<uint8_t>((v >> 16) & 0xFF),
+        static_cast<uint8_t>((v >> 8) & 0xFF),
+        static_cast<uint8_t>(v & 0xFF)
+    };
+    Sha1Ctx inner;
+    inner.update(ipad, 64);
+    inner.update(out.data(), out.size());
+    inner.update(rocBe, 4);
+    auto innerHash = inner.finish();
+
+    Sha1Ctx outer;
+    outer.update(opad, 64);
+    outer.update(innerHash.data(), 20);
+    auto tag = outer.finish();
+    out.insert(out.end(), tag.begin(), tag.begin() + 10);
+    return out;
+}
+
 bool SrtpContext::unprotectRtp(uint8_t* packet, size_t len, RtpHeaderInfo& outInfo) {
     outInfo = RtpHeaderInfo{};
     if (!ready_ || !packet || len < 12 + 10) return false;
@@ -806,25 +894,80 @@ bool SrtpContext::unprotectRtp(uint8_t* packet, size_t len, RtpHeaderInfo& outIn
     uint32_t ts = readBe32(packet + 4);
     uint32_t ssrc = readBe32(packet + 8);
 
-    // Estimate 48-bit index per RFC 3711 Appendix A
-    SsrcState& st = stateForSsrc(ssrc);
-    uint32_t v = st.roc;
-    if (!st.initialized) {
-        st.maxSeq = seq;
-        st.roc = 0;
-        st.initialized = true;
+    // Look up SSRC state READ-ONLY before HMAC verification so spoofed/unauthenticated UDP packets
+    // can never grow ssrcStates_ or corrupt ROC!
+    SsrcState* existingSt = nullptr;
+    for (auto& s : ssrcStates_) {
+        if (s.ssrc == ssrc) { existingSt = &s; break; }
+    }
+    SsrcState defaultSt{ssrc, 0, 0, false};
+    const SsrcState& stRead = existingSt ? *existingSt : defaultSt;
+
+    uint32_t v = stRead.roc;
+    uint32_t nextRoc = stRead.roc;
+    uint16_t nextMaxSeq = stRead.maxSeq;
+    if (!stRead.initialized) {
+        nextMaxSeq = seq;
+        nextRoc = 0;
         v = 0;
     } else {
-        int32_t diff = static_cast<int32_t>(seq) - static_cast<int32_t>(st.maxSeq);
+        int32_t diff = static_cast<int32_t>(seq) - static_cast<int32_t>(stRead.maxSeq);
         if (diff > 32768) {
-            v = (st.roc > 0) ? (st.roc - 1) : 0;
+            v = (stRead.roc > 0) ? (stRead.roc - 1) : 0;
         } else if (diff < -32768) {
-            v = st.roc + 1;
-            st.roc = v;
-            st.maxSeq = seq;
-        } else if (seq > st.maxSeq) {
-            st.maxSeq = seq;
+            v = stRead.roc + 1;
+            nextRoc = v;
+            nextMaxSeq = seq;
+        } else if (seq > stRead.maxSeq) {
+            nextMaxSeq = seq;
         }
+    }
+
+    // RFC 3711 §4.2: Verify HMAC-SHA1-80 over (RTP packet || be32(ROC)) BEFORE inserting/committing state!
+    {
+        uint8_t kPad[64]{};
+        std::memcpy(kPad, rtpAuthKey_, 20);
+        uint8_t ipad[64], opad[64];
+        for (int i = 0; i < 64; ++i) {
+            ipad[i] = kPad[i] ^ 0x36u;
+            opad[i] = kPad[i] ^ 0x5Cu;
+        }
+        uint8_t rocBe[4] = {
+            static_cast<uint8_t>((v >> 24) & 0xFF),
+            static_cast<uint8_t>((v >> 16) & 0xFF),
+            static_cast<uint8_t>((v >> 8) & 0xFF),
+            static_cast<uint8_t>(v & 0xFF)
+        };
+        Sha1Ctx inner;
+        inner.update(ipad, 64);
+        inner.update(packet, rtpLen);
+        inner.update(rocBe, 4);
+        auto innerHash = inner.finish();
+
+        Sha1Ctx outer;
+        outer.update(opad, 64);
+        outer.update(innerHash.data(), 20);
+        auto expectedTag = outer.finish();
+
+        uint8_t diffBits = 0;
+        const uint8_t* pktTag = packet + rtpLen;
+        for (size_t i = 0; i < authLen; ++i) {
+            diffBits |= static_cast<uint8_t>(expectedTag[i] ^ pktTag[i]);
+        }
+        if (diffBits != 0) {
+            return false;
+        }
+    }
+
+    if (existingSt) {
+        existingSt->roc = nextRoc;
+        existingSt->maxSeq = nextMaxSeq;
+        existingSt->initialized = true;
+    } else {
+        if (ssrcStates_.size() >= 16) {
+            ssrcStates_.erase(ssrcStates_.begin());
+        }
+        ssrcStates_.push_back(SsrcState{ssrc, nextRoc, nextMaxSeq, true});
     }
 
     // Build RFC 3711 §4.1.1 AES-CM IV: (salting_key << 16) XOR (SSRC << 64) XOR (i << 16)
@@ -922,10 +1065,14 @@ struct BitReader {
     const uint8_t* data;
     size_t len;
     size_t bitPos = 0;
+    bool overflow = false;
 
-    bool ok(size_t n = 1) const { return bitPos + n <= len * 8; }
+    bool ok(size_t n = 1) const { return !overflow && bitPos + n <= len * 8; }
     uint32_t readBit() {
-        if (!ok(1)) return 0;
+        if (bitPos >= len * 8) {
+            overflow = true;
+            return 0;
+        }
         uint32_t b = (data[bitPos >> 3] >> (7 - (bitPos & 7))) & 1u;
         ++bitPos;
         return b;
@@ -937,12 +1084,20 @@ struct BitReader {
     }
     uint32_t readUe() {
         size_t zeros = 0;
-        while (ok(1) && readBit() == 0 && zeros < 31) ++zeros;
+        while (readBit() == 0) {
+            if (overflow) return 0;
+            if (++zeros >= 31) {
+                overflow = true;
+                return 0;
+            }
+        }
         uint32_t suffix = zeros > 0 ? readBits(zeros) : 0;
+        if (overflow) return 0;
         return ((1u << zeros) - 1u) + suffix;
     }
     int32_t readSe() {
         uint32_t v = readUe();
+        if (overflow) return 0;
         return (v & 1u) ? static_cast<int32_t>((v + 1u) >> 1) : -static_cast<int32_t>(v >> 1);
     }
 };
@@ -971,7 +1126,7 @@ bool parseH264SpsDimensions(const uint8_t* nalu, size_t len, int& outWidth, int&
     }
     if (rbsp.size() < 4) return false;
 
-    BitReader br{rbsp.data(), rbsp.size(), 0};
+    BitReader br{rbsp.data(), rbsp.size(), 0, false};
     uint32_t profileIdc = br.readBits(8);
     br.readBits(8); // constraint flags
     br.readBits(8); // level_idc
@@ -982,20 +1137,21 @@ bool parseH264SpsDimensions(const uint8_t* nalu, size_t len, int& outWidth, int&
         profileIdc == 44  || profileIdc == 83  || profileIdc == 86  || profileIdc == 118 ||
         profileIdc == 128 || profileIdc == 138 || profileIdc == 139 || profileIdc == 134) {
         chromaFormatIdc = br.readUe();
+        if (chromaFormatIdc > 3) return false;
         if (chromaFormatIdc == 3) br.readBit(); // separate_colour_plane_flag
         br.readUe(); // bit_depth_luma_minus8
         br.readUe(); // bit_depth_chroma_minus8
         br.readBit(); // qpprime_y_zero_transform_bypass_flag
         if (br.readBit()) { // seq_scaling_matrix_present_flag
             int count = (chromaFormatIdc != 3) ? 8 : 12;
-            for (int i = 0; i < count; ++i) {
+            for (int i = 0; i < count && !br.overflow; ++i) {
                 if (br.readBit()) {
                     int sz = (i < 6) ? 16 : 64;
-                    int lastScale = 8, nextScale = 8;
-                    for (int j = 0; j < sz; ++j) {
+                    uint32_t lastScale = 8, nextScale = 8;
+                    for (int j = 0; j < sz && !br.overflow; ++j) {
                         if (nextScale != 0) {
                             int32_t delta = br.readSe();
-                            nextScale = (lastScale + delta + 256) % 256;
+                            nextScale = (lastScale + static_cast<uint32_t>(delta)) & 0xFFu;
                         }
                         lastScale = (nextScale == 0) ? lastScale : nextScale;
                     }
@@ -1013,13 +1169,14 @@ bool parseH264SpsDimensions(const uint8_t* nalu, size_t len, int& outWidth, int&
         br.readSe();
         br.readSe();
         uint32_t nRef = br.readUe();
-        for (uint32_t i = 0; i < nRef && br.ok(); ++i) br.readSe();
+        if (nRef > 256) return false;
+        for (uint32_t i = 0; i < nRef && !br.overflow; ++i) br.readSe();
     }
     br.readUe();  // max_num_ref_frames
     br.readBit(); // gaps_in_frame_num_value_allowed_flag
 
-    uint32_t picWInMbs = br.readUe() + 1;
-    uint32_t picHInMapUnits = br.readUe() + 1;
+    uint32_t picWMinus1 = br.readUe();
+    uint32_t picHMinus1 = br.readUe();
     uint32_t frameMbsOnly = br.readBit();
     if (!frameMbsOnly) br.readBit(); // mb_adaptive_frame_field_flag
     br.readBit(); // direct_8x8_inference_flag
@@ -1031,14 +1188,21 @@ bool parseH264SpsDimensions(const uint8_t* nalu, size_t len, int& outWidth, int&
         cropT = br.readUe();
         cropB = br.readUe();
     }
+    if (br.overflow) return false;
+    if (picWMinus1 > 255u || picHMinus1 > 255u ||
+        cropL > 4096u || cropR > 4096u || cropT > 4096u || cropB > 4096u) {
+        return false;
+    }
 
+    uint32_t picWInMbs = picWMinus1 + 1u;
+    uint32_t picHInMapUnits = picHMinus1 + 1u;
     int subW = (chromaFormatIdc == 1 || chromaFormatIdc == 2) ? 2 : 1;
     int subH = (chromaFormatIdc == 1) ? 2 : 1;
     int cropUnitX = (chromaFormatIdc == 0) ? 1 : subW;
     int cropUnitY = (chromaFormatIdc == 0) ? (2 - static_cast<int>(frameMbsOnly)) : (subH * (2 - static_cast<int>(frameMbsOnly)));
 
-    int w = static_cast<int>(picWInMbs * 16) - static_cast<int>(cropL + cropR) * cropUnitX;
-    int h = static_cast<int>(picHInMapUnits * 16 * (2 - frameMbsOnly)) - static_cast<int>(cropT + cropB) * cropUnitY;
+    int w = static_cast<int>(picWInMbs * 16u) - static_cast<int>(cropL + cropR) * cropUnitX;
+    int h = static_cast<int>(picHInMapUnits * 16u * (2u - frameMbsOnly)) - static_cast<int>(cropT + cropB) * cropUnitY;
     if (w < 64 || h < 64 || w > 4096 || h > 4096) return false;
     outWidth = w;
     outHeight = h;
@@ -1151,6 +1315,8 @@ void SctpDataChannel::reset(uint16_t localPort, uint16_t remotePort) {
     channelOpen_ = false;
     openStreamId_ = 0;
     std::memset(streamSeq_, 0, sizeof(streamSeq_));
+    unacked_.clear();
+    evictedOrdered_.clear();
 }
 
 std::vector<uint8_t> SctpDataChannel::wrapSctpPacket(uint32_t verifyTag, const std::vector<uint8_t>& chunks) const {
@@ -1199,19 +1365,34 @@ std::vector<uint8_t> SctpDataChannel::buildSackChunk() const {
 
 std::vector<uint8_t> SctpDataChannel::buildDataPacket(uint16_t streamId, uint32_t ppid, const uint8_t* payload, size_t len, bool unordered) {
     if (!associated_) return {};
+    uint32_t tsn = localTsn_++;
     std::vector<uint8_t> chunk;
     uint16_t chunkLen = static_cast<uint16_t>(16 + len);
     chunk.push_back(0);                          // Type: DATA
     chunk.push_back(unordered ? 0x07u : 0x03u);  // B=1, E=1, U=1 (unordered avoids head-of-line lockups!)
     appendBe16(chunk, chunkLen);
-    appendBe32(chunk, localTsn_++);
+    appendBe32(chunk, tsn);
     appendBe16(chunk, streamId);
     uint16_t seq = unordered ? 0u : streamSeq_[streamId & 15u]++;
     appendBe16(chunk, seq);
     appendBe32(chunk, ppid);
     if (payload && len > 0) chunk.insert(chunk.end(), payload, payload + len);
     while ((chunk.size() & 3u) != 0) chunk.push_back(0);
-    return wrapSctpPacket(peerTag_, chunk);
+    auto pkt = wrapSctpPacket(peerTag_, chunk);
+    if (unacked_.size() >= 64) {
+        // Prefer evicting the oldest UNORDERED chunk so ordered DCEP control chunks are never lost!
+        auto evictIt = unacked_.begin();
+        for (auto it = unacked_.begin(); it != unacked_.end(); ++it) {
+            if (it->unordered) { evictIt = it; break; }
+        }
+        if (!evictIt->unordered) {
+            if (evictedOrdered_.size() >= 32) evictedOrdered_.pop_front();
+            evictedOrdered_.push_back(EvictedOrdered{evictIt->tsn, evictIt->streamId, evictIt->streamSeq});
+        }
+        unacked_.erase(evictIt);
+    }
+    unacked_.push_back(SentChunk{tsn, streamId, seq, unordered, pkt});
+    return pkt;
 }
 
 std::vector<uint8_t> SctpDataChannel::buildSendText(const std::string& text) {
@@ -1223,6 +1404,14 @@ std::vector<uint8_t> SctpDataChannel::buildSendText(const std::string& text) {
 
 std::vector<uint8_t> SctpDataChannel::buildOpenChannel(uint16_t streamId, const std::string& label) {
     if (!associated_) return {};
+    openStreamId_ = streamId;
+    // If DATA_CHANNEL_OPEN was already sent on this stream and is still unacked, retransmit the
+    // EXACT original packet (same TSN & SSN=0) instead of minting a duplicate SSN (RFC 8832 §6)!
+    for (const auto& sent : unacked_) {
+        if (!sent.unordered && sent.streamId == streamId && sent.streamSeq == 0) {
+            return sent.packet;
+        }
+    }
     std::vector<uint8_t> dcep;
     dcep.push_back(0x03); // DATA_CHANNEL_OPEN
     dcep.push_back(0x00); // DATA_CHANNEL_RELIABLE
@@ -1231,8 +1420,7 @@ std::vector<uint8_t> SctpDataChannel::buildOpenChannel(uint16_t streamId, const 
     appendBe16(dcep, static_cast<uint16_t>(label.size()));
     appendBe16(dcep, 0);  // Protocol len
     dcep.insert(dcep.end(), label.begin(), label.end());
-    openStreamId_ = streamId;
-    channelOpen_ = true;
+    // Wait for peer's DATA_CHANNEL_ACK (0x02) before marking channelOpen_ = true
     return buildDataPacket(streamId, 50u, dcep.data(), dcep.size());
 }
 
@@ -1319,17 +1507,90 @@ void SctpDataChannel::onIncomingPacket(
                 associated_ = true;
                 break;
             }
-            case 3: { // SACK from peer -> if peer reports gap blocks for dropped unordered packets, send FORWARD-TSN!
+            case 3: { // SACK from peer -> prune acked TSNs and retransmit any missing TSNs in gap blocks!
                 if (cBodyLen >= 12 && associated_ && peerTag_ != 0) {
                     uint32_t cumTsnAck = readBe32(cBody);
                     uint16_t numGaps = readBe16(cBody + 8);
-                    if (numGaps > 0 && localTsn_ > 1 && static_cast<int32_t>((localTsn_ - 1) - cumTsnAck) > 0) {
-                        std::vector<uint8_t> ftsn;
-                        ftsn.push_back(0xC0u); // RFC 3758 FORWARD-TSN
-                        ftsn.push_back(0);
-                        appendBe16(ftsn, 8);
-                        appendBe32(ftsn, localTsn_ - 1);
-                        outReplies.push_back(wrapSctpPacket(peerTag_, ftsn));
+                    while (!unacked_.empty() && static_cast<int32_t>(unacked_.front().tsn - cumTsnAck) <= 0) {
+                        unacked_.pop_front();
+                    }
+                    while (!evictedOrdered_.empty() && static_cast<int32_t>(evictedOrdered_.front().tsn - cumTsnAck) <= 0) {
+                        evictedOrdered_.pop_front();
+                    }
+                    if (numGaps > 0 && cBodyLen >= 12u + static_cast<size_t>(numGaps) * 4u) {
+                        // Collect gap ack ranges (offsets relative to cumTsnAck)
+                        struct GapRange { uint16_t start; uint16_t end; };
+                        std::vector<GapRange> gaps;
+                        gaps.reserve(numGaps);
+                        uint16_t maxEnd = 0;
+                        for (uint16_t g = 0; g < numGaps; ++g) {
+                            uint16_t gs = readBe16(cBody + 12 + g * 4);
+                            uint16_t ge = readBe16(cBody + 14 + g * 4);
+                            if (gs > 0 && ge >= gs) {
+                                gaps.push_back({gs, ge});
+                                if (ge > maxEnd) maxEnd = ge;
+                            }
+                        }
+                        auto isAckedByGap = [&](uint32_t tsn) -> bool {
+                            int32_t off = static_cast<int32_t>(tsn - cumTsnAck);
+                            if (off <= 0) return true;
+                            for (const auto& gr : gaps) {
+                                if (off >= static_cast<int32_t>(gr.start) && off <= static_cast<int32_t>(gr.end)) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        };
+                        // Retransmit buffered unacked TSNs strictly before cumTsnAck + maxEnd (at most 16 per SACK)
+                        int retx = 0;
+                        uint32_t highestAckedTsn = cumTsnAck + maxEnd;
+                        for (const auto& sent : unacked_) {
+                            if (static_cast<int32_t>(sent.tsn - highestAckedTsn) >= 0) break;
+                            if (!isAckedByGap(sent.tsn)) {
+                                outReplies.push_back(sent.packet);
+                                if (++retx >= 16) break;
+                            }
+                        }
+                        // Only emit targeted FORWARD-TSN if missing TSNs were already evicted from the 64-slot ring
+                        if (retx == 0) {
+                            uint32_t earliestBuffered = unacked_.empty() ? localTsn_ : unacked_.front().tsn;
+                            uint32_t targetAdv = cumTsnAck;
+                            if (static_cast<int32_t>(earliestBuffered - (cumTsnAck + 1)) > 0) {
+                                uint32_t maxEvicted = earliestBuffered - 1;
+                                if (static_cast<int32_t>(maxEvicted - highestAckedTsn) > 0) {
+                                    maxEvicted = highestAckedTsn;
+                                }
+                                targetAdv = maxEvicted;
+                            }
+                            if (static_cast<int32_t>(targetAdv - cumTsnAck) > 0) {
+                                // RFC 3758 §3.2: Encode highest skipped (Stream, SSN) per stream for any evicted ordered chunks
+                                std::vector<std::pair<uint16_t, uint16_t>> streamPairs;
+                                for (const auto& eo : evictedOrdered_) {
+                                    if (static_cast<int32_t>(eo.tsn - targetAdv) > 0) continue;
+                                    bool updated = false;
+                                    for (auto& sp : streamPairs) {
+                                        if (sp.first == eo.streamId) {
+                                            if (static_cast<int16_t>(eo.streamSeq - sp.second) > 0) {
+                                                sp.second = eo.streamSeq;
+                                            }
+                                            updated = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!updated) streamPairs.emplace_back(eo.streamId, eo.streamSeq);
+                                }
+                                std::vector<uint8_t> ftsn;
+                                ftsn.push_back(0xC0u); // RFC 3758 FORWARD-TSN
+                                ftsn.push_back(0);
+                                appendBe16(ftsn, static_cast<uint16_t>(8u + streamPairs.size() * 4u));
+                                appendBe32(ftsn, targetAdv);
+                                for (const auto& sp : streamPairs) {
+                                    appendBe16(ftsn, sp.first);
+                                    appendBe16(ftsn, sp.second);
+                                }
+                                outReplies.push_back(wrapSctpPacket(peerTag_, ftsn));
+                            }
+                        }
                     }
                 }
                 break;

@@ -182,6 +182,10 @@ bool EmuSession3DS::start(const EmuLaunchConfig& config, std::string& errorOut) 
         return false;
     }
 
+    if (!config_.saveDir.empty()) {
+        StorageManager::mkdirRecursive(config_.saveDir);
+    }
+
     ensureVideoTexture();
     if (!texReady_) {
         errorOut = "Failed to allocate 3DS GPU video texture";
@@ -249,8 +253,8 @@ bool EmuSession3DS::start(const EmuLaunchConfig& config, std::string& errorOut) 
     struct retro_system_av_info avInfo{};
     core_->retro_get_system_av_info(&avInfo);
     if (avInfo.geometry.base_width > 0 && avInfo.geometry.base_height > 0) {
-        frameWidth_ = avInfo.geometry.base_width;
-        frameHeight_ = avInfo.geometry.base_height;
+        frameWidth_ = std::min<unsigned>(avInfo.geometry.base_width, kTexWidth);
+        frameHeight_ = std::min<unsigned>(avInfo.geometry.base_height, kTexHeight);
     }
     if (avInfo.geometry.aspect_ratio > 0.1f) {
         aspectRatio_ = avInfo.geometry.aspect_ratio;
@@ -602,9 +606,27 @@ bool EmuSession3DS::onEnvironment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_GEOMETRY: {
             const auto* geo = static_cast<const struct retro_game_geometry*>(data);
             if (geo && geo->base_width > 0 && geo->base_height > 0) {
-                frameWidth_ = geo->base_width;
-                frameHeight_ = geo->base_height;
+                frameWidth_ = std::min<unsigned>(geo->base_width, kTexWidth);
+                frameHeight_ = std::min<unsigned>(geo->base_height, kTexHeight);
                 if (geo->aspect_ratio > 0.1f) aspectRatio_ = geo->aspect_ratio;
+            }
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
+            const auto* av = static_cast<const struct retro_system_av_info*>(data);
+            if (av) {
+                if (av->geometry.base_width > 0 && av->geometry.base_height > 0) {
+                    frameWidth_ = std::min<unsigned>(av->geometry.base_width, kTexWidth);
+                    frameHeight_ = std::min<unsigned>(av->geometry.base_height, kTexHeight);
+                }
+                if (av->geometry.aspect_ratio > 0.1f) {
+                    aspectRatio_ = av->geometry.aspect_ratio;
+                } else if (frameHeight_ > 0) {
+                    aspectRatio_ = static_cast<float>(frameWidth_) / static_cast<float>(frameHeight_);
+                }
+                if (audioReady_ && av->timing.sample_rate >= 8000.0 && av->timing.sample_rate <= 96000.0) {
+                    ndspChnSetRate(0, static_cast<float>(av->timing.sample_rate));
+                }
             }
             return true;
         }

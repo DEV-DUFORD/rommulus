@@ -59,7 +59,8 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
     const std::string& emulatorTag,
     const std::string& localFilePath,
     const std::string& uploadFileName,
-    const std::string& localUpdatedAtOverride
+    const std::string& localUpdatedAtOverride,
+    const PostDownloadApplyFn& postDownloadApply
 ) {
     SaveSyncOutcome outcome;
     outcome.localSavePath = localFilePath;
@@ -91,7 +92,10 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
         st.emulator = emulatorTag;
         st.contentHash = localMd5;
         // Preserve the true modification timestamp so we never tell RomM a stale local file is "now".
-        if (existingReplica && existingReplica->contentMd5 == localMd5 && !existingReplica->updatedAtIso.empty()) {
+        // For pendingUpload replicas captured while offline (possibly with skewed 3DS RTC), recompute from
+        // the clock-corrected override/file mtime once online instead of reusing the offline timestamp.
+        if (existingReplica && !existingReplica->pendingUpload &&
+            existingReplica->contentMd5 == localMd5 && !existingReplica->updatedAtIso.empty()) {
             st.updatedAtIso = existingReplica->updatedAtIso;
         } else if (!localUpdatedAtOverride.empty()) {
             st.updatedAtIso = localUpdatedAtOverride;
@@ -129,7 +133,7 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
         if (match && !hasLocal) {
             return pullServerSave(
                 deviceId, romId, targetSlot, emulatorTag, match->saveId, localFilePath,
-                0, match->updatedAtIso, match->fileName
+                0, match->updatedAtIso, match->fileName, postDownloadApply
             );
         }
         if (match && hasLocal) {
@@ -213,9 +217,58 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
             }
             case SyncAction::Download: {
                 if (op.saveId > 0) {
+                    // Safety guard: never silently overwrite an untracked, pendingUpload, or locally
+                    // modified save when RomM says Download (e.g. offline play with skewed RTC or
+                    // pre-existing local save whose mtime was unknown/older).
+                    if (hasLocal) {
+                        if (!op.serverContentHash.empty() && op.serverContentHash == localMd5) {
+                            SaveReplicaRecord synced;
+                            synced.romId = romId;
+                            synced.slot = targetSlot;
+                            synced.emulator = emulatorTag;
+                            synced.localPath = localFilePath;
+                            synced.fileName = op.fileName.empty() ? uploadFileName : op.fileName;
+                            synced.contentMd5 = localMd5;
+                            synced.fileSizeBytes = static_cast<int64_t>(localBytes.size());
+                            synced.updatedAtIso = op.serverUpdatedAt.empty() ? localUpdatedAtIso : op.serverUpdatedAt;
+                            synced.serverSaveId = op.saveId;
+                            synced.serverContentHash = op.serverContentHash;
+                            synced.pendingUpload = false;
+                            storage_.upsertSaveReplica(synced);
+                            ++completed;
+                            api_.completeSyncSession(neg.value.sessionId, completed, failed);
+                            outcome.status = SaveSyncOutcomeStatus::SyncedUpToDate;
+                            outcome.message = "Save is already in sync";
+                            return outcome;
+                        }
+                        const bool hasUnsyncedLocal =
+                            !existingReplica ||
+                            existingReplica->serverSaveId == 0 ||
+                            existingReplica->pendingUpload ||
+                            existingReplica->contentMd5 != localMd5;
+                        if (hasUnsyncedLocal) {
+                            api_.completeSyncSession(neg.value.sessionId, 0, 1);
+                            outcome.status = SaveSyncOutcomeStatus::ConflictNeedsChoice;
+                            outcome.message = "Local save has unsynced changes — choose local or cloud";
+                            outcome.conflict.romId = romId;
+                            outcome.conflict.romTitle = romTitle;
+                            outcome.conflict.slot = targetSlot;
+                            outcome.conflict.localMd5 = localMd5;
+                            outcome.conflict.localUpdatedAt = localUpdatedAtIso;
+                            outcome.conflict.localSizeBytes = static_cast<int64_t>(localBytes.size());
+                            outcome.conflict.serverSaveId = op.saveId;
+                            outcome.conflict.serverUpdatedAt = op.serverUpdatedAt;
+                            outcome.conflict.serverContentHash = op.serverContentHash;
+                            outcome.conflict.reason = (!existingReplica || existingReplica->serverSaveId == 0)
+                                ? "Untracked local save differs from cloud save"
+                                : "Local save was modified offline and differs from cloud save";
+                            return outcome;
+                        }
+                    }
+
                     auto pulled = pullServerSave(
                         deviceId, romId, targetSlot, emulatorTag, op.saveId, localFilePath,
-                        neg.value.sessionId, op.serverUpdatedAt, op.fileName
+                        neg.value.sessionId, op.serverUpdatedAt, op.fileName, postDownloadApply
                     );
                     if (pulled.status == SaveSyncOutcomeStatus::DownloadedFromServer) ++completed;
                     else ++failed;
@@ -227,14 +280,14 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
             case SyncAction::Upload: {
                 if (hasLocal) {
                     // Safety guard: never allow an untracked local save (never synced before on this
-                    // device — e.g. a freshly created empty .sav) or a diverged offline edit to
-                    // silently overwrite an existing cloud save from another console!
+                    // device — including after a failed first upload where serverSaveId == 0) or a
+                    // diverged offline edit to silently overwrite an existing cloud save!
                     int64_t existingCloudId = 0;
                     std::string existingCloudUpdated;
                     std::string existingCloudHash;
                     std::string existingCloudName;
 
-                    if (!existingReplica) {
+                    if (!existingReplica || existingReplica->serverSaveId == 0) {
                         if (op.saveId > 0) {
                             existingCloudId = op.saveId;
                             existingCloudUpdated = op.serverUpdatedAt;
@@ -288,11 +341,11 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
                             outcome.conflict.reason = "Untracked local save differs from existing cloud save";
                             return outcome;
                         }
-                    } else if (op.saveId > 0 && existingReplica->serverSaveId > 0 &&
-                               op.saveId != existingReplica->serverSaveId &&
+                    } else if (op.saveId > 0 &&
                                !op.serverContentHash.empty() &&
                                op.serverContentHash != localMd5 &&
                                op.serverContentHash != existingReplica->serverContentHash) {
+                        // Also catches in-place overwrite=true updates on the server that preserve saveId!
                         api_.completeSyncSession(neg.value.sessionId, 0, 1);
                         outcome.status = SaveSyncOutcomeStatus::ConflictNeedsChoice;
                         outcome.message = "Cloud save updated on another device — choose which to keep";
@@ -319,7 +372,7 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
                 } else if (op.saveId > 0) {
                     auto pulled = pullServerSave(
                         deviceId, romId, targetSlot, emulatorTag, op.saveId, localFilePath,
-                        neg.value.sessionId, op.serverUpdatedAt, op.fileName
+                        neg.value.sessionId, op.serverUpdatedAt, op.fileName, postDownloadApply
                     );
                     if (pulled.status == SaveSyncOutcomeStatus::DownloadedFromServer) ++completed;
                     else ++failed;
@@ -348,7 +401,7 @@ SaveSyncOutcome SaveSyncCoordinator::syncSaveFile(
             if (newest && newest->saveId > 0) {
                 return pullServerSave(
                     deviceId, romId, targetSlot, emulatorTag, newest->saveId, localFilePath,
-                    0, newest->updatedAtIso, newest->fileName
+                    0, newest->updatedAtIso, newest->fileName, postDownloadApply
                 );
             }
         }
@@ -450,7 +503,8 @@ SaveSyncOutcome SaveSyncCoordinator::pullServerSave(
     const std::string& localFilePath,
     int64_t sessionId,
     const std::string& serverUpdatedAtIso,
-    const std::string& serverFileName
+    const std::string& serverFileName,
+    const PostDownloadApplyFn& postDownloadApply
 ) {
     SaveSyncOutcome outcome;
     outcome.localSavePath = localFilePath;
@@ -464,26 +518,80 @@ SaveSyncOutcome SaveSyncCoordinator::pullServerSave(
         return outcome;
     }
 
-    backupExistingFile(romId, localFilePath, "before_pull");
-
-    if (!StorageManager::writeFileAtomic(localFilePath, dl.value.data(), dl.value.size())) {
+    if (!backupExistingFile(romId, localFilePath, "before_pull")) {
         outcome.status = SaveSyncOutcomeStatus::OfflineOrFailed;
-        outcome.message = "Failed to write save to SD card";
+        outcome.message = "Failed to back up existing local save (SD card full?)";
         return outcome;
     }
 
-    std::string md5 = Md5Hasher::hashHex(dl.value.data(), dl.value.size());
+    std::string serverMd5 = Md5Hasher::hashHex(dl.value.data(), dl.value.size());
+    std::string canonicalLocalMd5 = serverMd5;
+    if (postDownloadApply) {
+        // Stage to a temporary path so a failed postDownloadApply never clobbers an existing localFilePath!
+        std::string stagePath = localFilePath + ".download";
+        if (!StorageManager::writeFileAtomic(stagePath, dl.value.data(), dl.value.size())) {
+            outcome.status = SaveSyncOutcomeStatus::OfflineOrFailed;
+            outcome.message = "Failed to write save to SD card";
+            return outcome;
+        }
+        std::string applyErr;
+        std::string postMd5;
+        if (!postDownloadApply(stagePath, postMd5, applyErr)) {
+            StorageManager::removeFile(stagePath);
+            outcome.status = SaveSyncOutcomeStatus::OfflineOrFailed;
+            outcome.message = applyErr.empty() ? "Failed to apply downloaded save" : applyErr;
+            return outcome;
+        }
+        if (!postMd5.empty()) {
+            canonicalLocalMd5 = postMd5;
+        }
+        // Finalize staged file into localFilePath using FAT32-safe .old swap / writeFileAtomic fallback
+        if (StorageManager::fileExists(stagePath)) {
+            bool finalized = false;
+            std::string oldPath = localFilePath + ".old";
+            bool hadOld = StorageManager::fileExists(localFilePath);
+            if (hadOld) {
+                StorageManager::removeFile(oldPath);
+                if (std::rename(localFilePath.c_str(), oldPath.c_str()) == 0) {
+                    if (std::rename(stagePath.c_str(), localFilePath.c_str()) == 0) {
+                        StorageManager::removeFile(oldPath);
+                        finalized = true;
+                    } else {
+                        std::rename(oldPath.c_str(), localFilePath.c_str());
+                    }
+                }
+            } else if (std::rename(stagePath.c_str(), localFilePath.c_str()) == 0) {
+                finalized = true;
+            }
+            if (!finalized) {
+                finalized = StorageManager::writeFileAtomic(localFilePath, dl.value.data(), dl.value.size());
+                StorageManager::removeFile(stagePath);
+            }
+            if (!finalized) {
+                outcome.status = SaveSyncOutcomeStatus::OfflineOrFailed;
+                outcome.message = "Failed to finalize downloaded save on SD card";
+                return outcome;
+            }
+        }
+    } else {
+        if (!StorageManager::writeFileAtomic(localFilePath, dl.value.data(), dl.value.size())) {
+            outcome.status = SaveSyncOutcomeStatus::OfflineOrFailed;
+            outcome.message = "Failed to write save to SD card";
+            return outcome;
+        }
+    }
+
     SaveReplicaRecord synced;
     synced.romId = romId;
     synced.slot = targetSlot;
     synced.emulator = emulatorTag;
     synced.localPath = localFilePath;
     synced.fileName = serverFileName.empty() ? ("save_" + std::to_string(serverSaveId)) : serverFileName;
-    synced.contentMd5 = md5;
+    synced.contentMd5 = canonicalLocalMd5;
     synced.fileSizeBytes = static_cast<int64_t>(dl.value.size());
     synced.updatedAtIso = serverUpdatedAtIso.empty() ? StorageManager::currentIso8601Utc() : serverUpdatedAtIso;
     synced.serverSaveId = serverSaveId;
-    synced.serverContentHash = md5;
+    synced.serverContentHash = serverMd5;
     synced.pendingUpload = false;
     storage_.upsertSaveReplica(synced);
 
@@ -501,14 +609,15 @@ SaveSyncOutcome SaveSyncCoordinator::resolveConflict(
     const std::string& emulatorTag,
     const std::string& localFilePath,
     const std::string& uploadFileName,
-    ConflictChoice choice
+    ConflictChoice choice,
+    const PostDownloadApplyFn& postDownloadApply
 ) {
     if (choice == ConflictChoice::KeepLocal) {
         return pushSaveFile(deviceId, conflict.romId, conflict.slot, emulatorTag, localFilePath, uploadFileName);
     }
     return pullServerSave(
         deviceId, conflict.romId, conflict.slot, emulatorTag, conflict.serverSaveId, localFilePath,
-        0, conflict.serverUpdatedAt
+        0, conflict.serverUpdatedAt, "", postDownloadApply
     );
 }
 

@@ -265,6 +265,10 @@ bool readZipEntriesFromMemory(
         std::string name(reinterpret_cast<const char*>(zipData + pos + 46), nameLen);
         pos += entryRecordLen;
 
+        // Normalize Windows backslash separators before path safety & directory checks
+        for (char& c : name) {
+            if (c == '\\') c = '/';
+        }
         // Skip directory entries
         if (!name.empty() && name.back() == '/') continue;
         if (!isSafeRelativePath(name)) {
@@ -383,7 +387,11 @@ ExtractedArchiveResult extractArchive(
         const char* rawPath = archive_entry_pathname(entry);
         if (!rawPath) continue;
         std::string relPath(rawPath);
-        if (archive_entry_filetype(entry) == AE_IFDIR || (!relPath.empty() && relPath.back() == '/')) {
+        for (char& c : relPath) {
+            if (c == '\\') c = '/';
+        }
+        const auto ftype = archive_entry_filetype(entry);
+        if (ftype == AE_IFDIR || (ftype != 0 && ftype != AE_IFREG) || (!relPath.empty() && relPath.back() == '/')) {
             continue;
         }
         if (!isSafeRelativePath(relPath)) {

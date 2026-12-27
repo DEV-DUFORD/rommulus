@@ -194,8 +194,8 @@ bool decodePngRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRgb
         return true;
     }
 
-    // Small or interlaced PNG (cap interlaced at 2048px to stay safely inside 3DS heap)
-    if (srcW > 2048 || srcH > 2048) {
+    // Small or interlaced PNG (cap interlaced at 1024px = <=4 MB to stay safely inside Old 2DS heap)
+    if (srcW > 1024 || srcH > 1024) {
         png_destroy_read_struct(&png, &info, nullptr);
         return false;
     }
@@ -237,6 +237,13 @@ bool decodeJpegRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRg
         jpeg_destroy_decompress(&cinfo);
         return false;
     }
+    // Validate dimensions BEFORE jpeg_start_decompress() so huge/progressive JPEGs cannot OOM libjpeg!
+    const unsigned int maxJpegDim = cinfo.progressive_mode ? 4096u : 16384u;
+    if (cinfo.image_width == 0 || cinfo.image_height == 0 ||
+        cinfo.image_width > maxJpegDim || cinfo.image_height > maxJpegDim) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
     cinfo.out_color_space = JCS_RGB;
     // Use hardware-friendly IDCT downscaling on very large covers/spines (>512px) to save 3DS RAM!
     if (cinfo.image_width > 2048 || cinfo.image_height > 2048) {
@@ -251,25 +258,38 @@ bool decodeJpegRgba(const uint8_t* data, size_t len, std::vector<uint8_t>& outRg
     }
 
     jpeg_start_decompress(&cinfo);
-    w = static_cast<int>(cinfo.output_width);
-    h = static_cast<int>(cinfo.output_height);
-    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+    int srcW = static_cast<int>(cinfo.output_width);
+    int srcH = static_cast<int>(cinfo.output_height);
+    if (srcW <= 0 || srcH <= 0 || srcW > 4096 || srcH > 4096) {
         jpeg_destroy_decompress(&cinfo);
         return false;
     }
 
+    // Stream-downscale directly into <=256x256 RGBA (<=256 KB RAM instead of 16 MB on Old 2DS!)
+    w = srcW;
+    h = srcH;
+    if (w > 256 || h > 256) {
+        float scale = std::min(256.0f / static_cast<float>(w), 256.0f / static_cast<float>(h));
+        w = std::max(1, static_cast<int>(w * scale));
+        h = std::max(1, static_cast<int>(h * scale));
+    }
     outRgba.resize(static_cast<size_t>(w) * h * 4);
-    rowBuf.resize(static_cast<size_t>(w) * 3);
+    rowBuf.resize(static_cast<size_t>(srcW) * 3);
+    int nextDstY = 0;
     while (cinfo.output_scanline < cinfo.output_height) {
-        int y = static_cast<int>(cinfo.output_scanline);
+        int sy = static_cast<int>(cinfo.output_scanline);
         JSAMPROW rowPtr = rowBuf.data();
         jpeg_read_scanlines(&cinfo, &rowPtr, 1);
-        uint8_t* dst = outRgba.data() + static_cast<size_t>(y) * w * 4;
-        for (int x = 0; x < w; ++x) {
-            dst[x * 4 + 0] = rowBuf[x * 3 + 0];
-            dst[x * 4 + 1] = rowBuf[x * 3 + 1];
-            dst[x * 4 + 2] = rowBuf[x * 3 + 2];
-            dst[x * 4 + 3] = 255;
+        while (nextDstY < h && ((nextDstY * srcH) / h) == sy) {
+            uint8_t* dst = outRgba.data() + static_cast<size_t>(nextDstY) * w * 4;
+            for (int dx = 0; dx < w; ++dx) {
+                int sx = std::min(srcW - 1, (dx * srcW) / w);
+                dst[dx * 4 + 0] = rowBuf[sx * 3 + 0];
+                dst[dx * 4 + 1] = rowBuf[sx * 3 + 1];
+                dst[dx * 4 + 2] = rowBuf[sx * 3 + 2];
+                dst[dx * 4 + 3] = 255;
+            }
+            ++nextDstY;
         }
     }
     jpeg_finish_decompress(&cinfo);
@@ -362,7 +382,7 @@ bool decodePngFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, i
         return true;
     }
 
-    if (srcW > 2048 || srcH > 2048) {
+    if (srcW > 1024 || srcH > 1024) {
         png_destroy_read_struct(&png, &info, nullptr);
         std::fclose(fp);
         return false;
@@ -406,6 +426,13 @@ bool decodeJpegFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, 
         std::fclose(fp);
         return false;
     }
+    const unsigned int maxJpegDim = cinfo.progressive_mode ? 4096u : 16384u;
+    if (cinfo.image_width == 0 || cinfo.image_height == 0 ||
+        cinfo.image_width > maxJpegDim || cinfo.image_height > maxJpegDim) {
+        jpeg_destroy_decompress(&cinfo);
+        std::fclose(fp);
+        return false;
+    }
     cinfo.out_color_space = JCS_RGB;
     if (cinfo.image_width > 2048 || cinfo.image_height > 2048) {
         cinfo.scale_num = 1;
@@ -419,26 +446,38 @@ bool decodeJpegFileRgba(const std::string& path, std::vector<uint8_t>& outRgba, 
     }
 
     jpeg_start_decompress(&cinfo);
-    w = static_cast<int>(cinfo.output_width);
-    h = static_cast<int>(cinfo.output_height);
-    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+    int srcW = static_cast<int>(cinfo.output_width);
+    int srcH = static_cast<int>(cinfo.output_height);
+    if (srcW <= 0 || srcH <= 0 || srcW > 4096 || srcH > 4096) {
         jpeg_destroy_decompress(&cinfo);
         std::fclose(fp);
         return false;
     }
 
+    w = srcW;
+    h = srcH;
+    if (w > 256 || h > 256) {
+        float scale = std::min(256.0f / static_cast<float>(w), 256.0f / static_cast<float>(h));
+        w = std::max(1, static_cast<int>(w * scale));
+        h = std::max(1, static_cast<int>(h * scale));
+    }
     outRgba.resize(static_cast<size_t>(w) * h * 4);
-    rowBuf.resize(static_cast<size_t>(w) * 3);
+    rowBuf.resize(static_cast<size_t>(srcW) * 3);
+    int nextDstY = 0;
     while (cinfo.output_scanline < cinfo.output_height) {
-        int y = static_cast<int>(cinfo.output_scanline);
+        int sy = static_cast<int>(cinfo.output_scanline);
         JSAMPROW rowPtr = rowBuf.data();
         jpeg_read_scanlines(&cinfo, &rowPtr, 1);
-        uint8_t* dst = outRgba.data() + static_cast<size_t>(y) * w * 4;
-        for (int x = 0; x < w; ++x) {
-            dst[x * 4 + 0] = rowBuf[x * 3 + 0];
-            dst[x * 4 + 1] = rowBuf[x * 3 + 1];
-            dst[x * 4 + 2] = rowBuf[x * 3 + 2];
-            dst[x * 4 + 3] = 255;
+        while (nextDstY < h && ((nextDstY * srcH) / h) == sy) {
+            uint8_t* dst = outRgba.data() + static_cast<size_t>(nextDstY) * w * 4;
+            for (int dx = 0; dx < w; ++dx) {
+                int sx = std::min(srcW - 1, (dx * srcW) / w);
+                dst[dx * 4 + 0] = rowBuf[sx * 3 + 0];
+                dst[dx * 4 + 1] = rowBuf[sx * 3 + 1];
+                dst[dx * 4 + 2] = rowBuf[sx * 3 + 2];
+                dst[dx * 4 + 3] = 255;
+            }
+            ++nextDstY;
         }
     }
     jpeg_finish_decompress(&cinfo);
@@ -522,11 +561,17 @@ TextureCache3DS::TextureCache3DS(RommApiClient& api, StorageManager& storage, si
     LightEvent_Init(&queueEvent_, RESET_ONESHOT);
 }
 
-void TextureCache3DS::configureAuth(const std::string& origin, const std::string& bearerToken, const std::string& sessionCookie) {
+void TextureCache3DS::configureAuth(
+    const std::string& origin,
+    const std::string& bearerToken,
+    const std::string& sessionCookie,
+    bool allowInsecureTls
+) {
     LightLock_Lock(&queueLock_);
     pendingAuthOrigin_ = origin;
     pendingAuthBearer_ = bearerToken;
     pendingAuthCookie_ = sessionCookie;
+    pendingAuthInsecure_ = allowInsecureTls;
     pendingAuthDirty_ = true;
     LightLock_Unlock(&queueLock_);
 }
@@ -571,7 +616,11 @@ void TextureCache3DS::stopWorker() {
 void TextureCache3DS::setPaused(bool paused) {
     paused_ = paused;
     if (!paused) {
-        workerHttp_.clearAbort();
+        // Do NOT clear abortRequested_ while a Wi-Fi/wake resetHttpHandle() is still pending —
+        // let workerThreadMain observe the abort, tear down the dead socket, and clearAbort() itself!
+        if (!pendingHttpReset_) {
+            workerHttp_.clearAbort();
+        }
         LightEvent_Signal(&queueEvent_);
     }
 }
@@ -590,7 +639,10 @@ void TextureCache3DS::waitUntilIdle() {
 }
 
 void TextureCache3DS::resetHttpHandle() {
+    pendingHttpReset_ = true;
+    workerHttp_.requestAbort();
     workerHttp_.tryClosePersistentHandle();
+    LightEvent_Signal(&queueEvent_);
 }
 
 void TextureCache3DS::clearPending() {
@@ -606,7 +658,8 @@ void TextureCache3DS::beginFrame() {
 
 void TextureCache3DS::flushDeferredDeletes() {
     if (deferredDeletes_.empty()) return;
-    C3D_FrameSync();
+    // Caller runs after C3D_FrameBegin() (which already ran gxCmdQueueWait for the prior frame)
+    // and pinnedFrameTex_ protects all textures bound in the active frame!
     for (auto& t : deferredDeletes_) {
         C3D_TexDelete(&t);
     }
@@ -624,15 +677,33 @@ void TextureCache3DS::deleteOrDeferTex(C3D_Tex& tex, bool defer) {
 
 TextureCache3DS::~TextureCache3DS() {
     stopWorker();
-    clearGpuCache();
-    flushDeferredDeletes();
-    if (fallbackTex_.valid) C3D_TexDelete(&fallbackTex_.tex);
-    if (whiteTex_.valid) C3D_TexDelete(&whiteTex_.tex);
+    releaseAllGpuResources();
 }
 
-void TextureCache3DS::clearGpuCache() {
+void TextureCache3DS::releaseAllGpuResources() {
+    clearGpuCache(false);
+    if (fallbackTex_.valid) {
+        C3D_TexDelete(&fallbackTex_.tex);
+        fallbackTex_.valid = false;
+    }
+    if (whiteTex_.valid) {
+        C3D_TexDelete(&whiteTex_.tex);
+        whiteTex_.valid = false;
+    }
+}
+
+void TextureCache3DS::clearGpuCache(bool syncGpu) {
     pinnedFrameTex_.clear();
-    flushDeferredDeletes();
+    // Never block on GSP/GX sync during shutdown or HOME-menu exit (GSP rights are released to HOME Menu!).
+    if (syncGpu && !shutdown_) {
+        if (C3D_FrameBegin(0)) {
+            C3D_FrameEnd(0);
+        }
+    }
+    for (auto& t : deferredDeletes_) {
+        C3D_TexDelete(&t);
+    }
+    deferredDeletes_.clear();
     for (auto& kv : cache_) {
         if (kv.second.valid) C3D_TexDelete(&kv.second.tex);
     }
@@ -1460,7 +1531,11 @@ void TextureCache3DS::touchPlatformTex(const std::string& key, const std::string
 
 void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string& protectPlatformSlug, bool deferTexDelete) {
     const size_t targetFree = neededBytes + 256u * 1024u;
-    while (linearSpaceFree() < targetFree && !lruOrder_.empty()) {
+    size_t deferredFreedBytes = 0;
+    auto effectiveFree = [&]() -> size_t {
+        return linearSpaceFree() + deferredFreedBytes;
+    };
+    while (effectiveFree() < targetFree && !lruOrder_.empty()) {
         bool evicted = false;
         for (auto rit = lruOrder_.rbegin(); rit != lruOrder_.rend(); ++rit) {
             const std::string& victim = *rit;
@@ -1469,7 +1544,12 @@ void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string&
                 continue; // Never invalidate a CachedTexture* held by the active frame!
             }
             if (it != cache_.end()) {
-                if (it->second.valid) deleteOrDeferTex(it->second.tex, deferTexDelete);
+                if (it->second.valid) {
+                    if (deferTexDelete) {
+                        deferredFreedBytes += static_cast<size_t>(it->second.texWidth) * it->second.texHeight * 4u;
+                    }
+                    deleteOrDeferTex(it->second.tex, deferTexDelete);
+                }
                 cache_.erase(it);
             }
             lruMap_.erase(victim);
@@ -1479,9 +1559,9 @@ void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string&
         }
         if (!evicted) break;
     }
-    if (linearSpaceFree() < targetFree && !platformTexOrder_.empty()) {
+    if (effectiveFree() < targetFree && !platformTexOrder_.empty()) {
         const std::string protectSuffix = ":" + protectPlatformSlug;
-        while (linearSpaceFree() < targetFree && platformTexOrder_.size() > 4) {
+        while (effectiveFree() < targetFree && platformTexOrder_.size() > 4) {
             bool evicted = false;
             for (auto rit = platformTexOrder_.rbegin(); rit != platformTexOrder_.rend(); ++rit) {
                 const std::string& cand = *rit;
@@ -1492,7 +1572,12 @@ void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string&
                 auto it = platformTexCache_.find(cand);
                 if (it != platformTexCache_.end()) {
                     if (pinnedFrameTex_.count(&it->second) > 0) continue;
-                    if (it->second.valid) deleteOrDeferTex(it->second.tex, deferTexDelete);
+                    if (it->second.valid) {
+                        if (deferTexDelete) {
+                            deferredFreedBytes += static_cast<size_t>(it->second.texWidth) * it->second.texHeight * 4u;
+                        }
+                        deleteOrDeferTex(it->second.tex, deferTexDelete);
+                    }
                     platformTexCache_.erase(it);
                 }
                 platformTexOrder_.erase(std::next(rit).base());
@@ -1501,6 +1586,10 @@ void TextureCache3DS::evictForLinearSpace(size_t neededBytes, const std::string&
             }
             if (!evicted) break;
         }
+    }
+    // If immediate allocation still cannot fit without reclaiming deferred deletes, sync & flush now.
+    if (deferTexDelete && linearSpaceFree() < neededBytes && !deferredDeletes_.empty()) {
+        flushDeferredDeletes();
     }
 }
 
@@ -1605,6 +1694,10 @@ const CachedTexture* TextureCache3DS::getOrQueue(const std::string& url) {
 }
 
 void TextureCache3DS::pumpUploads() {
+    // Runs immediately after C3D_FrameBegin() succeeds (so PICA200 gxCmdQueueWait already completed!)
+    // Flush any deferred deletes first without waiting on an extra VBlank.
+    flushDeferredDeletes();
+
     // Upload up to 3 ready bitmaps per frame so SD-cached covers pop in instantly!
     for (int uploaded = 0; uploaded < 3; ++uploaded) {
         DecodedBitmap bmp;
@@ -2014,11 +2107,13 @@ void TextureCache3DS::workerThreadMain(void* arg) {
         std::string nextUrl;
         bool applyAuth = false;
         std::string authOrigin, authBearer, authCookie;
+        bool authInsecure = false;
         LightLock_Lock(&self->queueLock_);
         if (self->pendingAuthDirty_) {
             authOrigin = self->pendingAuthOrigin_;
             authBearer = self->pendingAuthBearer_;
             authCookie = self->pendingAuthCookie_;
+            authInsecure = self->pendingAuthInsecure_;
             self->pendingAuthDirty_ = false;
             applyAuth = true;
         }
@@ -2029,10 +2124,19 @@ void TextureCache3DS::workerThreadMain(void* arg) {
         }
         LightLock_Unlock(&self->queueLock_);
 
+        if (self->pendingHttpReset_) {
+            self->pendingHttpReset_ = false;
+            self->workerHttp_.closePersistentHandle();
+            if (!self->shutdown_ && !self->paused_) {
+                self->workerHttp_.clearAbort();
+            }
+        }
+
         if (applyAuth) {
             self->workerApi_.setOrigin(authOrigin);
             self->workerHttp_.setBearerToken(authBearer);
             self->workerHttp_.setSessionCookie(authCookie);
+            self->workerHttp_.setAllowInsecureTls(authInsecure);
         }
 
         if (nextUrl.empty()) {
@@ -2040,7 +2144,23 @@ void TextureCache3DS::workerThreadMain(void* arg) {
             continue;
         }
 
-        auto bmp = self->fetchAndDecode(nextUrl);
+        DecodedBitmap bmp;
+        bmp.url = nextUrl;
+        try {
+            bmp = self->fetchAndDecode(nextUrl);
+        } catch (const std::bad_alloc&) {
+            bmp.ok = false;
+            bmp.permanentFailure = false;
+        }
+        bool abortedByReset = false;
+        if (self->pendingHttpReset_) {
+            abortedByReset = true;
+            self->pendingHttpReset_ = false;
+            self->workerHttp_.closePersistentHandle();
+            if (!self->shutdown_ && !self->paused_) {
+                self->workerHttp_.clearAbort();
+            }
+        }
         LightLock_Lock(&self->queueLock_);
         self->activeWorkerUrl_.clear();
         if (bmp.ok) {
@@ -2048,6 +2168,11 @@ void TextureCache3DS::workerThreadMain(void* arg) {
             self->retryAfterMs_.erase(nextUrl);
             if (self->readyBitmaps_.size() < 8) {
                 self->readyBitmaps_.push_back(std::move(bmp));
+            }
+        } else if (abortedByReset) {
+            // Re-queue immediately with zero backoff after Wi-Fi/wake handle reset
+            if (!self->shutdown_ && !self->paused_) {
+                self->pendingUrls_.push_front(nextUrl);
             }
         } else {
             if (!self->shutdown_ && !self->paused_) {

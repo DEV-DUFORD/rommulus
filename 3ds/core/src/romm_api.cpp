@@ -139,6 +139,7 @@ ApiResult<DeviceAuthInitInfo> RommApiClient::initiateDeviceAuth(
     HttpRequest req;
     req.method = "POST";
     req.url = url;
+    req.omitAuth = true;
     req.headers["Content-Type"] = "application/json";
     req.body = json_api::buildDeviceAuthInitPayload(deviceName, clientDeviceIdentifier, kClientVersion);
     auto resp = http_.execute(req);
@@ -168,6 +169,7 @@ DeviceAuthPollResult RommApiClient::pollDeviceAuth(const std::string& deviceCode
     HttpRequest req;
     req.method = "POST";
     req.url = url;
+    req.omitAuth = true;
     req.headers["Content-Type"] = "application/json";
     req.body = nlohmann::json{{"device_code", deviceCode}}.dump();
     auto resp = http_.execute(req);
@@ -644,7 +646,24 @@ ApiResult<std::vector<uint8_t>> RommApiClient::downloadBinary(
     req.url = url;
     req.timeoutSeconds = timeoutSeconds;
     req.maxResponseBytes = maxResponseBytes;
-    req.omitAuth = (origin_.empty() || url.rfind(origin_, 0) != 0);
+    auto extractNormOrigin = [](const std::string& u) -> std::string {
+        size_t sp = u.find("://");
+        if (sp == std::string::npos) return {};
+        std::string scheme = u.substr(0, sp);
+        for (char& c : scheme) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        size_t hostStart = sp + 3;
+        size_t end = u.find_first_of("/?#", hostStart);
+        std::string auth = (end == std::string::npos) ? u.substr(hostStart) : u.substr(hostStart, end - hostStart);
+        for (char& c : auth) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (scheme == "http" && auth.size() > 3 && auth.compare(auth.size() - 3, 3, ":80") == 0) auth.erase(auth.size() - 3);
+        else if (scheme == "https" && auth.size() > 4 && auth.compare(auth.size() - 4, 4, ":443") == 0) auth.erase(auth.size() - 4);
+        if (auth.empty()) return {};
+        return scheme + "://" + auth;
+    };
+    const std::string normOrig = extractNormOrigin(origin_);
+    const std::string normUrl  = extractNormOrigin(url);
+    bool sameOrigin = (!normOrig.empty() && normOrig == normUrl);
+    req.omitAuth = !sameOrigin;
     auto resp = http_.execute(req);
     if (!resp.ok()) {
         return ApiResult<std::vector<uint8_t>>::fail("HTTP " + std::to_string(resp.statusCode), resp.statusCode, resp.statusCode == 401);

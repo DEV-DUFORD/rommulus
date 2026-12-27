@@ -847,8 +847,18 @@ jobs:
 
       - name: Smoke — AppImage starts and stays alive
         run: |
+          smoke_home="$(mktemp -d)"
+          trap 'rm -rf "$smoke_home"' EXIT
+          mkdir -p "$smoke_home/config" "$smoke_home/data" "$smoke_home/state" "$smoke_home/cache" "$smoke_home/run"
+          chmod 700 "$smoke_home/run"
           set +e
           VERSION="${ROMMULUS_VERSION#v}"
+          HOME="$smoke_home" \
+          XDG_CONFIG_HOME="$smoke_home/config" \
+          XDG_DATA_HOME="$smoke_home/data" \
+          XDG_STATE_HOME="$smoke_home/state" \
+          XDG_CACHE_HOME="$smoke_home/cache" \
+          XDG_RUNTIME_DIR="$smoke_home/run" \
           timeout 30 xvfb-run -a "dist/rommulus-${VERSION}-linux-x86_64.AppImage"
           rc=$?
           set -e
