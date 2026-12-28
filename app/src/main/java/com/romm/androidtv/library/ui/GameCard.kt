@@ -103,7 +103,7 @@ fun GameCard(
         with(LocalDensity.current) { DpSize(placedCover.width.toDp(), placedCover.height.toDp()) }
     } else {
         val height = (if (profile.usePortraitTouchLayout) 112.dp else 136.dp) / POSTER_SHAPE
-        DpSize(height * (coverShape(coverUrl) ?: POSTER_SHAPE), height)
+        DpSize(height * (rememberCoverShape(coverUrl) ?: POSTER_SHAPE), height)
     }
 
     Column(

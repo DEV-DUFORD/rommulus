@@ -2,6 +2,7 @@ package com.romm.androidtv.library.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -31,6 +32,11 @@ private val coverShapes = mutableStateMapOf<String, Float>()
 
 /** The shape of the card for the cover at [coverUrl], or null until [CoverImage] has loaded it. */
 internal fun coverShape(coverUrl: String?): Float? = coverUrl?.let { coverShapes[it] }
+
+/** [coverShape] for a single card, which is composed again only when its own cover becomes known. */
+@Composable
+internal fun rememberCoverShape(coverUrl: String?): Float? =
+    remember(coverUrl) { derivedStateOf { coverShape(coverUrl) } }.value
 
 /** The shape of the card for a cover of this size, or null if the size isn't known. */
 internal fun coverShape(width: Int, height: Int): Float? =

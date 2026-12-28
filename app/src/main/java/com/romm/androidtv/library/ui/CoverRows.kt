@@ -1,20 +1,28 @@
 package com.romm.androidtv.library.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 
 /** Covers at the start of a grid that stand for those not loaded yet. */
 private const val TYPICAL_COVERS = 12
 
 /** How much taller than a poster of the same area a row should be. Rows then come out at the size posters had. */
 private const val ROW_STRETCH = 1.1f
+
+private const val COVERS_UPDATE_MS = 150L
 
 /** Where a cover is in a grid, in pixels. [span] is its [width] with the space up to the next cover. */
 data class PlacedCover(val row: Int, val left: Int, val width: Int, val height: Int, val span: Int)
@@ -65,6 +73,9 @@ internal fun placeCovers(shapes: List<Float>, gridWidth: Int, spacing: Int, rowH
 /**
  * [placeCovers] for a grid [gridWidth] pixels wide, updated as covers become known. A row takes
  * about as much of the screen as one of posters that are [posterWidth] wide.
+ *
+ * Every update composes the whole grid again. While the user scrolls, the covers of a row load
+ * one after the other, so updates are [COVERS_UPDATE_MS] apart to take them together.
  */
 @Composable
 internal fun rememberPlacedCovers(
@@ -74,18 +85,25 @@ internal fun rememberPlacedCovers(
     posterWidth: Dp,
 ): List<PlacedCover> {
     val density = LocalDensity.current
-    val placed by remember(coverUrls, gridWidth, spacing, posterWidth, density) {
-        derivedStateOf {
-            val shapes = coverUrls.map(::coverShape)
-            val typical = typicalShape(shapes.take(TYPICAL_COVERS).filterNotNull())
-            with(density) {
-                placeCovers(
-                    shapes = shapes.map { it ?: typical },
-                    gridWidth = gridWidth,
-                    spacing = spacing.roundToPx(),
-                    rowHeight = ROW_STRETCH * posterWidth.toPx() / sqrt(POSTER_SHAPE * typical),
-                )
-            }
+    fun place(shapes: List<Float?>): List<PlacedCover> {
+        val typical = typicalShape(shapes.take(TYPICAL_COVERS).filterNotNull())
+        return with(density) {
+            placeCovers(
+                shapes = shapes.map { it ?: typical },
+                gridWidth = gridWidth,
+                spacing = spacing.roundToPx(),
+                rowHeight = ROW_STRETCH * posterWidth.toPx() / sqrt(POSTER_SHAPE * typical),
+            )
+        }
+    }
+
+    var placed by remember(coverUrls, gridWidth, spacing, posterWidth, density) {
+        mutableStateOf(Snapshot.withoutReadObservation { place(coverUrls.map(::coverShape)) })
+    }
+    LaunchedEffect(coverUrls, gridWidth, spacing, posterWidth, density) {
+        snapshotFlow { coverUrls.map(::coverShape) }.conflate().collect { shapes ->
+            placed = place(shapes)
+            delay(COVERS_UPDATE_MS)
         }
     }
     return placed
@@ -101,9 +119,10 @@ internal fun typicalShape(shapes: List<Float>): Float = shapes.sorted().getOrNul
  */
 internal fun positionalGridNeighbor(currentIndex: Int, placed: List<PlacedCover>, moveDown: Boolean): Int? {
     val current = placed.getOrNull(currentIndex) ?: return null
-    val row = current.row + if (moveDown) 1 else -1
-    return placed.indices
-        .filter { placed[it].row == row }
+    val step = if (moveDown) 1 else -1
+    return generateSequence(currentIndex + step) { it + step }
+        .takeWhile { it in placed.indices && abs(placed[it].row - current.row) <= 1 }
+        .filter { placed[it].row != current.row }
         .minByOrNull { abs(placed[it].middle - current.middle) }
 }
 

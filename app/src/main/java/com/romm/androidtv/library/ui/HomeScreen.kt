@@ -234,7 +234,7 @@ private fun LiveMultiplayerCard(
 
     Column(
         modifier = Modifier
-            .width(coverHeight * (coverShape(session.coverUrl) ?: POSTER_SHAPE))
+            .width(coverHeight * (rememberCoverShape(session.coverUrl) ?: POSTER_SHAPE))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
