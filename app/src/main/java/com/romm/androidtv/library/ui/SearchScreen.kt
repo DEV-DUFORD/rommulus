@@ -42,11 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,7 +53,6 @@ import com.romm.androidtv.library.SearchUiState
 import com.romm.androidtv.library.SearchViewModel
 import com.romm.androidtv.library.isPlatformNativelySupported
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
 
 /**
  * Full search screen for the native browsing UI (UI_REFACTOR.md section 4).
@@ -320,6 +315,7 @@ private fun SearchResultsGrid(
     LoadMoreOnScrollEnd(gridState = gridState, itemCount = roms.size, onLoadMore = onLoadMore)
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
+    val gridMover = remember { GridMover(focusScope) }
     val itemSpacing = if (compact) 12.dp else 16.dp
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -373,26 +369,8 @@ private fun SearchResultsGrid(
                     },
                     modifier = Modifier
                         .focusRequester(focusRequester)
-                        .onPreviewKeyEvent { event ->
-                            val moveDown = event.key == Key.DirectionDown
-                            val moveUp = event.key == Key.DirectionUp
-                            if (event.type != KeyEventType.KeyDown || (!moveDown && !moveUp)) {
-                                return@onPreviewKeyEvent false
-                            }
-                            val targetIndex = positionalGridNeighbor(
-                                currentIndex = itemIndex,
-                                placed = placedCovers,
-                                moveDown = moveDown,
-                            ) ?: return@onPreviewKeyEvent false
-                            focusScope.launch {
-                                if (gridState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
-                                    gridState.scrollToItem(targetIndex)
-                                    withFrameNanos { }
-                                    withFrameNanos { }
-                                }
-                                cardFocusRequesters[roms[targetIndex].id]?.requestFocus()
-                            }
-                            true
+                        .moveInGrid(gridMover, itemIndex, placedCovers, gridState) { index ->
+                            roms.getOrNull(index)?.let { cardFocusRequesters[it.id] }
                         },
                     onClick = { onGameSelected(rom.id) },
                 )

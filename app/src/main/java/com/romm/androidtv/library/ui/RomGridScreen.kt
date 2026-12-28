@@ -54,11 +54,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,7 +65,6 @@ import com.romm.androidtv.library.RomGridViewModel
 import com.romm.androidtv.library.SectionState
 import com.romm.androidtv.library.isPlatformNativelySupported
 import com.romm.androidtv.platform.currentDeviceProfile
-import kotlinx.coroutines.launch
 
 /**
  * Generic paginated ROM grid, used for both `PlatformDetailScreen` and
@@ -97,6 +92,7 @@ fun RomGridScreen(
     val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
+    val gridMover = remember { GridMover(focusScope) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
@@ -280,32 +276,8 @@ fun RomGridScreen(
                                     },
                                     modifier = Modifier
                                         .focusRequester(focusRequester)
-                                        .onPreviewKeyEvent { event ->
-                                            val moveDown = event.key == Key.DirectionDown
-                                            val moveUp = event.key == Key.DirectionUp
-                                            if (event.type != KeyEventType.KeyDown || (!moveDown && !moveUp)) {
-                                                return@onPreviewKeyEvent false
-                                            }
-                                            val targetIndex = positionalGridNeighbor(
-                                                currentIndex = itemIndex,
-                                                placed = placedCovers,
-                                                moveDown = moveDown,
-                                            ) ?: return@onPreviewKeyEvent false
-                                            focusScope.launch {
-                                                if (gridState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
-                                                    gridState.scrollToItem(targetIndex)
-                                                    withFrameNanos { }
-                                                    withFrameNanos { }
-                                                }
-                                                val targetRomId = section.data.getOrNull(targetIndex)?.id ?: return@launch
-                                                try {
-                                                    cardFocusRequesters[targetRomId]?.requestFocus()
-                                                } catch (_: IllegalStateException) {
-                                                    withFrameNanos { }
-                                                    runCatching { cardFocusRequesters[targetRomId]?.requestFocus() }
-                                                }
-                                            }
-                                            true
+                                        .moveInGrid(gridMover, itemIndex, placedCovers, gridState) { index ->
+                                            section.data.getOrNull(index)?.let { cardFocusRequesters[it.id] }
                                         },
                                     onClick = {
                                         if (selectionMode) {
