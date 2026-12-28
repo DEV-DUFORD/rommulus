@@ -386,6 +386,7 @@ private fun RomShelf(
                             title = rom.title,
                             subtitle = rom.platformDisplayName,
                             coverUrl = rom.coverUrl,
+                            smallCoverUrl = rom.smallCoverUrl,
                             modifier = Modifier.focusRequester(focusRequester),
                             onClick = {
                                 onCardClick(

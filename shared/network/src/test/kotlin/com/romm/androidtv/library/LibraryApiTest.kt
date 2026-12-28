@@ -134,8 +134,19 @@ class LibraryApiTest {
             assertThat(rom.title).isEqualTo("Live A Live")
             assertThat(rom.platformDisplayName).isEqualTo("Super Nintendo Entertainment System")
             assertThat(rom.coverUrl).isEqualTo("$origin/assets/romm/resources/roms/14/277/cover/big.png?ts=1")
+            assertThat(rom.smallCoverUrl).isEqualTo("$origin/assets/romm/resources/roms/14/277/cover/small.png?ts=1")
             assertThat(rom.lastPlayedIso).isEqualTo("2026-07-27T09:21:05+00:00")
             assertThat(rom.nowPlaying).isFalse
+        }
+
+        @Test
+        fun `a rom with only a small cover has no other small one`() {
+            val body = """{"items": [{"id": 1, "path_cover_small": "/cover/small.png"}], "total": 1}"""
+
+            val rom = LibraryApi.parseRomsPage(body, origin)!!.roms.single()
+
+            assertThat(rom.coverUrl).isEqualTo("$origin/cover/small.png")
+            assertThat(rom.smallCoverUrl).isNull()
         }
 
         @Test

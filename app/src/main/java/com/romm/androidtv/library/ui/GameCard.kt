@@ -26,6 +26,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -66,6 +67,8 @@ fun GameCard(
     isSelected: Boolean = false,
     isSelectable: Boolean = true,
     placedCover: PlacedCover? = null,
+    smallCoverUrl: String? = null,
+    atRest: State<Boolean>? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit = {},
 ) {
@@ -135,7 +138,12 @@ fun GameCard(
             contentAlignment = Alignment.Center,
         ) {
             if (coverUrl != null) {
-                CoverImage(coverUrl = coverUrl, contentDescription = title)
+                CoverImage(
+                    coverUrl = coverUrl,
+                    contentDescription = title,
+                    smallCoverUrl = smallCoverUrl,
+                    atRest = atRest,
+                )
             } else {
                 Icon(
                     imageVector = Icons.Filled.SportsEsports,

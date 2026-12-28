@@ -46,6 +46,8 @@ data class LibraryRom(
     /** ISO 8601 last-played timestamp for the current user, or null if never played. */
     val lastPlayedIso: String?,
     val nowPlaying: Boolean,
+    /** Absolute URL of a small version of the cover at [coverUrl], or null if RomM has none. */
+    val smallCoverUrl: String? = null,
 )
 
 /** One entry in a `GET /api/collections` listing, or the result of a collection mutation. */

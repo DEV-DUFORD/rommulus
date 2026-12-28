@@ -341,6 +341,7 @@ private fun SearchResultsGrid(
             onFocusRestored()
         }
 
+        val atRest = rememberAtRest(gridState)
         LazyVerticalGrid(
             state = gridState,
             // A column for every pixel, of which each cover spans as many as it needs.
@@ -360,6 +361,8 @@ private fun SearchResultsGrid(
                     title = rom.title,
                     subtitle = rom.platformDisplayName,
                     coverUrl = rom.coverUrl,
+                    smallCoverUrl = rom.smallCoverUrl,
+                    atRest = atRest,
                     placedCover = placedCovers[itemIndex],
                     isDownloaded = rom.id in downloadedRomIds,
                     downloadStatus = downloadQueue.statusFor(rom.id),

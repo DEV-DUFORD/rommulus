@@ -94,6 +94,7 @@ fun RomGridScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
+    val atRest = rememberAtRest(gridState)
     val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
@@ -264,6 +265,8 @@ fun RomGridScreen(
                                     title = rom.title,
                                     subtitle = rom.platformDisplayName,
                                     coverUrl = rom.coverUrl,
+                                    smallCoverUrl = rom.smallCoverUrl,
+                                    atRest = atRest,
                                     placedCover = placedCovers[itemIndex],
                                     isDownloaded = rom.id in downloadedRomIds,
                                     downloadStatus = downloadQueue.statusFor(rom.id),
