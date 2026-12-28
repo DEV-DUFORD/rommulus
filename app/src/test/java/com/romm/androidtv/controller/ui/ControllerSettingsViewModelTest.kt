@@ -5,6 +5,7 @@ import com.romm.androidtv.controller.config.BindingAddress
 import com.romm.androidtv.controller.config.BindingSlot
 import com.romm.androidtv.controller.config.ControlBindings
 import com.romm.androidtv.controller.config.PhysicalBinding
+import com.romm.androidtv.controller.config.StickDeadzones
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 
@@ -105,6 +106,33 @@ class ControllerSettingsViewModelTest {
             "Xbox Wireless Controller #1",
             "Xbox Wireless Controller #2",
             null,
+            null,
+        )
+    }
+
+    @Test
+    fun `each player sees the stick deadzones of their own controller`() {
+        val state = ControllerConfigUiState(
+            consoleName = "Console",
+            artworkResourceId = 0,
+            playerCount = 4,
+            connectedControllers = listOf(
+                ConnectedControllerInfo(18, "Xbox Wireless Controller", slotIndex = 0, unitKey = "a"),
+                ConnectedControllerInfo(19, "Xbox Wireless Controller", slotIndex = 1, unitKey = "b"),
+                ConnectedControllerInfo(20, "Xbox Wireless Controller", slotIndex = 2, unitKey = "c"),
+            ),
+            stickDeadzones = mapOf(
+                "a" to StickDeadzones(left = 40, right = 15),
+                "b" to StickDeadzones(left = 20, right = 25),
+            ),
+        )
+
+        val shown = (0..3).map { state.copy(selectedPlayerIndex = it).selectedStickDeadzones }
+
+        assertThat(shown).containsExactly(
+            StickDeadzones(left = 40, right = 15),
+            StickDeadzones(left = 20, right = 25),
+            StickDeadzones(),
             null,
         )
     }

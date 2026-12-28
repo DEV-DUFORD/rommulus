@@ -1450,8 +1450,8 @@ class MainActivity : ComponentActivity() {
                                                                 deviceId = deviceId,
                                                                 name = device?.name,
                                                                 slotIndex = slotIndex,
-                                                                reconnectKey = device?.let {
-                                                                    AndroidDeviceSignatureAdapter.from(it).reconnectKey
+                                                                unitKey = device?.let {
+                                                                    AndroidDeviceSignatureAdapter.from(it).unitKey
                                                                 },
                                                             )
                                                         }

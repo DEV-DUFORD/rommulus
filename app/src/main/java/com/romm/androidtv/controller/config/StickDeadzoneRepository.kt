@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Read/write access to the stick deadzones of each controller, by its reconnect key. */
+/** Read/write access to the stick deadzones of each controller, by its unit key. */
 class StickDeadzoneRepository(private val dao: StickDeadzoneDao) {
 
     private val writes = Mutex()

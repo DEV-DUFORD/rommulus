@@ -101,8 +101,8 @@ data class ConnectedControllerInfo(
     val deviceId: Int,
     val name: String?,
     val slotIndex: Int? = null,
-    /** What the controller is known by across reconnects, or null if that is unknown. */
-    val reconnectKey: String? = null,
+    /** What this one controller is known by, or null if that is unknown. */
+    val unitKey: String? = null,
 )
 
 internal fun playerControllerLabels(
@@ -172,7 +172,7 @@ data class ControllerConfigUiState(
     /** The selected player's stick deadzones, or null when that player has no controller. */
     val selectedStickDeadzones: StickDeadzones?
         get() = connectedControllers.firstOrNull { it.slotIndex == selectedPlayerIndex }
-            ?.reconnectKey
+            ?.unitKey
             ?.let { stickDeadzones[it] ?: StickDeadzones() }
 }
 

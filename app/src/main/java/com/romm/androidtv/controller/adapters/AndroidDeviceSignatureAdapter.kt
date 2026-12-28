@@ -21,7 +21,8 @@ object AndroidDeviceSignatureAdapter {
             descriptor = descriptor,
             vendorId = vid,
             productId = pid,
-            name = device.name
+            name = device.name,
+            unitKey = device.descriptor,
         )
     }
 }

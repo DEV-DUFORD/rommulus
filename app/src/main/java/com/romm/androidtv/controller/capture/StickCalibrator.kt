@@ -104,7 +104,7 @@ class StickCalibrator(private val scope: CoroutineScope) {
         sampled = false
         _state.value = StickCalibrationState(
             deviceId = deviceId,
-            controllerKey = AndroidDeviceSignatureAdapter.from(device).reconnectKey,
+            controllerKey = AndroidDeviceSignatureAdapter.from(device).unitKey,
             controllerName = device.name,
             sticks = axes.mapValues { (_, axes) ->
                 StickReading(flat = max(axes.x.flatFraction(device), axes.y.flatFraction(device)))

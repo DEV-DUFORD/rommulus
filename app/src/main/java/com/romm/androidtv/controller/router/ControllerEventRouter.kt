@@ -80,7 +80,7 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
     /** Preferred reconnect key per player port, retained across STOP/START cycles. */
     private var preferredSlotReconnectKeys: List<String?> = List(ControllerSlot.SLOT_COUNT) { null }
 
-    /** Chosen stick deadzones by the controller's reconnect key. */
+    /** Chosen stick deadzones by the controller's unit key. */
     private var stickDeadzones: Map<String, StickDeadzones> = emptyMap()
 
     private val virtualRemoteDeviceId = Int.MIN_VALUE
@@ -885,16 +885,16 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
     }
 
     /**
-     * Use the stick deadzones in [byReconnectKey] from now on, for the controllers connected and
+     * Use the stick deadzones in [byUnitKey] from now on, for the controllers connected and
      * any that connect later. A controller that is not in it uses the defaults.
      */
-    fun setStickDeadzones(byReconnectKey: Map<String, StickDeadzones>) {
-        stickDeadzones = byReconnectKey
+    fun setStickDeadzones(byUnitKey: Map<String, StickDeadzones>) {
+        stickDeadzones = byUnitKey
         deviceIdToSlotIndex.keys.toList().forEach(::rebuildSnapshotForDevice)
     }
 
     private fun stickDeadzonesOf(deviceId: Int): StickDeadzones =
-        deviceIdToSignature[deviceId]?.reconnectKey?.let(stickDeadzones::get) ?: StickDeadzones()
+        deviceIdToSignature[deviceId]?.unitKey?.let(stickDeadzones::get) ?: StickDeadzones()
 
     /**
      * Install [newMapping] on [slotIndex]: re-resolve the device's axis
