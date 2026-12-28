@@ -565,6 +565,7 @@ class MainActivity : ComponentActivity() {
         private const val LAUNCH_FADE_MS = 400
         private const val HOLD_BACK_TO_CANCEL_LAUNCH_MS = 600L
         private const val CANCEL_LAUNCH_HINT_DELAY_MS = 1_000L
+        private const val BYTES_PER_MEGABYTE = 1024L * 1024L
         private const val SERVER_REACHABILITY_INTERVAL_MS = 15_000L
         private const val STATE_SCREEN = "navigation.screen"
         private const val STATE_GAME_DETAIL_PARENT = "navigation.gameDetailParent"
@@ -1065,7 +1066,8 @@ class MainActivity : ComponentActivity() {
                                                         isAvailableOffline = remember(romId, cacheRefreshTick, downloadQueueState.completedVersion) {
                                                             contentCache.isRomPlayableOffline(romId)
                                                         },
-                                                        downloadStatus = downloadQueueState.statusFor(romId),
+                                                        downloadStatus = state?.takeIf { it.matchesScope(romId, it.sessionId) }?.download
+                                                            ?: downloadQueueState.statusFor(romId),
                                                         onDownload = { detail ->
                                                             downloadQueue.enqueue(
                                                                 com.romm.androidtv.library.RomDownloadRequest(
@@ -2026,9 +2028,21 @@ class MainActivity : ComponentActivity() {
         stagingJob = lifecycleScope.launch {
             try {
                 downloadQueue.awaitIfDownloadingOrCancelQueued(romId)
-                val outcome = romRepository.stageForLaunch(romId)
-                // The game is in place: what follows can't be cancelled.
-                state.isCancellable = false
+                var shownMegabytes = 0L
+                val outcome = romRepository.stageForLaunch(romId) { bytes, total ->
+                    // Called for every buffer read, and once with everything for a game that is
+                    // already here. Neither is worth a redraw.
+                    val megabytes = bytes / BYTES_PER_MEGABYTE
+                    if (megabytes != shownMegabytes && bytes != total) {
+                        shownMegabytes = megabytes
+                        runOnUiThread {
+                            if (state.isCancellable) {
+                                state.download = com.romm.androidtv.library.RomDownloadStatus.Downloading(bytes, total)
+                            }
+                        }
+                    }
+                }
+                state.finishDownload()
                 if (outcome is com.romm.androidtv.romm.StagingOutcome.Success) {
                     cacheRefreshTick++
                     // Keep the guard active through BIOS staging and save negotiation.
@@ -2047,7 +2061,7 @@ class MainActivity : ComponentActivity() {
                 throw e
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
-                    state.isCancellable = false
+                    state.finishDownload()
                     state.isStaging = false
                     state.errorMessage = "Launch preparation failed: ${t.message}"
                 }

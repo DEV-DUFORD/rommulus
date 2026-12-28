@@ -377,8 +377,20 @@ class RomRepositoryImplTest {
     }
 
     @Nested
-    @DisplayName("cancellation of a launch")
-    inner class Cancellation {
+    @DisplayName("progress and cancellation of a launch")
+    inner class ProgressAndCancellation {
+        @Test
+        fun `reports the bytes of a launch as they arrive`() {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(singleFileRomJson()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+            val reported = mutableListOf<Pair<Long, Long?>>()
+
+            runBlocking { repo().stageForLaunch(42) { bytes, total -> reported += bytes to total } }
+
+            assertThat(reported.first()).isEqualTo(0L to 12L)
+            assertThat(reported.last()).isEqualTo(12L to 12L)
+        }
+
         @Test
         fun `a launch cancelled during its download leaves no file behind`() {
             server.enqueue(MockResponse().setResponseCode(200).setBody(singleFileRomJson()))
@@ -391,7 +403,7 @@ class RomRepositoryImplTest {
             runBlocking {
                 val downloading = CompletableDeferred<Unit>()
                 val launch = launch(Dispatchers.Default) {
-                    repo(cache).downloadForOffline(42) { bytes, _ -> if (bytes > 0) downloading.complete(Unit) }
+                    repo(cache).stageForLaunch(42) { bytes, _ -> if (bytes > 0) downloading.complete(Unit) }
                     finished = true
                 }
                 downloading.await()

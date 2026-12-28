@@ -3,6 +3,7 @@ package com.romm.androidtv.library.ui
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
+import com.romm.androidtv.library.RomDownloadStatus
 import com.romm.androidtv.romm.SyncOperation
 
 /**
@@ -84,6 +85,21 @@ class SavePreLaunchState(
         get() = _isCancellableState.value
         set(value) { _isCancellableState.value = value }
 
+    /**
+     * Compose-observable progress of the game's download, or null when nothing is being
+     * downloaded for this launch. Mutations must occur on Main dispatcher.
+     */
+    private val _downloadState: MutableState<RomDownloadStatus.Downloading?> = mutableStateOf(null)
+    var download: RomDownloadStatus.Downloading?
+        get() = _downloadState.value
+        set(value) { _downloadState.value = value }
+
+    /** The game is in place: what follows can't be cancelled. */
+    fun finishDownload() {
+        isCancellable = false
+        download = null
+    }
+
     /** The resolved canonical entity after successful Keep Local/Keep Server. Null until set. */
     private var _resolvedEntity: com.romm.androidtv.romm.save.SaveReplicaEntity? = null
     var resolvedEntity: com.romm.androidtv.romm.save.SaveReplicaEntity?
@@ -111,7 +127,7 @@ class SavePreLaunchState(
         errorMessage = null
         isResolving = false
         isStaging = false
-        isCancellable = false
+        finishDownload()
         isAuthExpired = false
         resolvedEntity = null
     }
