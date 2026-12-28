@@ -495,4 +495,22 @@ class SavePreLaunchStateTest {
             assertThat(state.hasOverlay).isTrue()
         }
     }
+
+    @Nested
+    @DisplayName("Cancelling a launch")
+    inner class Cancelling {
+
+        @Test
+        fun `a launch can't be cancelled unless it says so`() {
+            assertThat(SavePreLaunchState(romId = 42).isCancellable).isFalse()
+        }
+
+        @Test
+        fun `clear resets isCancellable`() {
+            val state = SavePreLaunchState(romId = 42)
+            state.isCancellable = true
+            state.clear()
+            assertThat(state.isCancellable).isFalse()
+        }
+    }
 }

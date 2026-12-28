@@ -74,6 +74,16 @@ class SavePreLaunchState(
         get() = _isStagingState.value
         set(value) { _isStagingState.value = value }
 
+    /**
+     * Compose-observable: the user can cancel the launch. Only while the game is being
+     * fetched, because syncing its save afterwards must not be cut short.
+     * Mutations must occur on Main dispatcher.
+     */
+    private val _isCancellableState: MutableState<Boolean> = mutableStateOf(false)
+    var isCancellable: Boolean
+        get() = _isCancellableState.value
+        set(value) { _isCancellableState.value = value }
+
     /** The resolved canonical entity after successful Keep Local/Keep Server. Null until set. */
     private var _resolvedEntity: com.romm.androidtv.romm.save.SaveReplicaEntity? = null
     var resolvedEntity: com.romm.androidtv.romm.save.SaveReplicaEntity?
@@ -101,6 +111,7 @@ class SavePreLaunchState(
         errorMessage = null
         isResolving = false
         isStaging = false
+        isCancellable = false
         isAuthExpired = false
         resolvedEntity = null
     }

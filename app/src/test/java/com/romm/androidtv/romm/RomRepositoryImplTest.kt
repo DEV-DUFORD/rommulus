@@ -5,6 +5,10 @@ import com.romm.androidtv.cache.CacheDatabase
 import com.romm.androidtv.cache.ContentCache
 import com.romm.androidtv.config.FakeSharedPreferences
 import com.romm.androidtv.emulation.model.sha256Hex
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -19,6 +23,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -368,6 +373,33 @@ class RomRepositoryImplTest {
             }
 
             assertThat(outcome).isEqualTo(StagingOutcome.NoApprovedCore("ps2"))
+        }
+    }
+
+    @Nested
+    @DisplayName("cancellation of a launch")
+    inner class Cancellation {
+        @Test
+        fun `a launch cancelled during its download leaves no file behind`() {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(singleFileRomJson()))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("hello world!").throttleBody(4, 200, TimeUnit.MILLISECONDS),
+            )
+            val cache = newCache()
+            var finished = false
+
+            runBlocking {
+                val downloading = CompletableDeferred<Unit>()
+                val launch = launch(Dispatchers.Default) {
+                    repo(cache).downloadForOffline(42) { bytes, _ -> if (bytes > 0) downloading.complete(Unit) }
+                    finished = true
+                }
+                downloading.await()
+                launch.cancelAndJoin()
+            }
+
+            assertThat(finished).isFalse()
+            assertThat(cache.contentDir(com.romm.androidtv.cache.CacheEntryKind.ROM).listFiles().orEmpty()).isEmpty()
         }
     }
 
