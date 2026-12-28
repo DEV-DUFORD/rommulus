@@ -44,10 +44,7 @@ public:
 
     // Call before every retro_run(). Emulation thread only.
     void beforeFrame() {
-        if (callbacks_.get_num_images == nullptr || callbacks_.get_image_index == nullptr ||
-            callbacks_.set_image_index == nullptr || callbacks_.set_eject_state == nullptr) {
-            return;
-        }
+        if (!hasCallbacks()) return;
         if (framesUntilClosed_ > 0 && --framesUntilClosed_ == 0) {
             callbacks_.set_eject_state(false);
         }
@@ -58,7 +55,38 @@ public:
         index_.store(callbacks_.get_image_index());
     }
 
+    // Puts the disc at index (from 0) in and closes the tray, both at once: the
+    // game doesn't notice, because it is about to be replaced by a state that
+    // was saved with that disc in. False if the disc can't be read. Emulation
+    // thread only.
+    bool insertForState(unsigned index) {
+        if (!hasCallbacks()) return index == 0;
+        requested_.store(-1);
+        framesUntilClosed_ = 0;
+        const unsigned previous = callbacks_.get_image_index();
+        if (index == previous) return true;
+        if (index >= callbacks_.get_num_images() || !callbacks_.set_eject_state(true)) return false;
+        const bool inserted = callbacks_.set_image_index(index);
+        if (!inserted) callbacks_.set_image_index(previous);
+        callbacks_.set_eject_state(false);
+        index_.store(callbacks_.get_image_index());
+        return inserted;
+    }
+
+    // Call once a state was loaded. One that was saved with the tray open would
+    // leave it open otherwise. Emulation thread only.
+    void afterStateLoaded() {
+        if (callbacks_.get_eject_state != nullptr && callbacks_.get_eject_state()) {
+            framesUntilClosed_ = kOpenFrames;
+        }
+    }
+
 private:
+    bool hasCallbacks() const {
+        return callbacks_.get_num_images != nullptr && callbacks_.get_image_index != nullptr &&
+               callbacks_.set_image_index != nullptr && callbacks_.set_eject_state != nullptr;
+    }
+
     void change(unsigned requested) {
         const unsigned previous = callbacks_.get_image_index();
         if (requested == previous || !callbacks_.set_eject_state(true)) return;

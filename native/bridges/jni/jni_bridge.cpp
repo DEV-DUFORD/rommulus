@@ -13,6 +13,8 @@
 #include <string>
 #include <memory>
 #include <chrono>
+#include <utility>
+#include <vector>
 
 #include "emulation_session.h"
 
@@ -278,6 +280,37 @@ Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeRestoreSta
         JNIEnv* env, jobject /*thiz*/, jstring statePath) {
     if (g_session == nullptr) return JNI_FALSE;
     return g_session->restoreState(jstringToStd(env, statePath)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeGetCoreIdentity(
+        JNIEnv* env, jobject /*thiz*/) {
+    return env->NewStringUTF(g_session == nullptr ? "" : g_session->coreIdentity().c_str());
+}
+
+extern "C"
+JNIEXPORT jbyteArray JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeSaveState(
+        JNIEnv* env, jobject /*thiz*/) {
+    std::vector<uint8_t> state;
+    if (g_session == nullptr || !g_session->saveState(state)) return nullptr;
+    const auto size = static_cast<jsize>(state.size());
+    jbyteArray result = env->NewByteArray(size);
+    if (result == nullptr) return nullptr;
+    env->SetByteArrayRegion(result, 0, size, reinterpret_cast<const jbyte*>(state.data()));
+    return result;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeLoadState(
+        JNIEnv* env, jobject /*thiz*/, jbyteArray state, jint disc) {
+    if (g_session == nullptr || state == nullptr || disc < 0) return JNI_FALSE;
+    std::vector<uint8_t> bytes(static_cast<size_t>(env->GetArrayLength(state)));
+    env->GetByteArrayRegion(
+        state, 0, static_cast<jsize>(bytes.size()), reinterpret_cast<jbyte*>(bytes.data()));
+    return g_session->loadState(std::move(bytes), static_cast<unsigned>(disc)) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C"

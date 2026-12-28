@@ -109,6 +109,7 @@
     <!-- Pause Menu -->
     <string name="pause_menu_paused">Paused</string>
     <string name="pause_menu_resume">Resume</string>
+    <string name="pause_menu_save_states">Save States</string>
     <string name="pause_menu_change_disc">Change Disc</string>
     <string name="pause_menu_video_options">Video Options</string>
     <string name="pause_menu_controller_settings">Controller Settings</string>
@@ -117,6 +118,23 @@
     <string name="pause_menu_touch_control_haptics">Touch Control Vibration</string>
     <string name="pause_menu_on_screen_controller_settings">On-Screen Controller Settings</string>
     <string name="pause_menu_quit">Quit</string>
+
+    <!-- Save States Dialog -->
+    <string name="save_states_slot">Slot %1$d</string>
+    <string name="save_states_empty">Empty</string>
+    <string name="save_states_other_version">%1$s, from another version of the emulator. It can\'t be loaded.</string>
+    <string name="save_states_save">Save</string>
+    <string name="save_states_load">Load</string>
+    <string name="save_states_undo_load">Undo Load (back to %1$s)</string>
+    <string name="save_states_saving">Saving…</string>
+    <string name="save_states_saved">Saved to slot %1$d.</string>
+    <string name="save_states_save_failed">The game couldn\'t be saved. Check that there is free space, then try again.</string>
+    <string name="save_states_loading">Loading…</string>
+    <string name="save_states_load_failed">The state couldn\'t be loaded. The game is where it was.</string>
+    <string name="save_states_replace_title">Replace slot %1$d?</string>
+    <string name="save_states_replace_text">The state from %1$s will be gone.</string>
+    <string name="save_states_replace">Replace</string>
+    <string name="save_states_keep">Keep It</string>
 
     <!-- Disc Dialog -->
     <string name="disc_dialog_disc">Disc %1$d</string>

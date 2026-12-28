@@ -17,15 +17,17 @@ struct FakeCore {
     unsigned count = 0;
     unsigned index = 0;
     unsigned unreadable = ~0u;
+    bool trayOpen = false;
     std::vector<std::string> calls;
 };
 FakeCore g_core;
 
 bool setEjectState(bool ejected) {
     g_core.calls.push_back(ejected ? "open" : "close");
+    g_core.trayOpen = ejected;
     return true;
 }
-bool getEjectState() { return false; }
+bool getEjectState() { return g_core.trayOpen; }
 unsigned getImageIndex() { return g_core.index; }
 bool setImageIndex(unsigned index) {
     g_core.calls.push_back("disc " + std::to_string(index));
@@ -55,6 +57,45 @@ using Calls = std::vector<std::string>;
 
 int main() {
     const auto callbacks = fakeInterface();
+
+    // The disc of a state goes in at once, with the tray closed after it. The
+    // one that is in already is left alone.
+    {
+        g_core = FakeCore{};
+        g_core.count = 2;
+        DiscTray tray;
+        CHECK(tray.insertForState(0));
+        CHECK(!tray.insertForState(1));
+        tray.setInterface(&callbacks);
+        CHECK(tray.insertForState(0));
+        CHECK(!tray.insertForState(2));
+        CHECK(g_core.calls.empty());
+        CHECK(tray.insertForState(1));
+        CHECK((g_core.calls == Calls{"open", "disc 1", "close"}));
+        runFrames(tray, DiscTray::kOpenFrames * 2);
+        CHECK_EQ(g_core.calls.size(), 3u);
+        CHECK_EQ(tray.index(), 1u);
+
+        g_core.calls.clear();
+        g_core.unreadable = 0;
+        CHECK(!tray.insertForState(0));
+        CHECK((g_core.calls == Calls{"open", "disc 0", "disc 1", "close"}));
+    }
+
+    // A state that was saved with the tray open gets it closed.
+    {
+        g_core = FakeCore{};
+        g_core.count = 2;
+        DiscTray tray;
+        tray.setInterface(&callbacks);
+        tray.afterStateLoaded();
+        runFrames(tray, DiscTray::kOpenFrames * 2);
+        CHECK(g_core.calls.empty());
+        g_core.trayOpen = true;
+        tray.afterStateLoaded();
+        runFrames(tray, DiscTray::kOpenFrames);
+        CHECK((g_core.calls == Calls{"close"}));
+    }
 
     // A core without discs: nothing to change, and nothing is called.
     {

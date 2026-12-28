@@ -6,6 +6,7 @@
 
 #include <native/engine/LogSink.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -263,6 +264,7 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
     // Fibers (e.g. mupen64plus_next) bind their main coroutine to the thread
     // that runs retro_load_game(); running retro_run() on a different thread
     // crashes in SwitchToFiber on Windows.
+    frameTasks_.open();
     thread_ = std::thread(&EmulationSession::emulationThreadMain, this, std::move(initParams));
 
     bool loadedOk = false;
@@ -276,6 +278,7 @@ bool EmulationSession::start(const std::string& corePath, const std::string& sys
         if (thread_.joinable()) {
             thread_.join();
         }
+        frameTasks_.close();
         core_.unload();
         state_ = SessionState::kUninitialized;
         return false;
@@ -407,6 +410,7 @@ void EmulationSession::emulationThreadMain(CoreInitParams params) {
     bool contextCreated = false;
     bool contextReleasedForPause = false;
     runLoop(contextCreated, contextReleasedForPause);
+    frameTasks_.close();
 
     // Wait for stop() before unloading the core so a core-requested shutdown
     // still lets the host checkpoint SRAM before retro_unload_game().
@@ -503,9 +507,17 @@ void EmulationSession::runLoop(bool& contextCreatedOut, bool& contextReleasedFor
                 coreContextInitialized = true;
             }
             if (!romm::gl::context().hasSurface()) {
+                // The core may draw in a task, and there is nothing to draw to.
+                frameTasks_.refuseWaiting();
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 continue;
             }
+        }
+
+        if (contextReleasedForPause) {
+            frameTasks_.refuseWaiting();
+        } else {
+            frameTasks_.runWaiting();
         }
 
         if (paused_.load()) {
@@ -648,6 +660,7 @@ void EmulationSession::stop() {
     if (thread_.joinable()) {
         thread_.join();
     }
+    frameTasks_.close();
 
     // The producer (emulation thread) is now guaranteed stopped, so it's
     // safe to close the audio stream (the sink's stop() blocks until the
@@ -780,18 +793,7 @@ bool EmulationSession::restoreSaveRam(const std::string& savePath) {
 
 bool EmulationSession::checkpointState(const std::string& statePath) {
     std::vector<uint8_t> payload;
-    {
-        std::lock_guard<std::mutex> lock(coreExecutionMutex_);
-        if (!core_.isLoaded()) return false;
-        const CoreFunctions& fns = core_.functions();
-        const size_t size = fns.retro_serialize_size();
-        if (size == 0) return false;
-        payload.resize(size);
-        if (!fns.retro_serialize(payload.data(), payload.size())) {
-            LOGE("checkpointState: core serialization failed");
-            return false;
-        }
-    }
+    if (!saveState(payload)) return false;
 
     std::vector<uint8_t> encoded;
     if (!encodeSerializedState(coreIdentity_, payload, encoded)) return false;
@@ -818,6 +820,42 @@ bool EmulationSession::restoreState(const std::string& statePath) {
         return false;
     }
     return true;
+}
+
+bool EmulationSession::saveState(std::vector<uint8_t>& state) {
+    return frameTasks_.run([&] {
+        std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+        const CoreFunctions& fns = core_.functions();
+        const size_t size = fns.retro_serialize_size();
+        if (size == 0) return false;
+        state.assign(size, 0);
+        if (!fns.retro_serialize(state.data(), state.size())) {
+            LOGE("saveState: core serialization failed");
+            return false;
+        }
+        return true;
+    });
+}
+
+bool EmulationSession::loadState(std::vector<uint8_t> state, unsigned disc) {
+    return frameTasks_.run([&] {
+        std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+        const CoreFunctions& fns = core_.functions();
+        if (!environment_.discTray().insertForState(disc)) {
+            LOGE("loadState: disc %u can't be put in", disc);
+            return false;
+        }
+        // Some cores read as much as they would write now, whatever size they
+        // are told, and that can be more than when the state was saved.
+        const size_t size = state.size();
+        state.resize(std::max(size, fns.retro_serialize_size()));
+        if (!fns.retro_unserialize(state.data(), size)) {
+            LOGE("loadState: core unserialize failed");
+            return false;
+        }
+        environment_.discTray().afterStateLoaded();
+        return true;
+    });
 }
 
 void EmulationSession::configureAutosave(const std::string& savePath,
