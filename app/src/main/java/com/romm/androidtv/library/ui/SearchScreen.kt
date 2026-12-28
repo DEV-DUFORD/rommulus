@@ -29,13 +29,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -390,19 +388,5 @@ private fun SearchResultsGrid(
                 )
             }
         }
-    }
-}
-
-/** Fires [onLoadMore] once the user has scrolled within a few rows of the end. */
-@Composable
-private fun LoadMoreOnScrollEnd(gridState: LazyGridState, itemCount: Int, onLoadMore: () -> Unit) {
-    val shouldLoadMore by remember(itemCount) {
-        derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            itemCount > 0 && lastVisible >= itemCount - 6
-        }
-    }
-    LaunchedEffect(gridState, itemCount) {
-        snapshotFlow { shouldLoadMore }.collect { if (it) onLoadMore() }
     }
 }
