@@ -26,6 +26,13 @@ interface LibraryRepository {
     /** Full detail for `GameDetailScreen`. */
     suspend fun fetchRomDetail(romId: Long): LibraryResult<RomDetail>
 
+    /**
+     * The filter choices available on one platform, for the platform screen's filter dialog.
+     * Defaults to "no choices" so repositories that predate filters keep working unchanged.
+     */
+    suspend fun fetchFilterOptions(platformId: Long): LibraryResult<RomFilterOptions> =
+        LibraryResult.Success(RomFilterOptions())
+
     /** Owned-writable collections (filters server list by authenticated username). */
     suspend fun fetchOwnedWritableCollections(): LibraryResult<List<CollectionSummary>> =
         LibraryResult.Failure(RommApiError.SERVER_ERROR)
@@ -77,6 +84,14 @@ class LibraryRepositoryImpl(
             is RomDetailResult.Failure -> LibraryResult.Failure(result.error, result.httpCode)
         }
     }
+
+    override suspend fun fetchFilterOptions(platformId: Long): LibraryResult<RomFilterOptions> =
+        withContext(Dispatchers.IO) {
+            when (val result = LibraryApi.fetchFilterValues(client, originProvider(), platformId)) {
+                is FilterOptionsResult.Success -> LibraryResult.Success(result.options)
+                is FilterOptionsResult.Failure -> LibraryResult.Failure(result.error, result.httpCode)
+            }
+        }
 
     override suspend fun fetchPlatforms(): LibraryResult<List<PlatformSummary>> = withContext(Dispatchers.IO) {
         when (val result = LibraryApi.fetchPlatforms(client, originProvider())) {

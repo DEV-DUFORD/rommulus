@@ -37,3 +37,17 @@ data class RomGridUiState(
      */
     val rawFetchedCount: Int = 0,
 )
+
+/**
+ * Search box and filter state shown above a platform's ROM grid. Kept apart from
+ * [RomGridUiState] because the grid state is replaced wholesale on every refresh, while
+ * the text the user is typing must never be reset by a response that arrives mid-edit.
+ */
+data class RomGridFilterUiState(
+    /** Search box content exactly as typed, including leading/trailing spaces. */
+    val searchText: String = "",
+    /** The filters the grid is currently loaded with (search term trimmed and debounced). */
+    val filters: RomFilters = RomFilters(),
+    /** Filter choices for the dialog; null until the dialog first asks for them. */
+    val options: SectionState<RomFilterOptions>? = null,
+)

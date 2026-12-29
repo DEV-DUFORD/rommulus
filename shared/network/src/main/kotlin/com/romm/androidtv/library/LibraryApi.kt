@@ -55,6 +55,11 @@ sealed interface RomDetailResult {
     data class Failure(val error: RommApiError, val httpCode: Int? = null) : RomDetailResult
 }
 
+sealed interface FilterOptionsResult {
+    data class Success(val options: RomFilterOptions) : FilterOptionsResult
+    data class Failure(val error: RommApiError, val httpCode: Int? = null) : FilterOptionsResult
+}
+
 sealed interface CollectionMutationResult {
     data class Success(val collection: CollectionSummary) : CollectionMutationResult
     data class Failure(val error: RommApiError, val httpCode: Int?) : CollectionMutationResult
@@ -74,8 +79,11 @@ sealed interface RomQuery {
     /** `search_term=<query>` (not yet surfaced in the UI; reserved for a future search screen). */
     data class Search(val term: String) : RomQuery
 
-    /** `platform_ids=<id>` — powers `PlatformDetailScreen`. */
-    data class ByPlatform(val platformId: Long) : RomQuery
+    /**
+     * `platform_ids=<id>` — powers `PlatformDetailScreen`. [filters] adds the screen's
+     * search term, sort order and metadata filters (all optional, see [RomFilters]).
+     */
+    data class ByPlatform(val platformId: Long, val filters: RomFilters = RomFilters()) : RomQuery
 
     /** `collection_id=<id>` — powers `CollectionDetailScreen`. Verified live: distinct from the `collections`/`collection_ids` filters, which mean something else. */
     data class ByCollection(val collectionId: Long) : RomQuery
@@ -115,6 +123,20 @@ internal data class LibraryRomJson(
 internal data class RomsPageJson(
     val items: List<LibraryRomJson>? = null,
     val total: Int = 0,
+)
+
+/** `GET /api/roms/filter-values` — only the lists the filter dialog offers are modeled. */
+@JsonClass(generateAdapter = false)
+internal data class FilterValuesJson(
+    val genres: List<String?>? = null,
+    val developers: List<String?>? = null,
+    val publishers: List<String?>? = null,
+    val franchises: List<String?>? = null,
+    val game_modes: List<String?>? = null,
+    val player_counts: List<String?>? = null,
+    val age_ratings: List<String?>? = null,
+    val regions: List<String?>? = null,
+    val languages: List<String?>? = null,
 )
 
 @JsonClass(generateAdapter = false)
@@ -196,6 +218,7 @@ object LibraryApi {
     private val collectionListAdapter = moshi.adapter<List<CollectionJson>>()
     private val collectionAdapter = moshi.adapter<CollectionJson>()
     private val romDetailAdapter = moshi.adapter<RomDetailJson>()
+    private val filterValuesAdapter = moshi.adapter<FilterValuesJson>()
 
     // ---- Pure JSON parsing (unit-testable without a live server) ----
 
@@ -448,6 +471,7 @@ object LibraryApi {
             }
             is RomQuery.ByPlatform -> {
                 builder.addQueryParameter("platform_ids", query.platformId.toString())
+                appendFilters(builder, query.filters)
             }
             is RomQuery.ByCollection -> {
                 builder.addQueryParameter("collection_id", query.collectionId.toString())
@@ -464,6 +488,92 @@ object LibraryApi {
             }
         } catch (e: IOException) {
             RomListResult.Failure(classifyIOException(e))
+        }
+    }
+
+    /**
+     * Adds a platform grid's search term, sort order and filters to a `GET /api/roms` URL.
+     * The default [RomFilters] adds nothing. Multi-value filters are sent the way RomM
+     * expects them, as one repeated query parameter per value.
+     */
+    private fun appendFilters(builder: HttpUrl.Builder, filters: RomFilters) {
+        filters.searchTerm.trim().takeIf { it.isNotEmpty() }?.let { builder.addQueryParameter("search_term", it) }
+        filters.sort.orderBy?.let {
+            builder.addQueryParameter("order_by", it)
+            builder.addQueryParameter("order_dir", if (filters.sort.descending) "desc" else "asc")
+        }
+        fun addAll(name: String, values: Set<String>) = values.forEach { builder.addQueryParameter(name, it) }
+        addAll("genres", filters.genres)
+        addAll("developers", filters.developers)
+        addAll("publishers", filters.publishers)
+        addAll("franchises", filters.franchises)
+        addAll("game_modes", filters.gameModes)
+        addAll("player_counts", filters.playerCounts)
+        addAll("age_ratings", filters.ageRatings)
+        addAll("regions", filters.regions)
+        addAll("languages", filters.languages)
+        filters.releaseYearMin?.let { builder.addQueryParameter("release_year_min", it.toString()) }
+        filters.releaseYearMax?.let { builder.addQueryParameter("release_year_max", it.toString()) }
+        filters.minRating?.let { builder.addQueryParameter("average_rating_min", it.toString()) }
+        if (filters.favoritesOnly) builder.addQueryParameter("favorite", "true")
+        if (filters.achievementsOnly) builder.addQueryParameter("has_ra", "true")
+    }
+
+    /**
+     * Parses a `GET /api/roms/filter-values` body. Blank entries are dropped and each list
+     * is de-duplicated and sorted case-insensitively, so the dialog can use the values as
+     * list keys and show them in a stable order whatever order the server returned.
+     */
+    fun parseFilterValues(body: String): RomFilterOptions? {
+        return try {
+            val json = filterValuesAdapter.fromJson(body.trim()) ?: return null
+            fun clean(values: List<String?>?): List<String> = values.orEmpty()
+                .mapNotNull { it?.trim()?.takeIf { value -> value.isNotEmpty() } }
+                .distinct()
+                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            RomFilterOptions(
+                genres = clean(json.genres),
+                developers = clean(json.developers),
+                publishers = clean(json.publishers),
+                franchises = clean(json.franchises),
+                gameModes = clean(json.game_modes),
+                playerCounts = clean(json.player_counts),
+                ageRatings = clean(json.age_ratings),
+                regions = clean(json.regions),
+                languages = clean(json.languages),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * `GET /api/roms/filter-values?platform_ids=<id>` — the filter choices that exist on one
+     * platform. Sent with the same `group_by_meta_id=true` as [fetchRoms] so the values
+     * describe the grid the user is actually looking at.
+     */
+    fun fetchFilterValues(client: OkHttpClient, origin: String, platformId: Long): FilterOptionsResult {
+        if (origin.isBlank()) return FilterOptionsResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+        val url = originUrl(origin)?.newBuilder()
+            ?.addPathSegment("api")
+            ?.addPathSegment("roms")
+            ?.addPathSegment("filter-values")
+            ?.addQueryParameter("platform_ids", platformId.toString())
+            ?.addQueryParameter("group_by_meta_id", "true")
+            ?.build()
+            ?: return FilterOptionsResult.Failure(RommApiError.ORIGIN_NOT_CONFIGURED)
+
+        val request = Request.Builder().url(url).get().build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                classifyResponse(response)?.let { return FilterOptionsResult.Failure(it, response.code) }
+                val body = response.body?.string()
+                val options = body?.let { parseFilterValues(it) }
+                if (options == null) FilterOptionsResult.Failure(RommApiError.PARSE_ERROR, response.code)
+                else FilterOptionsResult.Success(options)
+            }
+        } catch (e: IOException) {
+            FilterOptionsResult.Failure(classifyIOException(e))
         }
     }
 
