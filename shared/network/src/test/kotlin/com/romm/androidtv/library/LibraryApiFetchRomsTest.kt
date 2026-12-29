@@ -175,4 +175,187 @@ class LibraryApiFetchRomsTest {
         assertThat(recorded.path).doesNotContain("platform_ids")
         assertThat(recorded.path).doesNotContain("collection_id")
     }
+
+    // ---- Platform search, sort and filters ----
+
+    private val emptyPage = """{"items": [], "total": 0}"""
+
+    @Test
+    fun `ByPlatform with default filters sends nothing beyond platform_ids`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(emptyPage))
+
+        LibraryApi.fetchRoms(client, origin(), RomQuery.ByPlatform(platformId = 7, filters = RomFilters()))
+
+        val url = server.takeRequest().requestUrl!!
+        assertThat(url.queryParameterNames).containsExactlyInAnyOrder(
+            "with_char_index",
+            "with_filter_values",
+            "with_rom_id_index",
+            "group_by_meta_id",
+            "limit",
+            "offset",
+            "platform_ids",
+        )
+    }
+
+    @Test
+    fun `ByPlatform search term is sent together with platform_ids`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(emptyPage))
+
+        LibraryApi.fetchRoms(
+            client,
+            origin(),
+            RomQuery.ByPlatform(platformId = 7, filters = RomFilters(searchTerm = "  super mario ")),
+        )
+
+        val url = server.takeRequest().requestUrl!!
+        assertThat(url.queryParameter("platform_ids")).isEqualTo("7")
+        assertThat(url.queryParameter("search_term")).isEqualTo("super mario")
+        // No explicit order_by, so the server ranks search results by relevance.
+        assertThat(url.queryParameterNames).doesNotContain("order_by", "order_dir")
+    }
+
+    @Test
+    fun `ByPlatform sort order sends order_by and order_dir`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(emptyPage))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(emptyPage))
+
+        LibraryApi.fetchRoms(
+            client,
+            origin(),
+            RomQuery.ByPlatform(7, RomFilters(sort = RomSortOrder.RELEASE_NEWEST)),
+        )
+        LibraryApi.fetchRoms(
+            client,
+            origin(),
+            RomQuery.ByPlatform(7, RomFilters(sort = RomSortOrder.RELEASE_OLDEST)),
+        )
+
+        val newest = server.takeRequest().requestUrl!!
+        assertThat(newest.queryParameter("order_by")).isEqualTo("first_release_date")
+        assertThat(newest.queryParameter("order_dir")).isEqualTo("desc")
+        val oldest = server.takeRequest().requestUrl!!
+        assertThat(oldest.queryParameter("order_by")).isEqualTo("first_release_date")
+        assertThat(oldest.queryParameter("order_dir")).isEqualTo("asc")
+    }
+
+    @Test
+    fun `ByPlatform multi-value filters repeat the parameter once per value`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(emptyPage))
+
+        LibraryApi.fetchRoms(
+            client,
+            origin(),
+            RomQuery.ByPlatform(
+                platformId = 7,
+                filters = RomFilters(
+                    genres = setOf("Platform", "Role-playing (RPG)"),
+                    developers = setOf("Nintendo EAD"),
+                    publishers = setOf("Capcom"),
+                    franchises = setOf("Mega Man"),
+                    gameModes = setOf("Co-operative"),
+                    playerCounts = setOf("2"),
+                    ageRatings = setOf("E"),
+                    regions = setOf("USA"),
+                    languages = setOf("En"),
+                ),
+            ),
+        )
+
+        val url = server.takeRequest().requestUrl!!
+        assertThat(url.queryParameterValues("genres")).containsExactly("Platform", "Role-playing (RPG)")
+        assertThat(url.queryParameterValues("developers")).containsExactly("Nintendo EAD")
+        assertThat(url.queryParameterValues("publishers")).containsExactly("Capcom")
+        assertThat(url.queryParameterValues("franchises")).containsExactly("Mega Man")
+        assertThat(url.queryParameterValues("game_modes")).containsExactly("Co-operative")
+        assertThat(url.queryParameterValues("player_counts")).containsExactly("2")
+        assertThat(url.queryParameterValues("age_ratings")).containsExactly("E")
+        assertThat(url.queryParameterValues("regions")).containsExactly("USA")
+        assertThat(url.queryParameterValues("languages")).containsExactly("En")
+    }
+
+    @Test
+    fun `ByPlatform year range, minimum rating and toggles map to their parameters`() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody(emptyPage))
+
+        LibraryApi.fetchRoms(
+            client,
+            origin(),
+            RomQuery.ByPlatform(
+                platformId = 7,
+                filters = RomFilters(
+                    releaseYearMin = 1991,
+                    releaseYearMax = 1994,
+                    minRating = 80,
+                    favoritesOnly = true,
+                    achievementsOnly = true,
+                ),
+            ),
+        )
+
+        val url = server.takeRequest().requestUrl!!
+        assertThat(url.queryParameter("release_year_min")).isEqualTo("1991")
+        assertThat(url.queryParameter("release_year_max")).isEqualTo("1994")
+        assertThat(url.queryParameter("average_rating_min")).isEqualTo("80")
+        assertThat(url.queryParameter("favorite")).isEqualTo("true")
+        assertThat(url.queryParameter("has_ra")).isEqualTo("true")
+    }
+
+    @Test
+    fun `fetchFilterValues asks for one platform's values and parses them`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"genres": ["Shooter", "Platform"], "developers": ["Konami"], "platforms": [7]}""",
+            ),
+        )
+
+        val result = LibraryApi.fetchFilterValues(client, origin(), platformId = 7)
+
+        val url = server.takeRequest().requestUrl!!
+        assertThat(url.encodedPath).isEqualTo("/api/roms/filter-values")
+        assertThat(url.queryParameter("platform_ids")).isEqualTo("7")
+        assertThat(url.queryParameter("group_by_meta_id")).isEqualTo("true")
+        val options = (result as FilterOptionsResult.Success).options
+        assertThat(options.genres).containsExactly("Platform", "Shooter")
+        assertThat(options.developers).containsExactly("Konami")
+        assertThat(options.publishers).isEmpty()
+    }
+
+    @Test
+    fun `fetchFilterValues reports a missing endpoint as a failure instead of empty choices`() {
+        server.enqueue(MockResponse().setResponseCode(404))
+
+        val result = LibraryApi.fetchFilterValues(client, origin(), platformId = 7)
+
+        assertThat(result).isInstanceOf(FilterOptionsResult.Failure::class.java)
+    }
+
+    @Test
+    fun `parseFilterValues drops blanks and nulls, de-duplicates and sorts without regard to case`() {
+        val options = LibraryApi.parseFilterValues(
+            """{"genres": ["shooter", null, "", "Adventure", "shooter", " Puzzle "], "regions": null}""",
+        )
+
+        assertThat(options).isNotNull
+        assertThat(options!!.genres).containsExactly("Adventure", "Puzzle", "shooter")
+        assertThat(options.regions).isEmpty()
+        assertThat(options.languages).isEmpty()
+    }
+
+    @Test
+    fun `RomFilters counts filter groups and ignores search text and sort order`() {
+        assertThat(RomFilters().activeFilterCount).isZero()
+        assertThat(RomFilters().isActive).isFalse()
+        assertThat(RomFilters(searchTerm = "zelda", sort = RomSortOrder.NAME_DESC).activeFilterCount).isZero()
+        assertThat(RomFilters(searchTerm = "zelda").isActive).isTrue()
+        assertThat(RomFilters(sort = RomSortOrder.NAME_DESC).isActive).isTrue()
+        assertThat(
+            RomFilters(
+                genres = setOf("Platform", "Puzzle"),
+                releaseYearMin = 1990,
+                releaseYearMax = 1995,
+                favoritesOnly = true,
+            ).activeFilterCount,
+        ).isEqualTo(3)
+    }
 }

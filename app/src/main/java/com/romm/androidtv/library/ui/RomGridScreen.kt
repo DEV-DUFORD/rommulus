@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,6 +93,10 @@ internal fun positionalGridNeighbor(
  * collection can have hundreds of ROMs (confirmed live: 343 for one
  * platform), so the grid loads more automatically as the user scrolls near
  * the end rather than fetching a single fixed-size page.
+ *
+ * Platform grids ([RomGridViewModel.supportsFilters]) also get a search box, a sort
+ * order and metadata filters between the title and the grid; collection grids are
+ * unchanged.
  */
 @Composable
 fun RomGridScreen(
@@ -108,8 +113,14 @@ fun RomGridScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val gridState = rememberLazyGridState()
-    val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
+    val filterState by viewModel.filterState.collectAsState()
+    // Keyed on the applied filters so a new search, sort or filter starts at the top of its
+    // results instead of inheriting the previous list's scroll offset.
+    val gridState = key(filterState.filters) { rememberLazyGridState() }
+    val deviceProfile = currentDeviceProfile()
+    val portraitTouchLayout = deviceProfile.usePortraitTouchLayout
+    var showSortDialog by remember { mutableStateOf(false) }
+    var showFilterDialog by remember { mutableStateOf(false) }
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
     var selectionMode by remember { mutableStateOf(false) }
@@ -208,6 +219,31 @@ fun RomGridScreen(
                 },
             )
         }
+        if (viewModel.supportsFilters) {
+            Spacer(modifier = Modifier.height(12.dp))
+            RomGridFilterBar(
+                title = title,
+                searchText = filterState.searchText,
+                filters = filterState.filters,
+                compact = portraitTouchLayout || deviceProfile.isCompactWidth,
+                touchEditEnabled = deviceProfile.hasTouchscreen,
+                onSearchTextChanged = viewModel::onSearchTextChanged,
+                onSubmitSearch = viewModel::submitSearch,
+                onOpenSort = { showSortDialog = true },
+                onOpenFilters = {
+                    viewModel.loadFilterOptions()
+                    showFilterDialog = true
+                },
+                onReset = viewModel::resetSearchAndFilters,
+            )
+            if (filterState.filters.activeFilterCount > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                ActiveFilterChipsRow(
+                    filters = filterState.filters,
+                    onFiltersChanged = viewModel::applyFilters,
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(16.dp))
 
         when (val section = uiState.section) {
@@ -225,7 +261,16 @@ fun RomGridScreen(
             }
             is SectionState.Loaded -> {
                 if (section.data.isEmpty()) {
-                    Text(text = "Nothing here yet.", color = RommTvColors.TextSecondary)
+                    val narrowed = filterState.filters.searchTerm.isNotBlank() ||
+                        filterState.filters.activeFilterCount > 0
+                    Text(
+                        text = if (narrowed) {
+                            "No games match. Try a different search or fewer filters."
+                        } else {
+                            "Nothing here yet."
+                        },
+                        color = RommTvColors.TextSecondary,
+                    )
                 } else {
                     LoadMoreOnScrollEnd(gridState = gridState, itemCount = section.data.size, onLoadMore = viewModel::loadMore)
                     val cardWidth = if (portraitTouchLayout) 112.dp else 136.dp
@@ -339,6 +384,31 @@ fun RomGridScreen(
             }
         }
     }
+
+    if (showSortDialog) {
+        RomSortDialog(
+            current = filterState.filters.sort,
+            onSelect = { sort ->
+                showSortDialog = false
+                viewModel.setSort(sort)
+            },
+            onDismiss = { showSortDialog = false },
+        )
+    }
+    if (showFilterDialog) {
+        RomFilterDialog(
+            title = title,
+            initial = filterState.filters,
+            options = filterState.options,
+            touchEditEnabled = deviceProfile.hasTouchscreen,
+            onRetryOptions = { viewModel.loadFilterOptions(force = true) },
+            onApply = { filters ->
+                showFilterDialog = false
+                viewModel.applyFilters(filters)
+            },
+            onDismiss = { showFilterDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -401,14 +471,18 @@ internal fun BatchDownloadSelectionBar(
 }
 
 @Composable
-private fun RomGridBackButton(onClick: () -> Unit) {
+internal fun RomGridBackButton(
+    onClick: () -> Unit,
+    testTag: String = "rom_grid_back",
+    description: String = "Back",
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(12.dp)
 
     Box(
         modifier = Modifier
-            .testTag("rom_grid_back")
+            .testTag(testTag)
             .size(48.dp)
             .clip(shape)
             .background(
@@ -429,7 +503,7 @@ private fun RomGridBackButton(onClick: () -> Unit) {
                 onClick = onClick,
             )
             .semantics(mergeDescendants = true) {
-                contentDescription = "Back"
+                contentDescription = description
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -445,7 +519,9 @@ private fun RomGridBackButton(onClick: () -> Unit) {
 /** Fires [onLoadMore] once the user has scrolled within a few rows of the end of the grid. */
 @Composable
 private fun LoadMoreOnScrollEnd(gridState: LazyGridState, itemCount: Int, onLoadMore: () -> Unit) {
-    val shouldLoadMore by remember(itemCount) {
+    // Keyed on gridState too: the platform grid gets a fresh state whenever the applied
+    // filters change, and a derived state remembered for the old one would never fire.
+    val shouldLoadMore by remember(gridState, itemCount) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             itemCount > 0 && lastVisible >= itemCount - 6
