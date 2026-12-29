@@ -1,0 +1,87 @@
+name: Nintendo DSi (ARM9)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dsi/**'
+      - 'third_party/nlohmann/**'
+      - 'third_party/stb/**'
+      - '.github/workflows/dsi-arm9.yml'
+  pull_request:
+    paths:
+      - 'dsi/**'
+      - 'third_party/nlohmann/**'
+      - 'third_party/stb/**'
+      - '.github/workflows/dsi-arm9.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact version override (defaults to versionName from app/build.gradle.kts)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsi-arm9-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dsi:
+    name: Build & test Nintendo DSi (ARM9)
+    runs-on: ${{ fromJSON((github.actor == 'DEV-DUFORD' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","Linux","X64","rommulus-trusted-linux"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ make zlib1g-dev python3 curl unzip ca-certificates
+
+      - name: Set up BlocksDS DSi toolchain (Wonderful Toolchain + libcurl + mbedTLS + zlib)
+        run: |
+          set -euo pipefail
+          chmod +x dsi/scripts/setup-dsi-toolchain.sh dsi/scripts/build-dsi.sh
+          flock -w 600 /tmp/rommulus-ci-blocksds.lock bash -euo pipefail -c '
+            sudo mkdir -p /opt/wonderful
+            sudo chown -R "$(id -un):$(id -gn)" /opt/wonderful
+            if [ -f /opt/wonderful/pacman/db/db.lck ] && ! pgrep -x wf-pacman >/dev/null 2>&1; then
+              rm -f /opt/wonderful/pacman/db/db.lck
+            fi
+            ./dsi/scripts/setup-dsi-toolchain.sh
+            if [ "$(readlink -f /opt/blocksds 2>/dev/null || true)" != "/opt/wonderful/thirdparty/blocksds" ]; then
+              sudo ln -sfn /opt/wonderful/thirdparty/blocksds /opt/blocksds
+            fi
+          '
+
+      - name: Run DSi core host unit tests & build RomMulus.nds
+        env:
+          WONDERFUL_TOOLCHAIN: /opt/wonderful
+          APP_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          ./dsi/scripts/build-dsi.sh
+          python3 ./dsi/scripts/package-sd-bundle.py
+          (cd dsi/dist && sha256sum RomMulus.nds > RomMulus.nds.sha256 && sha256sum RomMulus-DSi-SD-Bundle.zip > RomMulus-DSi-SD-Bundle.zip.sha256)
+
+      - name: Upload Nintendo DSi artifacts (.nds & SD Bundle)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-nintendo-dsi
+          path: |
+            dsi/dist/RomMulus.nds
+            dsi/dist/RomMulus.nds.sha256
+            dsi/dist/RomMulus-DSi-SD-Bundle.zip
+            dsi/dist/RomMulus-DSi-SD-Bundle.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

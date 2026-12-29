@@ -5,7 +5,7 @@
 <h1 align="center">RomMulus</h1>
 
 <p align="center">
-  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Nintendo 3DS &amp; 2DS, Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
+  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Nintendo 3DS &amp; 2DS, Nintendo DSi, Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
 </p>
 
 <p align="center">
@@ -41,24 +41,27 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 > RomMulus supports **iPhone &amp; iPad** (`iOS 16+` / `iPadOS 16+` Universal `arm64`, with an
 > optional **Apple Watch** `watchOS 10+` companion controller), **Apple TV** (`tvOS 17+`, `arm64`),
 > **Nintendo 3DS &amp; 2DS** (modded Old 3DS, Old 2DS, New 3DS, and New 2DS XL via a single
-> universal `.cia` / `.3dsx`), ARM-based **Android TV** devices and **Android
+> universal `.cia` / `.3dsx`), **Nintendo DSi &amp; DSi XL** (modded DSi via BlocksDS native
+> `.nds` + SD Emulator Bundle with WPA2 Wi-Fi, `nds-bootstrap`, and 16 bundled third-party retro
+> emulators), ARM-based **Android TV** devices and **Android
 > phones/tablets/foldables** (`armeabi-v7a` and `arm64-v8a`), **macOS Apple Silicon (`arm64`)**
 > (self-contained `.dmg` / `RomMulus.app`), **Windows x86_64** (self-contained installer `.exe` and
 > portable `.zip`), and **Linux x86_64 / Steam Deck** (Desktop Mode and Steam Game Mode via a
 > self-contained AppImage). See [`ios/README.md`](ios/README.md) for Apple platform details,
-> [`3ds/README.md`](3ds/README.md) for Nintendo 3DS/2DS details, and
+> [`3ds/README.md`](3ds/README.md) for Nintendo 3DS/2DS details, [`dsi/README.md`](dsi/README.md)
+> for Nintendo DSi/DSi XL details, and
 > [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution and GPU
 > notes.
 
 > [!IMPORTANT]
-> **Apple (`iPhone`, `iPad`, `Apple TV`, `Apple Watch`) and Nintendo 3DS / 2DS builds are currently
-> in Preview**:
-> Because these platforms run on brand-new native codebases (Swift/Metal for Apple and C++17 /
-> PICA200 `citro3d` for Nintendo 3DS), preview builds are published under the
-> [**`v0.5.2-beta-3` beta pre-release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)
-> rather than `Latest` while we gather testing feedback ahead of graduating them out of preview in
-> `v0.6.0`. Please grab the Apple `.ipa` and Nintendo 3DS `.cia` / `.3dsx` artifacts from that beta
-> release and report any issues you hit!
+> **Apple (`iPhone`, `iPad`, `Apple TV`, `Apple Watch`), Nintendo 3DS / 2DS, and Nintendo DSi
+> builds are currently in Preview**:
+> Because these platforms run on brand-new native codebases (Swift/Metal for Apple, C++17 /
+> PICA200 `citro3d` for Nintendo 3DS, and C++17 / BlocksDS for Nintendo DSi), preview builds are
+> published as GitHub beta pre-releases (Apple &amp; Nintendo 3DS on
+> [**`v0.5.2-beta-3`**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3), with
+> Nintendo DSi joining the next beta release) rather than `Latest` while we gather testing feedback
+> ahead of graduating them out of preview in `v0.6.0`. Please report any issues you hit!
 
 ## Screenshots
 
@@ -168,6 +171,28 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
   WebRTC container streaming on New 3DS / New 2DS XL. See [`3ds/README.md`](3ds/README.md) for full
   details.
 
+### Nintendo DSi &amp; DSi XL Native Port (Preview)
+- **Built for DSi Hardware &amp; WPA2 Wi-Fi**: Built in C++17 with **BlocksDS** (`dswifi` TWL WPA2
+  Wi-Fi, `libcurl`, `mbedTLS 3.6`, `zlib`, Wi-Fi-safe lid-close hardware sleep/wake, and a low-RAM
+  streaming `.zip` &amp; paged `.7z` LZMA/LZMA2 extractor capable of unpacking 16 MB GBA `.7z`
+  archives inside the DSi's 16 MB RAM). Top screen presents a fast debounced 2D cover showcase with
+  proportional UTF-8 text and full ROM filenames, while the bottom touchscreen provides 6-tab
+  navigation, hold-to-repeat D-Pad scrolling, and a built-in QWERTY touch keyboard alongside RomM
+  5.1+ QR Code sign-in.
+- **First-Class Nintendo DS Support (`nds-bootstrap`)**: Downloads/extracts `.nds` ROMs into
+  `sd:/roms/nds/`, pre-allocates new DS `.sav` files automatically, syncs saves via RomM 5.4+
+  `/api/sync/negotiate` using RetroArch-compatible `.srm` cloud filenames (interoperable with RomM's
+  `RA melonDS` streaming container, Android, Desktop, iOS, and 3DS), sets `QUIT_PATH` back to
+  `RomMulus.nds`, and chainloads `nds-bootstrap-release.nds` directly from DSi mode.
+- **16 Bundled Third-Party Retro Emulators (+ Optional `GBARunner3`) with Automatic Cloud Save Sync**:
+  Because the DSi does not support RetroArch, RomMulus integrates directly with third-party DS/DSi
+  emulators (`GBARunner2`/`3`, `GameYob DS`, `nesDS`, `snemulds-shim` + `SNEmulDS 0.6d`,
+  `jEnesisDSPlus`, `PicoDriveTWL`, `S8DS`, `NitroGrafx`, `NitroSwan`, `NGPDS`, `StellaDS`,
+  `A5200DS`, `A7800DS`, `ColecoDS`, `NINTV-DS`, `PokeMini` — see `THIRD_PARTY_LICENSES.txt` in the
+  SD Bundle for individual open-source, patched-freeware, and non-commercial terms) via an embedded
+  ARM7/ARM9 `nds-bootloader` chainloader + return `bootstub` and `pending_sync.json` post-session
+  return save syncing. See [`dsi/README.md`](dsi/README.md) for full details.
+
 ### Cloud Saves, Controllers &amp; Library Browsing
 - **RomM 5.4+ Save Slots, Stream States &amp; Sync**: Durable, retryable save and autosave sync
   back to your RomM server with RomM 5.4+ **Save Slots** (`All`, `autosave`, server slots,
@@ -222,7 +247,11 @@ each with its own `VENDORING.md` and license record in
 > [!TIP]
 > Any system configured for remote container streaming on your RomM 5.1+ / 5.4+ server can be
 > streamed directly inside RomMulus — enable **Show streamable games** in Settings to browse and
-> launch streamable titles alongside your native library.
+> launch streamable titles alongside your native library. For the **Nintendo DSi / DSi XL**
+> platform matrix (native DS via `nds-bootstrap` plus 16 bundled third-party DS/DSi emulators
+> covering GBA, GB/GBC, NES/FDS, SNES, Genesis/Mega Drive, SMS/Game Gear/SG-1000, TG-16/PC Engine,
+> WonderSwan/Color, Neo Geo Pocket/Color, Atari 2600/5200/7800, ColecoVision, Intellivision, and
+> Pokémon Mini), see [`dsi/README.md`](dsi/README.md).
 
 ## Installation
 
@@ -256,6 +285,14 @@ Pre-built binaries are published on
   [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3).
   Works on Old 3DS, Old 2DS, New 3DS, and New 2DS XL; see [`3ds/README.md`](3ds/README.md) for
   TWiLight Menu++ DS setup and DSP audio notes.
+- **Nintendo DSi &amp; DSi XL (Modded Unlaunch / Memory Pit, `ARM9` — *Preview*)**: Published on
+  the upcoming `v0.5.2-beta-*` pre-releases ahead of graduating in `v0.6.0`. Extract
+  `rommulus-X.Y.Z-dsi-sd-bundle.zip` (recommended — includes `RomMulus.nds`, `nds-bootstrap`, and
+  all 16 bundled third-party DS/DSi emulators) to the root of your FAT32 (32 KB cluster) DSi
+  SD card, or copy standalone `rommulus-X.Y.Z-dsi.nds` to update an existing install / reuse
+  TWiLight Menu++ emulators (for 3DS/2DS users, our official **Universal-Updater UniStore**
+  [`dsi/meta/rommulus.unistore`](dsi/meta/rommulus.unistore) also serves both `.cia`/`.3dsx` and
+  `.nds` releases). See [`dsi/README.md`](dsi/README.md) for setup and Unlaunch notes.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
@@ -320,6 +357,13 @@ as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
   `3ds/core` host unit tests and build `3ds/dist/RomMulus.3dsx` and `3ds/dist/RomMulus.cia` (see
   [`3ds/README.md`](3ds/README.md) and
   [`.github/workflows/3ds-arm11.yml`](.github/workflows/3ds-arm11.yml)).
+- **Nintendo DSi &amp; DSi XL (`ARM9`)**: On Linux x86_64/aarch64, install Wonderful Toolchain +
+  BlocksDS (`blocksds-toolchain`, `blocksds-mbedtls`, `blocksds-libcurl`, `zlib`) via
+  `./dsi/scripts/setup-dsi-toolchain.sh`, then run `./dsi/scripts/build-dsi.sh` and
+  `python3 ./dsi/scripts/package-sd-bundle.py` to run the `dsi/core` host unit tests and build
+  `dsi/dist/RomMulus.nds` and `dsi/dist/RomMulus-DSi-SD-Bundle.zip` (see
+  [`dsi/README.md`](dsi/README.md) and
+  [`.github/workflows/dsi-arm9.yml`](.github/workflows/dsi-arm9.yml)).
 - **Android**: `./gradlew assembleRelease` (NDK r27.2.12479018, CMake 3.22.1; the libretro cores
   build as pinned shared libraries for `armeabi-v7a` and `arm64-v8a`).
 - **macOS Apple Silicon desktop**: Build static SDL3, `rommulus_player`, `RomMulus` launcher, and
@@ -350,13 +394,14 @@ Maintainers can run the **Release builds** workflow
 with a new `X.Y.Z` version. The workflow validates the version, builds the signed Android APK/AAB,
 the self-contained Linux x86_64 AppImage, the Windows x86_64 installer &amp; portable zip, the macOS
 Apple Silicon `.dmg`, the Universal iOS/iPadOS `.ipa`, the Apple TV `.ipa`, the Apple Watch `.ipa`,
-and the Universal Nintendo 3DS `.cia` &amp; `.3dsx` (all with SHA-256 checksums), commits and tags
-`vX.Y.Z`, and publishes `rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`,
-`rommulus-X.Y.Z-linux-x86_64.AppImage`, `rommulus-X.Y.Z-windows-x86_64-setup.exe`,
-`rommulus-X.Y.Z-windows-x86_64.zip`, `rommulus-X.Y.Z-macos-arm64.dmg`,
-`rommulus-X.Y.Z-ios-arm64.ipa`, `rommulus-X.Y.Z-tvos-arm64.ipa`,
-`rommulus-X.Y.Z-watchos-arm64.ipa`, `rommulus-X.Y.Z-3ds.cia`,
-`rommulus-X.Y.Z-3ds.3dsx`, and their `.sha256` checksum files to GitHub Releases. Upload
+and the Universal Nintendo 3DS `.cia` &amp; `.3dsx`, plus the Nintendo DSi `.nds` &amp; SD
+Emulator Bundle `.zip` (all with SHA-256 checksums), commits and tags `vX.Y.Z`, and publishes
+`rommulus-X.Y.Z-arm.apk`, `rommulus-X.Y.Z-arm.aab`, `rommulus-X.Y.Z-linux-x86_64.AppImage`,
+`rommulus-X.Y.Z-windows-x86_64-setup.exe`, `rommulus-X.Y.Z-windows-x86_64.zip`,
+`rommulus-X.Y.Z-macos-arm64.dmg`, `rommulus-X.Y.Z-ios-arm64.ipa`,
+`rommulus-X.Y.Z-tvos-arm64.ipa`, `rommulus-X.Y.Z-watchos-arm64.ipa`,
+`rommulus-X.Y.Z-3ds.cia`, `rommulus-X.Y.Z-3ds.3dsx`, `rommulus-X.Y.Z-dsi.nds`,
+`rommulus-X.Y.Z-dsi-sd-bundle.zip`, and their `.sha256` checksum files to GitHub Releases. Upload
 the AAB to Google Play and use the APK for direct Android installation.
 
 ## Permissions
@@ -409,6 +454,8 @@ Several vendored cores carry their own copyleft or non-commercial terms; see the
 | Path | Description |
 | :--- | :--- |
 | [`app/`](app) | Android application (Compose + Leanback), including Android remote streaming and native libretro host |
+| [`3ds/`](3ds) | Native Nintendo 3DS / 2DS (`ARM11`) C++17 client with stereoscopic 3D boxes, 13 vendored libretro cores, direct 3DS/DS installation, and New 3DS hardware WebRTC streaming |
+| [`dsi/`](dsi) | Native Nintendo DSi / DSi XL (`ARM9`, BlocksDS) C++17 client with WPA2 Wi-Fi, `nds-bootstrap` DS support, 16 bundled third-party DS/DSi emulators, paged `.7z`/`.zip` extraction, and SD Bundle packager |
 | [`ios/`](ios) | Universal iPhone &amp; iPad (`iOS 16+`), Apple TV (`tvOS 17+`), and Apple Watch (`watchOS 10+`) SwiftUI apps, shared `RomMulusCore` &amp; `RomMulusWatchProtocol` Swift Packages, C++17 libretro bridge, native tvOS Metal WebRTC streaming, and `.ipa` build/packaging scripts |
 | [`desktop/`](desktop) | macOS (`arm64`), Windows &amp; Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming, Keychain/DPAPI/Secret Service storage, and Steam Deck support |
 | [`shared/`](shared) | Cross-platform Kotlin modules (`domain`, `network`, `presentation`, `storage-api`) shared by Android and desktop |

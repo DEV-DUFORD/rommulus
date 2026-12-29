@@ -55,3 +55,10 @@ ios/Packages/RomMulusCore/.swiftpm/
 3ds/build/
 3ds/dist/
 
+# Nintendo DSi build & packaged deliverables (rebuild via `./dsi/scripts/build-dsi.sh`)
+dsi/build/
+dsi/bootloader/build/
+dsi/dist/
+__pycache__/
+*.pyc
+
