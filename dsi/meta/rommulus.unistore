@@ -1,0 +1,125 @@
+{
+  "storeInfo": {
+    "title": "RomMulus Store",
+    "author": "DEV-DUFORD",
+    "description": "Official Universal-Updater UniStore for RomMulus (Nintendo DSi & Nintendo 3DS)",
+    "url": "https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/dsi/meta/rommulus.unistore",
+    "file": "rommulus.unistore",
+    "version": 3,
+    "revision": 1
+  },
+  "storeContent": [
+    {
+      "info": {
+        "title": "RomMulus (Nintendo DSi)",
+        "author": "DEV-DUFORD",
+        "description": "Native Nintendo DSi / DSi XL client for RomM with WPA2 Wi-Fi, nds-bootstrap DS support, 16 bundled third-party retro emulators, and automatic cloud save sync.",
+        "category": [
+          "utility",
+          "emulator"
+        ],
+        "console": [
+          "DS",
+          "3DS"
+        ],
+        "license": "GPL-3.0",
+        "version": "0.5.2",
+        "last_updated": "2026-12-25 at 00:00 (UTC)",
+        "color": "#3F9099",
+        "icon_index": -1
+      },
+      "RomMulus.nds (App Only / Update)": {
+        "script": [
+          {
+            "type": "downloadRelease",
+            "repo": "DEV-DUFORD/rommulus",
+            "file": "rommulus-.*-dsi\\.nds$",
+            "output": "/RomMulus.nds",
+            "includePrereleases": true,
+            "message": "Downloading RomMulus.nds..."
+          }
+        ]
+      },
+      "RomMulus DSi Full SD Bundle (App + Emulators)": {
+        "script": [
+          {
+            "type": "promptMessage",
+            "message": "This installs RomMulus.nds, emulators under /_nds/rommulus/emulators/, and overwrites /_nds/nds-bootstrap-release.nds & nds-bootstrap-hb-release.nds. Continue?",
+            "count": 0
+          },
+          {
+            "type": "downloadRelease",
+            "repo": "DEV-DUFORD/rommulus",
+            "file": "rommulus-.*-dsi-sd-bundle\\.zip$",
+            "output": "/rommulus-dsi-sd-bundle.zip",
+            "includePrereleases": true,
+            "message": "Downloading RomMulus DSi SD Bundle..."
+          },
+          {
+            "type": "extractFile",
+            "file": "/rommulus-dsi-sd-bundle.zip",
+            "input": "",
+            "output": "/",
+            "message": "Extracting RomMulus & emulators to SD..."
+          },
+          {
+            "type": "deleteFile",
+            "file": "/rommulus-dsi-sd-bundle.zip"
+          }
+        ]
+      }
+    },
+    {
+      "info": {
+        "title": "RomMulus (Nintendo 3DS)",
+        "author": "DEV-DUFORD",
+        "description": "Native Nintendo 3DS / 2DS client for RomM with stereoscopic 3D box art, direct 3DS/DS installation, cloud save sync, 13 built-in ARM11 cores, and New 3DS WebRTC streaming.",
+        "category": [
+          "utility",
+          "emulator"
+        ],
+        "console": [
+          "3DS"
+        ],
+        "license": "GPL-3.0",
+        "version": "0.5.2",
+        "last_updated": "2026-12-25 at 00:00 (UTC)",
+        "color": "#3F9099",
+        "icon_index": -1
+      },
+      "RomMulus.cia (HOME Menu)": {
+        "script": [
+          {
+            "type": "downloadRelease",
+            "repo": "DEV-DUFORD/rommulus",
+            "file": "rommulus-.*-3ds\\.cia$",
+            "output": "/RomMulus.cia",
+            "includePrereleases": true,
+            "message": "Downloading RomMulus.cia..."
+          },
+          {
+            "type": "installCia",
+            "file": "/RomMulus.cia",
+            "message": "Installing RomMulus.cia..."
+          },
+          {
+            "type": "deleteFile",
+            "file": "/RomMulus.cia"
+          }
+        ]
+      },
+      "RomMulus.3dsx (Homebrew Launcher)": {
+        "script": [
+          {
+            "type": "downloadRelease",
+            "repo": "DEV-DUFORD/rommulus",
+            "file": "rommulus-.*-3ds\\.3dsx$",
+            "output": "%3DSX%/RomMulus.3dsx",
+            "includePrereleases": true,
+            "message": "Downloading RomMulus.3dsx..."
+          }
+        ]
+      }
+    }
+  ]
+}

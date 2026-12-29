@@ -986,6 +986,72 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  nintendo-dsi:
+    name: Build Nintendo DSi release
+    needs: prepare
+    environment: release-signing
+    runs-on: [self-hosted, Linux, X64, rommulus-trusted-linux]
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ make zlib1g-dev python3 curl unzip ca-certificates
+
+      - name: Set up BlocksDS DSi toolchain
+        run: |
+          set -euo pipefail
+          chmod +x dsi/scripts/setup-dsi-toolchain.sh dsi/scripts/build-dsi.sh
+          flock -w 600 /tmp/rommulus-ci-blocksds.lock bash -euo pipefail -c '
+            sudo mkdir -p /opt/wonderful
+            sudo chown -R "$(id -un):$(id -gn)" /opt/wonderful
+            if [ -f /opt/wonderful/pacman/db/db.lck ] && ! pgrep -x wf-pacman >/dev/null 2>&1; then
+              rm -f /opt/wonderful/pacman/db/db.lck
+            fi
+            ./dsi/scripts/setup-dsi-toolchain.sh
+            if [ "$(readlink -f /opt/blocksds 2>/dev/null || true)" != "/opt/wonderful/thirdparty/blocksds" ]; then
+              sudo ln -sfn /opt/wonderful/thirdparty/blocksds /opt/blocksds
+            fi
+          '
+
+      - name: Build Nintendo DSi .nds and SD Bundle release artifacts
+        env:
+          WONDERFUL_TOOLCHAIN: /opt/wonderful
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./dsi/scripts/build-dsi.sh
+          python3 ./dsi/scripts/package-sd-bundle.py
+          mkdir -p dist
+          cp dsi/dist/RomMulus.nds "dist/rommulus-${VERSION}-dsi.nds"
+          cp dsi/dist/RomMulus-DSi-SD-Bundle.zip "dist/rommulus-${VERSION}-dsi-sd-bundle.zip"
+          (cd dist && sha256sum "rommulus-${VERSION}-dsi.nds" > "rommulus-${VERSION}-dsi.nds.sha256")
+          (cd dist && sha256sum "rommulus-${VERSION}-dsi-sd-bundle.zip" > "rommulus-${VERSION}-dsi-sd-bundle.zip.sha256")
+
+      - name: Upload Nintendo DSi release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nintendo-dsi-release
+          path: |
+            dist/*-dsi.nds
+            dist/*-dsi.nds.sha256
+            dist/*-dsi-sd-bundle.zip
+            dist/*-dsi-sd-bundle.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
@@ -998,6 +1064,7 @@ jobs:
       - tvos-arm64
       - watchos-arm64
       - nintendo-3ds
+      - nintendo-dsi
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -1034,7 +1101,7 @@ jobs:
             "s/private const val APP_VERSION = \"[^\"]+\"/private const val APP_VERSION = \"$VERSION\"/" \
             desktop/src/main/kotlin/com/romm/desktop/Main.kt
           python3 - "$VERSION" "$VERSION_CODE" << 'PY'
-          import plistlib, sys
+          import datetime, json, plistlib, sys
           version, code = sys.argv[1], sys.argv[2]
           for path in ("ios/App/Info.plist", "ios/TvApp/Info.plist", "ios/WatchApp/Info.plist"):
               with open(path, "rb") as f:
@@ -1043,6 +1110,19 @@ jobs:
               data["CFBundleVersion"] = str(code)
               with open(path, "wb") as f:
                   plistlib.dump(data, f, sort_keys=False)
+
+          unistore_path = "dsi/meta/rommulus.unistore"
+          with open(unistore_path, "r", encoding="utf-8") as f:
+              u = json.load(f)
+          u["storeInfo"]["revision"] = int(u["storeInfo"].get("revision", 1)) + 1
+          ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d at %H:%M (UTC)")
+          for entry in u.get("storeContent", []):
+              info = entry.get("info", {})
+              info["version"] = version
+              info["last_updated"] = ts
+          with open(unistore_path, "w", encoding="utf-8") as f:
+              json.dump(u, f, indent=2)
+              f.write("\n")
           PY
           grep -q "versionCode = $VERSION_CODE" app/build.gradle.kts
           grep -q "versionName = \"$VERSION\"" app/build.gradle.kts
@@ -1050,13 +1130,14 @@ jobs:
           grep -q "<string>$VERSION</string>" ios/App/Info.plist
           grep -q "<string>$VERSION</string>" ios/TvApp/Info.plist
           grep -q "<string>$VERSION</string>" ios/WatchApp/Info.plist
+          grep -q "\"version\": \"$VERSION\"" dsi/meta/rommulus.unistore
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet -- app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist ios/WatchApp/Info.plist; then
+          if git diff --quiet -- app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist ios/WatchApp/Info.plist dsi/meta/rommulus.unistore; then
             echo "Version already applied on main; skipping commit."
           else
-            git add app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist ios/WatchApp/Info.plist
+            git add app/build.gradle.kts desktop/src/main/kotlin/com/romm/desktop/Main.kt ios/App/Info.plist ios/TvApp/Info.plist ios/WatchApp/Info.plist dsi/meta/rommulus.unistore
             git commit -m "Release $TAG"
           fi
           git tag --annotate "$TAG" --message "RomMulus $TAG"
@@ -1087,7 +1168,11 @@ jobs:
           ds3_cia_sha="$ds3_cia.sha256"
           ds3_3dsx="release-artifacts/rommulus-$VERSION-3ds.3dsx"
           ds3_3dsx_sha="$ds3_3dsx.sha256"
-          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha" "$ds3_cia" "$ds3_cia_sha" "$ds3_3dsx" "$ds3_3dsx_sha"; do
+          dsi_nds="release-artifacts/rommulus-$VERSION-dsi.nds"
+          dsi_nds_sha="$dsi_nds.sha256"
+          dsi_bundle="release-artifacts/rommulus-$VERSION-dsi-sd-bundle.zip"
+          dsi_bundle_sha="$dsi_bundle.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha" "$ds3_cia" "$ds3_cia_sha" "$ds3_3dsx" "$ds3_3dsx_sha" "$dsi_nds" "$dsi_nds_sha" "$dsi_bundle" "$dsi_bundle_sha"; do
             [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
           done
           release_args=()
@@ -1115,6 +1200,10 @@ jobs:
             "$ds3_cia_sha" \
             "$ds3_3dsx" \
             "$ds3_3dsx_sha" \
+            "$dsi_nds" \
+            "$dsi_nds_sha" \
+            "$dsi_bundle" \
+            "$dsi_bundle_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \
