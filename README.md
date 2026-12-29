@@ -98,6 +98,12 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
       <strong>Nintendo 3DS &amp; 2DS Native Port (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, and dual-screen gameplay pause deck
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/nintendo-dsi.webp" alt="Nintendo DSi and DSi XL Native Port — Dual-Screen Library, First-Class DS nds-bootstrap Launch, and 16 Bundled Third-Party Retro Emulators" /><br />
+      <strong>Nintendo DSi &amp; DSi XL Native Port (Preview)</strong> — Native WPA2 Wi-Fi, debounced 2D cover showcase, first-class <code>nds-bootstrap</code> DS support, 16 bundled third-party retro emulators, and automatic <code>.srm</code> cloud save sync
+    </td>
+  </tr>
 </table>
 
 <details>

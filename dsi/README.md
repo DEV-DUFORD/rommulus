@@ -1,5 +1,9 @@
 # RomMulus for Nintendo DSi
 
+<p align="center">
+  <img src="../docs/images/nintendo-dsi.webp" alt="RomMulus for Nintendo DSi & DSi XL — Dual-Screen Library, First-Class DS & Cloud Saves, and 16 Bundled Retro Emulators" width="100%" />
+</p>
+
 Native Nintendo DSi / DSi XL client for [RomM](https://github.com/rommapp/romm) built in C++17 with **BlocksDS**, `libnds`, `dswifi` (native DSi **WPA2** Wi-Fi + lwIP), `libcurl`, `mbedTLS 3.6`, `zlib`, `stb_image`, and an embedded ARM7/ARM9 `nds-bootloader` chainloader — designed around the same dual-screen philosophy as the [Nintendo 3DS port](../3ds/README.md).
 
 ## Highlights
