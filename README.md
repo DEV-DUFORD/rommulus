@@ -58,10 +58,11 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 > builds are currently in Preview**:
 > Because these platforms run on brand-new native codebases (Swift/Metal for Apple, C++17 /
 > PICA200 `citro3d` for Nintendo 3DS, and C++17 / BlocksDS for Nintendo DSi), preview builds are
-> published as GitHub beta pre-releases (Apple &amp; Nintendo 3DS on
-> [**`v0.5.2-beta-3`**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3), with
-> Nintendo DSi joining the next beta release) rather than `Latest` while we gather testing feedback
-> ahead of graduating them out of preview in `v0.6.0`. Please report any issues you hit!
+> published under the
+> [**`v0.5.2-beta-4` beta pre-release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4)
+> rather than `Latest` while we gather testing feedback ahead of graduating them out of preview in
+> `v0.6.0`. Please grab the Apple `.ipa`, Nintendo 3DS `.cia` / `.3dsx`, and Nintendo DSi `.nds` /
+> SD Bundle `.zip` artifacts from that beta release and report any issues you hit!
 
 ## Screenshots
 
@@ -267,18 +268,18 @@ Pre-built binaries are published on
 
 - **iPhone &amp; iPad (`iOS 16+` / `iPadOS 16+`, Universal `arm64` — *Preview*)**: Download
   `rommulus-0.5.2-ios-arm64.ipa` from the
-  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)
+  [**`v0.5.2-beta-4` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4)
   and sideload with AltStore, SideStore, Sideloadly, or Xcode (bundles all 11 App Store-compliant
   non-JIT libretro cores, Metal rendering, multi-touch chording controls, full-app controller
   navigation, and `WKWebView` container streaming).
 - **Apple TV (`tvOS 17+`, `arm64` — *Preview*)**: Download `rommulus-0.5.2-tvos-arm64.ipa` from the
-  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)
+  [**`v0.5.2-beta-4` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4)
   and sideload with Sideloadly or Xcode (bundles all 11 tvOS libretro cores plus native
   hardware-accelerated Metal WebRTC remote container streaming).
 - **Apple Watch Companion Controller (`watchOS 10+`, `arm64` — *Preview*)**: Embedded automatically
   inside the iOS/iPadOS build (and also published standalone as `rommulus-0.5.2-watchos-arm64.ipa`
   on the
-  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3)).
+  [**`v0.5.2-beta-4` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4)).
   Connects directly to RomMulus on iPhone or iPad over Bluetooth Low Energy once **Settings → Apple
   Watch Controller** is enabled, displaying a 90°-rotated landscape console-specific controller when
   a game launches (designed to be held sideways by the watch straps). **Tip for the best off-wrist
@@ -288,17 +289,18 @@ Pre-built binaries are published on
 - **Nintendo 3DS &amp; 2DS (Modded Luma3DS, Universal `ARM11` — *Preview*)**: Download
   `rommulus-0.5.2-3ds.cia` (recommended — install via FBI for full HOME Menu &amp; `AM` 3DS
   game installation support) or `rommulus-0.5.2-3ds.3dsx` (Homebrew Launcher) from the
-  [**`v0.5.2-beta-3` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-3).
+  [**`v0.5.2-beta-4` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4).
   Works on Old 3DS, Old 2DS, New 3DS, and New 2DS XL; see [`3ds/README.md`](3ds/README.md) for
   TWiLight Menu++ DS setup and DSP audio notes.
-- **Nintendo DSi &amp; DSi XL (Modded Unlaunch / Memory Pit, `ARM9` — *Preview*)**: Published on
-  the upcoming `v0.5.2-beta-*` pre-releases ahead of graduating in `v0.6.0`. Extract
-  `rommulus-X.Y.Z-dsi-sd-bundle.zip` (recommended — includes `RomMulus.nds`, `nds-bootstrap`, and
-  all 16 bundled third-party DS/DSi emulators) to the root of your FAT32 (32 KB cluster) DSi
-  SD card, or copy standalone `rommulus-X.Y.Z-dsi.nds` to update an existing install / reuse
-  TWiLight Menu++ emulators (for 3DS/2DS users, our official **Universal-Updater UniStore**
-  [`dsi/meta/rommulus.unistore`](dsi/meta/rommulus.unistore) also serves both `.cia`/`.3dsx` and
-  `.nds` releases). See [`dsi/README.md`](dsi/README.md) for setup and Unlaunch notes.
+- **Nintendo DSi &amp; DSi XL (Modded Unlaunch / Memory Pit, `ARM9` — *Preview*)**: Download
+  `rommulus-0.5.2-dsi-sd-bundle.zip` (recommended — includes `RomMulus.nds`, `nds-bootstrap`, and
+  all 16 bundled third-party DS/DSi emulators) or standalone `rommulus-0.5.2-dsi.nds` (to update an
+  existing install / reuse TWiLight Menu++ emulators) from the
+  [**`v0.5.2-beta-4` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4)
+  and extract to the root of your FAT32 (32 KB cluster) DSi SD card. For 3DS/2DS users, our
+  official **Universal-Updater UniStore**
+  ([`dsi/meta/rommulus.unistore`](dsi/meta/rommulus.unistore)) also serves both `.cia`/`.3dsx` and
+  `.nds` releases; see [`dsi/README.md`](dsi/README.md) for setup and Unlaunch notes.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
