@@ -8,6 +8,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.romm.androidtv.controller.adapters.AndroidControllerInputProfiles
 import com.romm.androidtv.controller.adapters.AndroidDeviceSignatureAdapter
+import com.romm.androidtv.controller.adapters.joystickMotionRange
+import com.romm.androidtv.controller.adapters.joystickMotionRanges
 import com.romm.androidtv.controller.isAndroidTvVirtualController
 import com.romm.androidtv.controller.model.*
 import com.romm.androidtv.controller.policy.AxisMappingPolicy
@@ -722,9 +724,8 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
         logicalControl: LogicalControl,
         rawValue: Float
     ): Float {
-        val ranges = device.motionRanges
-        val range = ranges?.find { it.axis == axisConstant }
-        if (range == null) return AxisNormalizer.normalizeFallback(rawValue)
+        val range = device.joystickMotionRange(axisConstant)
+            ?: return AxisNormalizer.normalizeFallback(rawValue)
 
         val neutralAxis = NeutralAxis.fromPlatform(axisConstant)
         val normalized = if (
@@ -751,7 +752,7 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
         device: InputDevice,
         mapping: ControllerMapping
     ): Map<Int, LogicalControl> {
-        val supportedAxes = device.motionRanges.orEmpty()
+        val supportedAxes = device.joystickMotionRanges()
             .mapNotNull { NeutralAxis.fromPlatform(it.axis) }
             .toMutableSet()
         val resolved = AxisMappingPolicy.resolve(supportedAxes, mapping.axes)
@@ -802,8 +803,7 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
      */
     private fun isTvRemoteByAxes(device: InputDevice, sources: Int): Boolean {
         val neutralSources = sourceMaskFromAndroid(sources)
-        val ranges = device.motionRanges
-            ?: return SourceFilterPolicy.isTvRemote(neutralSources, 0)
+        val ranges = device.joystickMotionRanges()
 
         val joystickAxisCount = ranges.count { r ->
             val neutral = NeutralAxis.fromPlatform(r.axis)

@@ -5,6 +5,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import com.romm.androidtv.controller.adapters.AndroidControllerInputProfiles
+import com.romm.androidtv.controller.adapters.joystickMotionRanges
 import com.romm.androidtv.controller.config.PhysicalBinding
 import com.romm.androidtv.controller.policy.SourceFilterPolicy
 import com.romm.androidtv.controller.util.AxisNormalizer
@@ -201,7 +202,7 @@ class ControllerBindingCaptureCoordinator(
         if (!isGamepadSource(sourceProvider(deviceId))) return null
 
         val device = InputDevice.getDevice(deviceId)
-        val ranges = device?.motionRanges.orEmpty()
+        val ranges = device?.joystickMotionRanges().orEmpty()
         for (h in 0 until event.historySize) {
             onAxisSamples(
                 deviceId,
