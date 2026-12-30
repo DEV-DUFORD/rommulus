@@ -44,6 +44,10 @@
     <string name="controller_capture_dialog_no_device">Connect %1$s to remap inputs</string>
     <string name="controller_capture_dialog_connected_label">Connected: </string>
 
+    <!-- Launching a Game -->
+    <string name="launch_hold_back_to_cancel">Hold Back to cancel</string>
+    <string name="launch_cancel">Cancel</string>
+
     <!-- First-run Onboarding -->
     <string name="onboarding_logo_description">RomMulus</string>
     <string name="onboarding_welcome_headline">Welcome to RomMulus</string>

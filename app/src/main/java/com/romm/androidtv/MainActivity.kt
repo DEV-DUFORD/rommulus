@@ -28,6 +28,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -103,7 +105,10 @@ import com.romm.androidtv.romm.save.ResolveConflictRequest
 import com.romm.androidtv.romm.save.SaveSyncCoordinator
 import com.romm.androidtv.romm.save.SaveSyncCoordinatorImpl
 import com.romm.androidtv.romm.save.findSaveReplicaByScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -224,6 +229,8 @@ class MainActivity : ComponentActivity() {
     // Set when pre-launch preparation reports Ready. Rather than launching EmulationActivity
     // immediately, we hold the launch params here so the Compose overlay can animate a fade-to-black
     // first; once the fade completes the overlay performs the launch and clears this state.
+    /** The launch started by Play, up to the point where the game is in place. */
+    private var stagingJob: Job? = null
     private var pendingNativeLaunch by mutableStateOf<com.romm.androidtv.emulation.model.PendingNativeLaunch?>(null)
 
     // Native save-picker ("Choose Save") state. `savePickerStagedOutcome` holds the ROM already
@@ -556,6 +563,8 @@ class MainActivity : ComponentActivity() {
         private const val DIAG_TAG = "RommAuthDx"
         /** Duration of the fade-to-black transition before EmulationActivity launches. */
         private const val LAUNCH_FADE_MS = 400
+        private const val HOLD_BACK_TO_CANCEL_LAUNCH_MS = 600L
+        private const val CANCEL_LAUNCH_HINT_DELAY_MS = 1_000L
         private const val SERVER_REACHABILITY_INTERVAL_MS = 15_000L
         private const val STATE_SCREEN = "navigation.screen"
         private const val STATE_GAME_DETAIL_PARENT = "navigation.gameDetailParent"
@@ -743,6 +752,12 @@ class MainActivity : ComponentActivity() {
                 // Activity-level handler only fires once the keyboard is dismissed.
                 if (appMode == OnboardingRoutingPolicy.AppMode.ONBOARDING) {
                     handleOnboardingBack()
+                    return
+                }
+                // The Back gesture of a phone arrives here instead of as a key, so it can't be
+                // held as LaunchTransitionOverlay asks of a Back key.
+                if (preLaunchState?.isStaging == true) {
+                    cancelStaging()
                     return
                 }
                 when (currentScreen) {
@@ -1990,6 +2005,7 @@ class MainActivity : ComponentActivity() {
      * staging, this call returns immediately — repeated clicks cannot launch multiple pipelines.
      * On failure, clears staging then sets error (recomposition-safe order).
      * On success, proceeds to activity launch and clears preLaunchState.
+     * Until the game is in place, [cancelStaging] stops it.
      */
     private fun nativeLibraryOnPlay(romId: Long) {
         // Duplicate-entry guard: reject if same romId is already staging.
@@ -2000,15 +2016,19 @@ class MainActivity : ComponentActivity() {
         }
 
         Log.d(DIAG_TAG, "MainActivity.nativeLibraryOnPlay: entered romId=$romId")
-        lifecycleScope.launch {
-            // Clear old error on retry; set staging BEFORE async work so UI recomposes.
-            val state = com.romm.androidtv.library.ui.SavePreLaunchState(romId = romId)
-                .apply { isStaging = true }
-            preLaunchState = state
-
+        // Clear old error on retry; set staging BEFORE async work so UI recomposes.
+        val state = com.romm.androidtv.library.ui.SavePreLaunchState(romId = romId)
+            .apply {
+                isStaging = true
+                isCancellable = true
+            }
+        preLaunchState = state
+        stagingJob = lifecycleScope.launch {
             try {
                 downloadQueue.awaitIfDownloadingOrCancelQueued(romId)
                 val outcome = romRepository.stageForLaunch(romId)
+                // The game is in place: what follows can't be cancelled.
+                state.isCancellable = false
                 if (outcome is com.romm.androidtv.romm.StagingOutcome.Success) {
                     cacheRefreshTick++
                     // Keep the guard active through BIOS staging and save negotiation.
@@ -2023,13 +2043,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
+                    state.isCancellable = false
                     state.isStaging = false
                     state.errorMessage = "Launch preparation failed: ${t.message}"
                 }
             }
         }
+    }
+
+    /**
+     * Stops a launch started by [nativeLibraryOnPlay] and returns to the game's page, unless the game
+     * is already in place. A download the user had queued separately goes on.
+     */
+    private fun cancelStaging() {
+        val state = preLaunchState ?: return
+        if (!state.isCancellable) return
+        Log.d(DIAG_TAG, "MainActivity.cancelStaging: romId=${state.romId}")
+        stagingJob?.cancel()
+        stagingJob = null
+        state.clear()
+        preLaunchState = null
     }
 
     private fun checkRequiredBiosAvailability(platformSlug: String) {
@@ -2747,18 +2784,39 @@ class MainActivity : ComponentActivity() {
      *
      * 1. While [SavePreLaunchState.isStaging] is true ("Preparing…"), the overlay is
      *    transparent but consumes ALL input (clicks and D-pad/back key events) so the user
-     *    cannot navigate away, back out, or re-trigger Play mid-preparation.
+     *    cannot navigate away, back out, or re-trigger Play mid-preparation. Holding Back
+     *    cancels the launch as long as [SavePreLaunchState.isCancellable].
      * 2. When [pendingNativeLaunch] is set, the overlay animates the screen to black over
      *    [LAUNCH_FADE_MS], then performs the emulation activity launch and clears the state.
      */
     @Composable
     private fun LaunchTransitionOverlay() {
         val isPreparing = preLaunchState?.isStaging == true
+        val isCancellable = preLaunchState?.isCancellable == true
         val pending = pendingNativeLaunch
         val focusRequester = remember { FocusRequester() }
         val alpha = remember { Animatable(0f) }
         // Hoisted so the clickable never recreates an interaction source mid-composition.
         val interactionSource = remember { MutableInteractionSource() }
+
+        var backHeld by remember { mutableStateOf(false) }
+        LaunchedEffect(backHeld, isCancellable) {
+            if (backHeld && isCancellable) {
+                delay(HOLD_BACK_TO_CANCEL_LAUNCH_MS)
+                backHeld = false
+                cancelStaging()
+            }
+        }
+
+        // A game that is already here starts right away, so the hint waits a moment.
+        var showCancelHint by remember { mutableStateOf(false) }
+        LaunchedEffect(isCancellable) {
+            showCancelHint = false
+            if (isCancellable) {
+                delay(CANCEL_LAUNCH_HINT_DELAY_MS)
+                showCancelHint = true
+            }
+        }
 
         // Keep the overlay transparent whenever there's no active fade-to-black. This composable
         // stays composed permanently (it's invoked unconditionally in setContent), so the Animatable
@@ -2810,8 +2868,36 @@ class MainActivity : ComponentActivity() {
                         indication = null,
                         onClick = {},
                     )
-                    .onPreviewKeyEvent { true },
-            )
+                    .onPreviewKeyEvent { event ->
+                        // The B button counts as Back: taking it here keeps Android from turning it into one.
+                        val keyCode = event.nativeKeyEvent.keyCode
+                        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                            when (event.nativeKeyEvent.action) {
+                                KeyEvent.ACTION_DOWN -> if (event.nativeKeyEvent.repeatCount == 0) backHeld = true
+                                KeyEvent.ACTION_UP -> backHeld = false
+                            }
+                        }
+                        true
+                    },
+            ) {
+                if (isCancellable && showCancelHint) {
+                    val hasTouchscreen = com.romm.androidtv.platform.LocalDeviceProfile.current.hasTouchscreen
+                    Text(
+                        text = stringResource(
+                            if (hasTouchscreen) R.string.launch_cancel else R.string.launch_hold_back_to_cancel,
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .safeDrawingPadding()
+                            .padding(bottom = 32.dp)
+                            .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(999.dp))
+                            .then(if (hasTouchscreen) Modifier.clickable { cancelStaging() } else Modifier)
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                    )
+                }
+            }
         }
     }
 
