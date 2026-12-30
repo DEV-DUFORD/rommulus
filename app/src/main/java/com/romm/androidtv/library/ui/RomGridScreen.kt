@@ -38,7 +38,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -442,16 +441,20 @@ private fun RomGridBackButton(onClick: () -> Unit) {
     }
 }
 
-/** Fires [onLoadMore] once the user has scrolled within a few rows of the end of the grid. */
+/** Games that should follow the visible ones. As many as a page, so that scrolling doesn't have to wait for one. */
+private const val GAMES_LOADED_AHEAD = 40
+
+internal fun shouldLoadMore(lastVisibleIndex: Int, itemCount: Int): Boolean =
+    itemCount > 0 && lastVisibleIndex >= itemCount - GAMES_LOADED_AHEAD
+
+/**
+ * Fires [onLoadMore] when [shouldLoadMore], and again whenever the user scrolls on. A page that
+ * failed to load is asked for again that way.
+ */
 @Composable
-private fun LoadMoreOnScrollEnd(gridState: LazyGridState, itemCount: Int, onLoadMore: () -> Unit) {
-    val shouldLoadMore by remember(itemCount) {
-        derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            itemCount > 0 && lastVisible >= itemCount - 6
-        }
-    }
+internal fun LoadMoreOnScrollEnd(gridState: LazyGridState, itemCount: Int, onLoadMore: () -> Unit) {
     LaunchedEffect(gridState, itemCount) {
-        snapshotFlow { shouldLoadMore }.collect { if (it) onLoadMore() }
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { lastVisibleIndex -> if (shouldLoadMore(lastVisibleIndex, itemCount)) onLoadMore() }
     }
 }
