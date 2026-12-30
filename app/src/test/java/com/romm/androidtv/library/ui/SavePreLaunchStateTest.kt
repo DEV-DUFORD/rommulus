@@ -1,5 +1,6 @@
 package com.romm.androidtv.library.ui
 
+import com.romm.androidtv.library.RomDownloadStatus
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Nested
@@ -493,6 +494,40 @@ class SavePreLaunchStateTest {
             assertThat(state.isAuthExpired).isTrue()
             assertThat(state.errorMessage).isEqualTo("some error")
             assertThat(state.hasOverlay).isTrue()
+        }
+    }
+
+    @Nested
+    @DisplayName("Cancelling a launch")
+    inner class Cancelling {
+
+        private fun downloading() = SavePreLaunchState(romId = 42).apply {
+            isStaging = true
+            isCancellable = true
+            download = RomDownloadStatus.Downloading(bytesDownloaded = 1, totalBytes = 4)
+        }
+
+        @Test
+        fun `a launch can't be cancelled unless it says so`() {
+            assertThat(SavePreLaunchState(romId = 42).isCancellable).isFalse()
+        }
+
+        @Test
+        fun `once the game is in place the launch goes on and can't be cancelled`() {
+            val state = downloading()
+            state.finishDownload()
+            assertThat(state.isStaging).isTrue()
+            assertThat(state.isCancellable).isFalse()
+            assertThat(state.download).isNull()
+        }
+
+        @Test
+        fun `clear resets the download`() {
+            val state = downloading()
+            state.clear()
+            assertThat(state.isStaging).isFalse()
+            assertThat(state.isCancellable).isFalse()
+            assertThat(state.download).isNull()
         }
     }
 }

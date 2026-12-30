@@ -40,8 +40,12 @@ interface RomRepository {
      * app-private storage, returning a [StagingOutcome] describing the result.
      * Only ever produces a [StagingOutcome.Success] when every check in the
      * download pipeline (section 10) passed; never partially stages content.
+     * Reports the bytes as they arrive, and stops when its coroutine is cancelled.
      */
-    suspend fun stageForLaunch(romId: Long): StagingOutcome
+    suspend fun stageForLaunch(
+        romId: Long,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)? = null,
+    ): StagingOutcome
 
     /**
      * Downloads and caches the ROM for offline play without launching an emulator
@@ -51,7 +55,7 @@ interface RomRepository {
     suspend fun downloadForOffline(
         romId: Long,
         onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)? = null,
-    ): StagingOutcome = stageForLaunch(romId)
+    ): StagingOutcome = stageForLaunch(romId, onProgress)
 }
 
 sealed interface RomMetadataResult {
@@ -152,8 +156,10 @@ class RomRepositoryImpl(
         }
     }
 
-    override suspend fun stageForLaunch(romId: Long): StagingOutcome =
-        stageInternal(romId, onProgress = null)
+    override suspend fun stageForLaunch(
+        romId: Long,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+    ): StagingOutcome = stageInternal(romId, onProgress = onProgress)
 
     override suspend fun downloadForOffline(
         romId: Long,
