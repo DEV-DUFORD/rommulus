@@ -46,6 +46,22 @@ class SavePathPolicyTest {
     }
 
     @Test
+    fun `the states of a game are apart from its saves, and shared by its save slots`() {
+        val expected = File(filesDir, "states/romm.example.com/alice/42/abc123/snes9x")
+
+        for (slot in listOf("autosave", "slot-1")) {
+            val save = SavePathPolicy.slotSramPath(filesDir, "romm.example.com", "alice", 42, "abc123", slot)
+            assertThat(SavePathPolicy.statesDirectory(save, "snes9x")?.absoluteFile).isEqualTo(expected.absoluteFile)
+        }
+    }
+
+    @Test
+    fun `a save outside the saves folder has no states`() {
+        assertThat(SavePathPolicy.statesDirectory(File(filesDir, "save/test.srm").path, "test_core")).isNull()
+        assertThat(SavePathPolicy.statesDirectory("test.srm", "test_core")).isNull()
+    }
+
+    @Test
     fun `romId must be positive`() {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
             SavePathPolicy.autosaveSramPath(filesDir, "s", "u", 0, "hash")

@@ -72,6 +72,18 @@ class NativeLibretroHost {
     /** True if the emulation thread is currently frozen via [nativeSetPaused]. */
     external fun nativeIsPaused(): Boolean
 
+    /** How many discs the running game has. `0` or `1` when there is nothing to change to. */
+    external fun nativeGetDiscCount(): Int
+
+    /** The disc that is in, counted from 0. */
+    external fun nativeGetDiscIndex(): Int
+
+    /**
+     * Puts another disc in, counted from 0. It happens as the game runs on, so for a paused one when it
+     * is resumed. False if there is no such disc.
+     */
+    external fun nativeChangeDisc(index: Int): Boolean
+
     /**
      * `[frameCount, audioFramesProduced, lastWidth, lastHeight, pixelFormat, coreRequestedShutdown,
      * audioUnderrunFrames, audioOverrunFrames, port0ButtonMask, port1ButtonMask, port2ButtonMask, port3ButtonMask,
@@ -139,6 +151,21 @@ class NativeLibretroHost {
 
     /** Restores a state written by [nativeCheckpointState], rejecting incompatible envelopes. */
     external fun nativeRestoreState(statePath: String): Boolean
+
+    /** The name and version of the loaded core, or an empty string when no session is active. */
+    external fun nativeGetCoreIdentity(): String
+
+    /**
+     * The state of the running game as its core serializes it, or null if it can't be taken now. It is
+     * taken between two frames, also while the game is paused, and waited for: not for the main thread.
+     */
+    external fun nativeSaveState(): ByteArray?
+
+    /**
+     * Loads a [state] from [nativeSaveState], after putting in the [disc] (from 0) it was saved with.
+     * Only a core with the same [nativeGetCoreIdentity] may load it. Not for the main thread either.
+     */
+    external fun nativeLoadState(state: ByteArray, disc: Int): Boolean
 
     /**
      * Returns the exact byte-size of the currently loaded core's

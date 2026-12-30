@@ -96,13 +96,18 @@ import com.romm.androidtv.emulation.model.EmulationResult
 import com.romm.androidtv.emulation.model.FilesystemCandidateAdoptionHelper
 import com.romm.androidtv.emulation.model.LaunchSessionJournal
 import com.romm.androidtv.emulation.model.SaveBackupStore
+import com.romm.androidtv.emulation.model.SavePathPolicy
+import com.romm.androidtv.emulation.model.SaveStates
 import com.romm.androidtv.emulation.model.SessionDescriptor
 import com.romm.androidtv.emulation.model.SessionDescriptorPatch
+import com.romm.androidtv.emulation.model.StatefulGame
 import com.romm.androidtv.emulation.model.sha256Hex
 import com.romm.androidtv.emulation.nativehost.NativeLibretroHost
 import com.romm.androidtv.emulation.touch.TouchControllerOverlay
 import com.romm.androidtv.emulation.touch.TouchInputCoordinator
+import com.romm.androidtv.emulation.video.DiscDialog
 import com.romm.androidtv.emulation.video.EmulationSurface
+import com.romm.androidtv.emulation.video.SaveStatesDialog
 import com.romm.androidtv.emulation.video.VideoOptionsDialog
 import com.romm.androidtv.library.ui.tvButtonFocus
 import com.romm.androidtv.library.ui.TvButton
@@ -161,6 +166,8 @@ class EmulationActivity : ComponentActivity() {
     @Volatile
     private var pendingPauseCheckpoint: java.util.concurrent.Future<*>? = null
     private var savePath: String? = null
+    /** Null when the game's save has no place of its own, as in the test core's session. */
+    private var saveStatesPage: SaveStatesPage? = null
     private var recoveryStatePath: String? = null
     private var sessionIdForJournal: String? = null
     private var candidateMetadata: CandidateSaveMetadata? = null
@@ -729,6 +736,9 @@ class EmulationActivity : ComponentActivity() {
         }
 
         this.savePath = savePath
+        if (sessionStarted && coreId != null) {
+            saveStatesPage = SavePathPolicy.statesDirectory(savePath, coreId)?.let(::createSaveStatesPage)
+        }
 
         // The hardware capability is authoritative. The persisted global preference is collected
         // in Compose so toggling it from the pause menu takes effect immediately.
@@ -750,6 +760,7 @@ class EmulationActivity : ComponentActivity() {
                             backKeyHeld = backKeyHeld,
                             quickBackTapEvents = quickBackTapEvents,
                             pauseOverlay = pauseOverlay,
+                            saveStatesPage = saveStatesPage,
                             coreIdForMapping = coreIdForMapping,
                             controllerConfigRepository = controllerConfigRepository,
                             captureCoordinator = captureCoordinator,
@@ -832,6 +843,38 @@ class EmulationActivity : ComponentActivity() {
             putExtra("rejected_reason", "another session is already active")
         })
         finish()
+    }
+
+    private fun createSaveStatesPage(directory: File): SaveStatesPage {
+        val game = object : StatefulGame {
+            override val emulator = host.nativeGetCoreIdentity()
+            override val disc get() = synchronized(checkpointLock) { host.nativeGetDiscIndex() }
+            override fun saveState() = synchronized(checkpointLock) {
+                if (sessionStarted) host.nativeSaveState() else null
+            }
+            override fun loadState(state: ByteArray, disc: Int) = synchronized(checkpointLock) {
+                sessionStarted && host.nativeLoadState(state, disc)
+            }
+        }
+        return SaveStatesPage(
+            saveStates = SaveStates(directory, game),
+            runInBackground = { job ->
+                try {
+                    // Leaving the game waits for this, like for the checkpoints.
+                    pendingPauseCheckpoint = checkpointExecutor.submit(job)
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    Log.w(TAG, "save states: the session is over")
+                }
+            },
+            onLoaded = {
+                runOnUiThread {
+                    // The game stays paused if the player has left it in the meantime.
+                    if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        pauseOverlay.value = PauseOverlay.CLOSED
+                    }
+                }
+            },
+        )
     }
 
     private fun checkpointIfRunning(): CheckpointOutcome = synchronized(checkpointLock) {
@@ -1320,6 +1363,8 @@ internal fun shouldRouteGameplayInput(
 internal fun pauseOverlayOnBackground(current: PauseOverlay): PauseOverlay = when (current) {
     PauseOverlay.CLOSED -> PauseOverlay.MENU
     PauseOverlay.MENU,
+    PauseOverlay.SAVE_STATES,
+    PauseOverlay.DISCS,
     PauseOverlay.CONTROLLER_MENU,
     PauseOverlay.VIDEO_OPTIONS,
     PauseOverlay.CONTROLLER_SETTINGS,
@@ -1364,6 +1409,7 @@ private fun EmulationScreen(
     backKeyHeld: Flow<Boolean>,
     quickBackTapEvents: Flow<Unit>,
     pauseOverlay: MutableStateFlow<PauseOverlay>,
+    saveStatesPage: SaveStatesPage?,
     coreIdForMapping: String?,
     controllerConfigRepository: ControllerConfigRepository,
     captureCoordinator: ControllerBindingCaptureCoordinator,
@@ -1414,10 +1460,15 @@ private fun EmulationScreen(
         mutableStateOf(touchLayoutOverride)
     }
 
+    var discCount by remember { mutableStateOf(0) }
+    var discIndex by remember { mutableStateOf(0) }
+
     LaunchedEffect(sessionStarted) {
         if (!sessionStarted) return@LaunchedEffect
         while (true) {
             diagnostics = host.nativeGetDiagnostics()
+            discCount = host.nativeGetDiscCount()
+            discIndex = host.nativeGetDiscIndex()
             delay(200)
         }
     }
@@ -1533,11 +1584,23 @@ private fun EmulationScreen(
         }
 
         if (sessionStarted) {
-            if (overlayState == PauseOverlay.MENU || overlayState == PauseOverlay.VIDEO_OPTIONS) {
+            if (overlayState == PauseOverlay.MENU || overlayState == PauseOverlay.VIDEO_OPTIONS ||
+                overlayState == PauseOverlay.DISCS || overlayState == PauseOverlay.SAVE_STATES
+            ) {
                 PauseMenuOverlay(
                     enabled = overlayState == PauseOverlay.MENU,
                     focusTarget = pauseMenuFocusTarget,
+                    hasSaveStates = saveStatesPage != null,
+                    hasSeveralDiscs = discCount > 1,
                     onResume = { pauseOverlay.value = PauseOverlay.CLOSED },
+                    onOpenSaveStates = {
+                        pauseMenuFocusTarget = PauseMenuFocusTarget.SAVE_STATES
+                        pauseOverlay.value = PauseOverlay.SAVE_STATES
+                    },
+                    onOpenDiscs = {
+                        pauseMenuFocusTarget = PauseMenuFocusTarget.DISCS
+                        pauseOverlay.value = PauseOverlay.DISCS
+                    },
                     onOpenVideoOptions = {
                         pauseMenuFocusTarget = PauseMenuFocusTarget.VIDEO_OPTIONS
                         pauseOverlay.value = PauseOverlay.VIDEO_OPTIONS
@@ -1547,6 +1610,31 @@ private fun EmulationScreen(
                         pauseOverlay.value = controllerSettingsTransition(hasTouchscreen)
                     },
                     onQuit = onStop,
+                )
+            }
+
+            if (overlayState == PauseOverlay.SAVE_STATES && saveStatesPage != null) {
+                val saveStates by saveStatesPage.uiState.collectAsState()
+                LaunchedEffect(saveStatesPage) { saveStatesPage.refresh() }
+                SaveStatesDialog(
+                    uiState = saveStates,
+                    onSave = saveStatesPage::save,
+                    onLoad = saveStatesPage::load,
+                    onUndoLoad = saveStatesPage::undoLoad,
+                    onDismiss = { pauseOverlay.value = PauseOverlay.MENU },
+                )
+            }
+
+            if (overlayState == PauseOverlay.DISCS) {
+                DiscDialog(
+                    discCount = discCount,
+                    currentIndex = discIndex,
+                    // The disc is changed as the game runs on, so go straight back to it.
+                    onSelect = { index ->
+                        host.nativeChangeDisc(index)
+                        pauseOverlay.value = PauseOverlay.CLOSED
+                    },
+                    onDismiss = { pauseOverlay.value = PauseOverlay.MENU },
                 )
             }
 
@@ -1647,8 +1735,12 @@ enum class LaunchFailureCategory { NONE, CORE_LOAD, CONTENT_LOAD, UNKNOWN }
 enum class PauseOverlay {
     /** No overlay visible; native gameplay input is routed normally. */
     CLOSED,
-    /** The pause menu (Resume / Video Options / Controller Settings / Quit) is visible. */
+    /** The pause menu (Resume / Save States / Change Disc / Video Options / Controller Settings / Quit) is visible. */
     MENU,
+    /** The slots to save the game to and load it from are visible; the core stays paused. */
+    SAVE_STATES,
+    /** The list of the game's discs is visible; the core stays paused. */
+    DISCS,
     /** Touchscreen-only controller-settings menu; the core stays paused. */
     CONTROLLER_MENU,
     /** The shared video-options dialog is visible; the core stays paused. */
@@ -1666,6 +1758,8 @@ enum class PauseOverlay {
  */
 enum class PauseMenuFocusTarget {
     RESUME,
+    SAVE_STATES,
+    DISCS,
     VIDEO_OPTIONS,
     CONTROLLER_SETTINGS,
     QUIT,
@@ -1680,6 +1774,8 @@ internal fun quickBackTransition(current: PauseOverlay): PauseOverlay = when (cu
     PauseOverlay.CLOSED -> PauseOverlay.MENU
     PauseOverlay.MENU -> PauseOverlay.CLOSED
     PauseOverlay.CONTROLLER_MENU -> PauseOverlay.MENU
+    PauseOverlay.SAVE_STATES -> PauseOverlay.MENU
+    PauseOverlay.DISCS -> PauseOverlay.MENU
     PauseOverlay.VIDEO_OPTIONS -> PauseOverlay.MENU
     PauseOverlay.CONTROLLER_SETTINGS -> PauseOverlay.MENU
     PauseOverlay.TOUCH_CONTROLLER_SETTINGS -> PauseOverlay.MENU
@@ -1776,8 +1872,9 @@ private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
 }
 
 /**
- * Native pause-menu overlay (LIBRETRO_REFACTOR.md section 13, Phase 6): Resume, Video Options,
- * Controller Settings, and Quit (with confirm) — the sole in-session menu, opened by a quick
+ * Native pause-menu overlay (LIBRETRO_REFACTOR.md section 13, Phase 6): Resume, Save States, Change
+ * Disc for a game with several, Video Options, Controller Settings, and Quit (with confirm) — the sole
+ * in-session menu, opened by a quick
  * Back tap. Emulation is frozen (native `paused_` flag) for the whole time this is visible; see
  * [EmulationScreen]'s overlay LaunchedEffect, which also takes a silent local-only save
  * checkpoint on the CLOSED -> MENU transition (not surfaced here — see
@@ -1793,7 +1890,11 @@ private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
 private fun PauseMenuOverlay(
     enabled: Boolean,
     focusTarget: PauseMenuFocusTarget,
+    hasSaveStates: Boolean,
+    hasSeveralDiscs: Boolean,
     onResume: () -> Unit,
+    onOpenSaveStates: () -> Unit,
+    onOpenDiscs: () -> Unit,
     onOpenVideoOptions: () -> Unit,
     onOpenControllerSettings: () -> Unit,
     onQuit: () -> Unit,
@@ -1803,6 +1904,8 @@ private fun PauseMenuOverlay(
     val pauseMenuScrollState = rememberScrollState()
     val shouldScroll = deviceProfile.hasTouchscreen && deviceProfile.isCompactHeight
     val resumeFocusRequester = remember { FocusRequester() }
+    val saveStatesFocusRequester = remember { FocusRequester() }
+    val discsFocusRequester = remember { FocusRequester() }
     val videoOptionsFocusRequester = remember { FocusRequester() }
     val controllerSettingsFocusRequester = remember { FocusRequester() }
     val quitFocusRequester = remember { FocusRequester() }
@@ -1815,6 +1918,8 @@ private fun PauseMenuOverlay(
         if (!enabled) return@LaunchedEffect
         when (focusTarget) {
             PauseMenuFocusTarget.RESUME -> resumeFocusRequester.requestFocus()
+            PauseMenuFocusTarget.SAVE_STATES -> saveStatesFocusRequester.requestFocus()
+            PauseMenuFocusTarget.DISCS -> discsFocusRequester.requestFocus()
             PauseMenuFocusTarget.VIDEO_OPTIONS -> videoOptionsFocusRequester.requestFocus()
             PauseMenuFocusTarget.CONTROLLER_SETTINGS -> controllerSettingsFocusRequester.requestFocus()
             PauseMenuFocusTarget.QUIT -> quitFocusRequester.requestFocus()
@@ -1856,6 +1961,22 @@ private fun PauseMenuOverlay(
                 modifier = Modifier.fillMaxWidth().focusRequester(resumeFocusRequester),
             ) { Text(stringResource(R.string.pause_menu_resume)) }
             Spacer(modifier = Modifier.height(8.dp))
+            if (hasSaveStates) {
+                TvOutlinedButton(
+                    onClick = onOpenSaveStates,
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().focusRequester(saveStatesFocusRequester),
+                ) { Text(stringResource(R.string.pause_menu_save_states)) }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (hasSeveralDiscs) {
+                TvOutlinedButton(
+                    onClick = onOpenDiscs,
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().focusRequester(discsFocusRequester),
+                ) { Text(stringResource(R.string.pause_menu_change_disc)) }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             TvOutlinedButton(
                 onClick = onOpenVideoOptions,
                 enabled = enabled,

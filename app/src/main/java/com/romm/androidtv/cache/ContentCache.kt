@@ -62,11 +62,23 @@ class ContentCache(
             database.remove(entry.key)
             return null
         }
+        val partsAreIntact = entry.parts.all { part ->
+            val partFile = File(part.absolutePath)
+            partFile.isFile && partFile.length() == part.sizeBytes &&
+                partFile.lastModified() == part.lastModifiedEpochMs
+        }
+        if (!partsAreIntact) {
+            database.remove(entry.key)
+            return null
+        }
         if (touch) database.touch(entry.key, clock())
         return entry
     }
 
-    /** Records a newly-downloaded, verified file under [key]. */
+    /**
+     * Records a newly-downloaded, verified file under [key]. For a game on disc [file] is its
+     * playlist, and [parts] are the files that refers to; they are checked and deleted with it.
+     */
     fun record(
         key: String,
         kind: CacheEntryKind,
@@ -81,6 +93,7 @@ class ContentCache(
         platformSlug: String = "",
         coverUrl: String? = null,
         fileName: String = "",
+        parts: List<File> = emptyList(),
     ) {
         database.upsert(
             CacheEntry(
@@ -100,8 +113,19 @@ class ContentCache(
                 coverUrl = coverUrl,
                 fileName = fileName,
                 lastModifiedEpochMs = file.lastModified(),
+                parts = parts.map { CachedPart(it.absolutePath, it.length(), it.lastModified()) },
             )
         )
+    }
+
+    /** Deletes the files behind [entry], and the folder of its parts. False if any is still there. */
+    private fun deleteFilesOf(entry: CacheEntry): Boolean {
+        val file = File(entry.absolutePath)
+        val partsDeleted = entry.parts.map { File(it.absolutePath) }.all { !it.exists() || it.delete() }
+        val deleted = partsDeleted && (!file.exists() || file.delete())
+        // Fails when something else is still in it, which is then left alone.
+        if (deleted && entry.parts.isNotEmpty()) file.parentFile?.delete()
+        return deleted
     }
 
     fun findValidRom(remoteId: Long): CacheEntry? =
@@ -145,8 +169,7 @@ class ContentCache(
 
         var removedAny = false
         for (entry in matching) {
-            val file = File(entry.absolutePath)
-            val deleted = entry.absolutePath in otherPaths || !file.exists() || file.delete()
+            val deleted = entry.absolutePath in otherPaths || deleteFilesOf(entry)
             if (deleted) {
                 database.remove(entry.key)
                 removedAny = true
@@ -173,7 +196,7 @@ class ContentCache(
      */
     fun evictIfOverQuota(quotaBytes: Long, protectedKeys: Set<String>): List<String> {
         val entries = database.all()
-        var totalSize = entries.sumOf { it.sizeBytes }
+        var totalSize = entries.sumOf { it.totalSizeBytes() }
         if (totalSize <= quotaBytes) return emptyList()
 
         val evictable = entries
@@ -183,11 +206,9 @@ class ContentCache(
         val evicted = mutableListOf<String>()
         for (entry in evictable) {
             if (totalSize <= quotaBytes) break
-            val file = File(entry.absolutePath)
-            val deleted = !file.exists() || file.delete()
-            if (deleted) {
+            if (deleteFilesOf(entry)) {
                 database.remove(entry.key)
-                totalSize -= entry.sizeBytes
+                totalSize -= entry.totalSizeBytes()
                 evicted += entry.key
             }
             // If deletion failed, leave both the file and its record in place —
@@ -197,7 +218,7 @@ class ContentCache(
     }
 
     /** Total size in bytes of every currently-recorded cache entry. */
-    fun totalSizeBytes(): Long = database.all().sumOf { it.sizeBytes }
+    fun totalSizeBytes(): Long = database.all().sumOf { it.totalSizeBytes() }
 
     /**
      * Total disk size in bytes of all cached ROM files, including extracted archives
@@ -243,13 +264,11 @@ class ContentCache(
         val failedPaths = mutableSetOf<String>()
 
         for (entry in romEntries) {
-            val file = File(entry.absolutePath)
-            val deleted = !file.exists() || file.delete()
-            if (deleted) {
+            if (deleteFilesOf(entry)) {
                 database.remove(entry.key)
                 clearedCount++
             } else {
-                failedPaths += file.absolutePath
+                failedPaths += File(entry.absolutePath).absolutePath
             }
         }
 

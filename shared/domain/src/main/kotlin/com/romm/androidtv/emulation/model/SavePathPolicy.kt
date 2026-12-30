@@ -85,6 +85,23 @@ object SavePathPolicy {
     }
 
     /**
+     * Returns the folder for the save states of the game whose save is at [savePath], or null if that
+     * path doesn't have the layout above:
+     *
+     * ```text
+     * files/states/<server-key>/<user-key>/<rom-id>/<rom-sha256>/<core-id>
+     * ```
+     *
+     * The save slots of a game share its states. Another core can't load them, so it has its own.
+     */
+    fun statesDirectory(savePath: String, coreId: String): File? {
+        val game = File(savePath).parentFile?.parentFile ?: return null
+        val saves = generateSequence(game) { it.parentFile }.elementAtOrNull(4)
+        if (saves?.name != "saves") return null
+        return saves.resolveSibling("states").resolve(game.relativeTo(saves)).resolve(sanitizeSegment(coreId))
+    }
+
+    /**
      * Replaces path-separator and parent-traversal characters that could
      * otherwise let a malicious or malformed server-provided string (a
      * username, a hash) escape the intended directory structure. None of

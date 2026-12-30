@@ -16,6 +16,7 @@
 #include "adaptive_frame_skip.h"
 #include "core_library.h"
 #include "frame_scheduler.h"
+#include "frame_tasks.h"
 #include "input_state.h"
 
 #include <native/engine/AudioSink.h>
@@ -114,6 +115,13 @@ public:
         return environment_.inputDescriptors();
     }
 
+    // The discs of the running game: how many its core knows, the one that is
+    // in, and a change to another. All count from 0 and are safe to call from
+    // any thread; see DiscTray for when a change takes effect.
+    unsigned discCount() const { return environment_.discTray().count(); }
+    unsigned discIndex() const { return environment_.discTray().index(); }
+    bool changeDisc(unsigned index) { return environment_.discTray().requestDisc(index); }
+
     // SRAM access — valid only while a core is loaded. Returns nullptr/0 if
     // the core exposes no save RAM region.
     void* memoryData(unsigned id);
@@ -135,6 +143,17 @@ public:
     // stale or incompatible state is rejected without invoking the core.
     bool checkpointState(const std::string& statePath);
     bool restoreState(const std::string& statePath);
+
+    // The state of the running game as the core serializes it, and back again.
+    // Both happen on the emulation thread between two frames, also while the
+    // game is paused, and are waited for. The disc (from 0) is the one that was
+    // in when the state was saved; it is put in first. Only load a state that a
+    // core with the same coreIdentity() saved: cores don't check that.
+    bool saveState(std::vector<uint8_t>& state);
+    bool loadState(std::vector<uint8_t> state, unsigned disc);
+
+    // The core's name and version.
+    const std::string& coreIdentity() const { return coreIdentity_; }
 
     // Enables changed-only, crash-safe SRAM checkpoints from the emulation
     // thread. The first check occurs after interval; subsequent writes only
@@ -265,6 +284,8 @@ private:
     // SRAM. Periodic checkpoints run on the emulation thread but use the
     // same boundary for consistency with explicit pause/quit checkpoints.
     mutable std::mutex coreExecutionMutex_;
+
+    FrameTasks frameTasks_;
 
     std::mutex autosaveConfigMutex_;
     std::string autosavePath_;

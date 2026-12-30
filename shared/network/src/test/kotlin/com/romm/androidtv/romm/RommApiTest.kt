@@ -97,6 +97,28 @@ class RommApiTest {
         }
 
         @Test
+        fun `gameFiles leaves out what RomM lists beside the game, and keeps a file without a category`() {
+            val rom = RommApi.parseRomInfo(
+                """
+                {
+                  "id": 44, "fs_name": "Game (USA)", "platform_slug": "n64",
+                  "files": [
+                    {"id": 1, "file_name": "Game (USA).z64", "category": "game"},
+                    {"id": 2, "file_name": "Game (USA) (Disk 2).z64", "category": null},
+                    {"id": 3, "file_name": "Game (USA) (Disk 3).z64"},
+                    {"id": 4, "file_name": "guide.txt", "category": "walkthrough"},
+                    {"id": 5, "file_name": "manual.pdf", "category": "manual"},
+                    {"id": 6, "file_name": "fix.ips", "category": "patch"}
+                  ]
+                }
+                """.trimIndent(),
+            )
+
+            assertThat(rom!!.files).hasSize(6)
+            assertThat(rom.gameFiles.map { it.fileId }).containsExactly(1L, 2L, 3L)
+        }
+
+        @Test
         fun `returns null for malformed json`() {
             assertThat(RommApi.parseRomInfo("not json")).isNull()
         }

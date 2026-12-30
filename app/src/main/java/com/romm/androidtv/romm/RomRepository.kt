@@ -11,9 +11,14 @@ import com.romm.androidtv.cache.SevenZArchiveExtractor
 import com.romm.androidtv.cache.ZipArchiveExtractor
 import com.romm.androidtv.emulation.model.CoreManifest
 import com.romm.androidtv.emulation.model.ANDROID_CORE_ABIS
+import com.romm.androidtv.emulation.model.DiscSet
 import com.romm.androidtv.emulation.model.LaunchSpec
+import com.romm.androidtv.emulation.model.discSetOf
+import com.romm.androidtv.emulation.model.sha256Hex
+import com.romm.androidtv.emulation.model.withoutCueSheetsOfChd
 import com.romm.androidtv.network.extractServerKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -71,7 +76,7 @@ sealed interface StagingOutcome {
     /** The ROM's platform has no core with [com.romm.androidtv.emulation.model.CoreLicenseFinding.approved] == true. */
     data class NoApprovedCore(val platformSlug: String) : StagingOutcome
 
-    /** Section 10: initial support explicitly rejects multi-file content with a clear message. */
+    /** Several files that aren't the discs of one game, so there is no telling which to load. */
     data class UnsupportedMultiFile(val fileCount: Int) : StagingOutcome
 
     /**
@@ -206,12 +211,22 @@ class RomRepositoryImpl(
             }
         }
 
-        // Section 10: initial support explicitly rejects multi-file content with a clear message.
-        val file = rom.files.singleOrNull()
-            ?: return@withContext StagingOutcome.UnsupportedMultiFile(rom.files.size)
+        // Several files are only launched when they are the discs of one game. RomM lists a game's
+        // walkthroughs, manuals and the like with its files; they don't count. Neither does the cue
+        // sheet beside a CHD.
+        val gameFiles = withoutCueSheetsOfChd(rom.gameFiles.ifEmpty { rom.files }) { it.fileName }
+        val file = gameFiles.singleOrNull()
+        val discSet = if (file == null) discSetOf(gameFiles) { it.fileName } else null
+        if (file == null && discSet == null) {
+            return@withContext StagingOutcome.UnsupportedMultiFile(gameFiles.size)
+        }
 
         val coreId = resolveApprovedCoreId(rom.platformSlug)
             ?: return@withContext StagingOutcome.NoApprovedCore(rom.platformSlug)
+
+        if (file == null) {
+            return@withContext stageDiscs(origin, rom, checkNotNull(discSet), coreId, serverKey, userKey, onProgress)
+        }
 
         // Detect an unsupported archive format by extension before spending any bandwidth on it
         // (section 10: "never trust just the declared content-type" — this is still extension-only
@@ -268,39 +283,16 @@ class RomRepositoryImpl(
         // check is gated behind the opt-in "verify SHA-1 on launch" advanced setting (off by
         // default) via effectiveDeclaredSha1 — most users trust their library and don't need it.
         val isArchive = declaredExtension in EXTRACTABLE_ARCHIVE_EXTENSIONS
-        val url = RommApi.romContentUrl(origin, romId, rom.fsName, fileIds = listOf(file.fileId))
-        val expectedDigests = if (!isArchive && effectiveDeclaredSha1(file.sha1Hash).isNotBlank()) {
-            mapOf(AtomicFileStore.SHA1 to file.sha1Hash)
-        } else {
-            emptyMap()
-        }
-        val activeCall = AtomicReference<Call?>(null)
-        val completionHandle = coroutineContext.job.invokeOnCompletion { cause ->
-            if (cause != null) {
-                activeCall.get()?.cancel()
-            }
-        }
-        val downloadRequest = AtomicFileStore.DownloadRequest(
-            client = client,
-            url = url,
+        val outcome = downloadFile(
+            origin = origin,
+            rom = rom,
+            file = file,
             destinationDir = contentCache.contentDir(CacheEntryKind.ROM),
             finalFileName = sanitizedCacheFileName(romId, file.fileId, file.fileName),
             expectedSizeBytes = expectedSizeBytes,
-            expectedDigests = expectedDigests,
-            digestsToCompute = setOf(AtomicFileStore.SHA256),
+            expectedSha1 = if (isArchive) "" else effectiveDeclaredSha1(file.sha1Hash),
             onProgress = onProgress,
-            isCancelled = { !isActive },
-            onCallCreated = { call ->
-                activeCall.set(call)
-                if (!isActive) call.cancel()
-            },
         )
-
-        val outcome = try {
-            AtomicFileStore.download(downloadRequest)
-        } finally {
-            completionHandle.dispose()
-        }
 
         return@withContext when (outcome) {
             is AtomicFileStore.DownloadOutcome.Success -> {
@@ -326,19 +318,160 @@ class RomRepositoryImpl(
                     is ContentPathResolution.Failure -> resolution.outcome
                 }
             }
-            is AtomicFileStore.DownloadOutcome.InsufficientSpace ->
-                StagingOutcome.InsufficientSpace(outcome.requiredBytes, outcome.availableBytes)
-            is AtomicFileStore.DownloadOutcome.SizeMismatch ->
-                StagingOutcome.CorruptedDownload("size mismatch: expected ${outcome.expectedBytes}, got ${outcome.actualBytes}")
-            is AtomicFileStore.DownloadOutcome.HashMismatch ->
-                StagingOutcome.CorruptedDownload("${outcome.algorithm} mismatch: expected ${outcome.expectedHash}, got ${outcome.actualHash}")
-            is AtomicFileStore.DownloadOutcome.HttpError ->
-                if (outcome.code == 401) StagingOutcome.AuthExpired
-                else if (outcome.code == 404) StagingOutcome.RomNotFound
-                else StagingOutcome.NetworkError("HTTP ${outcome.code}")
-            is AtomicFileStore.DownloadOutcome.NetworkError -> StagingOutcome.NetworkError(outcome.message)
-            AtomicFileStore.DownloadOutcome.Cancelled -> StagingOutcome.Cancelled
+            else -> outcome.toStagingFailure()
         }
+    }
+
+    /**
+     * Stages a game on disc. Its files go into a folder of their own, under their own names because a
+     * cue sheet names its tracks, with a playlist of the discs beside them. The playlist is what the
+     * core loads: it starts with the first disc and can change to the others.
+     *
+     * The folder is only launched once it is complete. A file that did arrive stays in it when a later
+     * one fails, so trying again doesn't fetch it a second time.
+     */
+    private suspend fun stageDiscs(
+        origin: String,
+        rom: RomInfo,
+        discSet: DiscSet<RomFileInfo>,
+        coreId: String,
+        serverKey: String,
+        userKey: String,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+    ): StagingOutcome {
+        val files = discSet.files
+        val cacheKey = contentCache.key(CacheEntryKind.ROM, serverKey, userKey, rom.romId, files.map { it.fileId })
+        val romDir = contentCache.contentDir(CacheEntryKind.ROM)
+        val dir = File(romDir, "discs/${rom.romId}_${sha256Hex(cacheKey.toByteArray()).take(16)}")
+        // A core may name files of its own after the one it was started with, so the playlist can't
+        // have the same name for every game.
+        val playlist = File(dir, "${rom.romId}.m3u")
+        val displayFileName = "${rom.fsName}.m3u"
+
+        fun launch(contentHash: String): StagingOutcome {
+            contentCache.record(
+                key = cacheKey,
+                kind = CacheEntryKind.ROM,
+                serverKey = serverKey,
+                userKey = userKey,
+                remoteId = rom.romId,
+                fileIdsKey = files.map { it.fileId }.sorted().joinToString(","),
+                contentHash = contentHash,
+                file = playlist,
+                title = rom.title,
+                platformDisplayName = rom.platformDisplayName,
+                platformSlug = rom.platformSlug,
+                coverUrl = rom.coverUrl,
+                fileName = displayFileName,
+                parts = files.map { File(dir, it.fileName) },
+            )
+            return StagingOutcome.Success(
+                buildLaunchSpec(rom.romId, contentHash, playlist.absolutePath, coreId, rom.platformSlug, displayFileName)
+            )
+        }
+
+        contentCache.findValidEntry(cacheKey)?.let { cached ->
+            onProgress?.invoke(cached.totalSizeBytes(), cached.totalSizeBytes())
+            return launch(cached.contentHash)
+        }
+
+        val present = files.filter { isAlreadyDownloaded(it, File(dir, it.fileName)) }.toSet()
+        val requiredBytes = files.filterNot { it in present }.sumOf { it.sizeBytes }
+        if (!AtomicFileStore.hasSufficientSpace(romDir, requiredBytes)) {
+            return StagingOutcome.InsufficientSpace(requiredBytes, romDir.usableSpace)
+        }
+
+        val totalBytes = files.sumOf { it.sizeBytes }.takeIf { files.all { file -> file.sizeBytes > 0 } }
+        var finishedBytes = 0L
+        val hashes = files.map { file ->
+            val target = File(dir, file.fileName)
+            val hash = if (file in present) {
+                sha256Hex(target)
+            } else {
+                val outcome = downloadFile(
+                    origin = origin,
+                    rom = rom,
+                    file = file,
+                    destinationDir = dir,
+                    finalFileName = file.fileName,
+                    expectedSizeBytes = file.sizeBytes.takeIf { it > 0 },
+                    expectedSha1 = effectiveDeclaredSha1(file.sha1Hash),
+                    onProgress = onProgress?.let { report -> { bytes, _ -> report(finishedBytes + bytes, totalBytes) } },
+                )
+                if (outcome !is AtomicFileStore.DownloadOutcome.Success) return outcome.toStagingFailure()
+                outcome.digests.getValue(AtomicFileStore.SHA256)
+            }
+            finishedBytes += target.length()
+            onProgress?.invoke(finishedBytes, totalBytes)
+            hash
+        }
+
+        playlist.writeText(discSet.discs.joinToString("") { "${it.fileName}\n" })
+        return launch(sha256Hex(hashes.joinToString("\n").toByteArray()))
+    }
+
+    /** Whether [target] is [file], left by an earlier attempt. A download only gets its name once complete. */
+    private fun isAlreadyDownloaded(file: RomFileInfo, target: File): Boolean {
+        if (file.sizeBytes <= 0 || !target.isFile || target.length() != file.sizeBytes) return false
+        val declaredSha1 = effectiveDeclaredSha1(file.sha1Hash)
+        return declaredSha1.isBlank() || declaredSha1.equals(sha1Hex(target), ignoreCase = true)
+    }
+
+    /** Downloads one of [rom]'s files, and stops when the calling coroutine is cancelled. */
+    private suspend fun downloadFile(
+        origin: String,
+        rom: RomInfo,
+        file: RomFileInfo,
+        destinationDir: File,
+        finalFileName: String,
+        expectedSizeBytes: Long?,
+        expectedSha1: String,
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+    ): AtomicFileStore.DownloadOutcome {
+        val job = currentCoroutineContext().job
+        val activeCall = AtomicReference<Call?>(null)
+        val completionHandle = job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                activeCall.get()?.cancel()
+            }
+        }
+        val downloadRequest = AtomicFileStore.DownloadRequest(
+            client = client,
+            url = RommApi.romContentUrl(origin, rom.romId, rom.fsName, fileIds = listOf(file.fileId)),
+            destinationDir = destinationDir,
+            finalFileName = finalFileName,
+            expectedSizeBytes = expectedSizeBytes,
+            expectedDigests = if (expectedSha1.isBlank()) emptyMap() else mapOf(AtomicFileStore.SHA1 to expectedSha1),
+            digestsToCompute = setOf(AtomicFileStore.SHA256),
+            onProgress = onProgress,
+            isCancelled = { !job.isActive },
+            onCallCreated = { call ->
+                activeCall.set(call)
+                if (!job.isActive) call.cancel()
+            },
+        )
+
+        return try {
+            AtomicFileStore.download(downloadRequest)
+        } finally {
+            completionHandle.dispose()
+        }
+    }
+
+    private fun AtomicFileStore.DownloadOutcome.toStagingFailure(): StagingOutcome = when (this) {
+        is AtomicFileStore.DownloadOutcome.Success -> error("a finished download is not a failure")
+        is AtomicFileStore.DownloadOutcome.InsufficientSpace ->
+            StagingOutcome.InsufficientSpace(requiredBytes, availableBytes)
+        is AtomicFileStore.DownloadOutcome.SizeMismatch ->
+            StagingOutcome.CorruptedDownload("size mismatch: expected $expectedBytes, got $actualBytes")
+        is AtomicFileStore.DownloadOutcome.HashMismatch ->
+            StagingOutcome.CorruptedDownload("$algorithm mismatch: expected $expectedHash, got $actualHash")
+        is AtomicFileStore.DownloadOutcome.HttpError ->
+            if (code == 401) StagingOutcome.AuthExpired
+            else if (code == 404) StagingOutcome.RomNotFound
+            else StagingOutcome.NetworkError("HTTP $code")
+        is AtomicFileStore.DownloadOutcome.NetworkError -> StagingOutcome.NetworkError(message)
+        AtomicFileStore.DownloadOutcome.Cancelled -> StagingOutcome.Cancelled
     }
 
     /**

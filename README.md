@@ -122,8 +122,9 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
   [Supported systems](#supported-systems)) with customizable multi-touch on-screen controls on
   mobile (including true button chording, per-orientation layout editing, and Taptic haptics on
   iPhone), physical gamepad and keyboard support, **Video Options** (Scanlines, Integer Scaling,
-  Sharp Filter, and a live **Fullscreen / Windowed** toggle on desktop), and **BIOS management** for
-  systems that require it (e.g. Sega CD, PlayStation, PlayStation 2).
+  Sharp Filter, and a live **Fullscreen / Windowed** toggle on desktop), **Save States** on Android,
+  iPhone, iPad and Apple TV (kept on the device), and **BIOS management** for systems that require
+  it (e.g. Sega CD, PlayStation, PlayStation 2).
 - **Remote Container Streaming (RomM 5.1+ / 5.4+)**: Stream games directly from RomM containers on
   iPhone, iPad, **Apple TV (native hardware-accelerated Metal WebRTC — no browser required)**,
   Android TV, Android phones/tablets/foldables, macOS, Windows desktop, Linux desktop, and Steam

@@ -30,6 +30,8 @@ data class RomFileInfo(
     val fileName: String,
     val sizeBytes: Long,
     val isTopLevel: Boolean,
+    /** What RomM takes the file for: [GAME_FILE_CATEGORY], or `walkthrough`, `manual`, `patch`, `soundtrack` and so on. */
+    val category: String,
     /** Verified-by-server content hashes, when RomM has them on file. Empty string if absent. */
     val sha1Hash: String,
     val md5Hash: String,
@@ -48,7 +50,13 @@ data class RomInfo(
     val title: String = "",
     val platformDisplayName: String = "",
     val coverUrl: String? = null,
-)
+) {
+    /** The files of the game itself, without what RomM lists beside them, such as manuals and walkthroughs. */
+    val gameFiles: List<RomFileInfo> get() = files.filter { it.category == GAME_FILE_CATEGORY }
+}
+
+/** The `category` of a game's own files; RomM also gives it to a file it has none for. */
+const val GAME_FILE_CATEGORY = "game"
 
 /** One firmware/BIOS file RomM knows about (`FirmwareSchema`). */
 data class FirmwareInfo(
@@ -104,6 +112,7 @@ internal data class RomFileJson(
     val file_name: String = "",
     val file_size_bytes: Long = 0,
     val is_top_level: Boolean = false,
+    val category: String? = null,
     val sha1_hash: String? = null,
     val md5_hash: String? = null,
     val crc_hash: String? = null,
@@ -172,6 +181,7 @@ object RommApi {
                         fileName = it.file_name,
                         sizeBytes = it.file_size_bytes,
                         isTopLevel = it.is_top_level,
+                        category = it.category ?: GAME_FILE_CATEGORY,
                         sha1Hash = it.sha1_hash.orEmpty(),
                         md5Hash = it.md5_hash.orEmpty(),
                         crcHash = it.crc_hash.orEmpty(),

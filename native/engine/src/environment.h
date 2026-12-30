@@ -5,6 +5,7 @@
 // (never silently claimed as supported).
 #pragma once
 
+#include "disc_tray.h"
 #include "libretro.h"
 #include <functional>
 #include <string>
@@ -114,6 +115,10 @@ public:
     // a stale core's strings are never read after retro_unload_game().
     void clearInputDescriptors() { inputDescriptors_.clear(); }
 
+    // The discs of the running game, from the core's disk control interface.
+    DiscTray& discTray() { return discTray_; }
+    const DiscTray& discTray() const { return discTray_; }
+
 private:
     enum retro_pixel_format pixelFormat_ = RETRO_PIXEL_FORMAT_0RGB1555;
     bool shutdownRequested_ = false;
@@ -142,6 +147,7 @@ private:
     std::unordered_set<unsigned> loggedUnsupported_;
 
     std::vector<RetainedInputDescriptor> inputDescriptors_;
+    DiscTray discTray_;
 };
 
 }  // namespace romm
