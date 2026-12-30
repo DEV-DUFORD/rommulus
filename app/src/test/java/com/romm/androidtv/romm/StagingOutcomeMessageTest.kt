@@ -44,7 +44,7 @@ class StagingOutcomeMessageTest {
         @Test
         fun `includes file count`() {
             assertThat(StagingOutcomeMessage.toUserMessage(StagingOutcome.UnsupportedMultiFile(3)))
-                .isEqualTo("This ROM has 3 files; only single-file ROMs are supported")
+                .isEqualTo("This ROM has 3 files; only a single file or the discs of one game are supported")
         }
     }
 

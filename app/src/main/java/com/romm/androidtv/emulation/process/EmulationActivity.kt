@@ -102,6 +102,7 @@ import com.romm.androidtv.emulation.model.sha256Hex
 import com.romm.androidtv.emulation.nativehost.NativeLibretroHost
 import com.romm.androidtv.emulation.touch.TouchControllerOverlay
 import com.romm.androidtv.emulation.touch.TouchInputCoordinator
+import com.romm.androidtv.emulation.video.DiscDialog
 import com.romm.androidtv.emulation.video.EmulationSurface
 import com.romm.androidtv.emulation.video.VideoOptionsDialog
 import com.romm.androidtv.library.ui.tvButtonFocus
@@ -1320,6 +1321,7 @@ internal fun shouldRouteGameplayInput(
 internal fun pauseOverlayOnBackground(current: PauseOverlay): PauseOverlay = when (current) {
     PauseOverlay.CLOSED -> PauseOverlay.MENU
     PauseOverlay.MENU,
+    PauseOverlay.DISCS,
     PauseOverlay.CONTROLLER_MENU,
     PauseOverlay.VIDEO_OPTIONS,
     PauseOverlay.CONTROLLER_SETTINGS,
@@ -1414,10 +1416,15 @@ private fun EmulationScreen(
         mutableStateOf(touchLayoutOverride)
     }
 
+    var discCount by remember { mutableStateOf(0) }
+    var discIndex by remember { mutableStateOf(0) }
+
     LaunchedEffect(sessionStarted) {
         if (!sessionStarted) return@LaunchedEffect
         while (true) {
             diagnostics = host.nativeGetDiagnostics()
+            discCount = host.nativeGetDiscCount()
+            discIndex = host.nativeGetDiscIndex()
             delay(200)
         }
     }
@@ -1533,11 +1540,18 @@ private fun EmulationScreen(
         }
 
         if (sessionStarted) {
-            if (overlayState == PauseOverlay.MENU || overlayState == PauseOverlay.VIDEO_OPTIONS) {
+            if (overlayState == PauseOverlay.MENU || overlayState == PauseOverlay.VIDEO_OPTIONS ||
+                overlayState == PauseOverlay.DISCS
+            ) {
                 PauseMenuOverlay(
                     enabled = overlayState == PauseOverlay.MENU,
                     focusTarget = pauseMenuFocusTarget,
+                    hasSeveralDiscs = discCount > 1,
                     onResume = { pauseOverlay.value = PauseOverlay.CLOSED },
+                    onOpenDiscs = {
+                        pauseMenuFocusTarget = PauseMenuFocusTarget.DISCS
+                        pauseOverlay.value = PauseOverlay.DISCS
+                    },
                     onOpenVideoOptions = {
                         pauseMenuFocusTarget = PauseMenuFocusTarget.VIDEO_OPTIONS
                         pauseOverlay.value = PauseOverlay.VIDEO_OPTIONS
@@ -1547,6 +1561,19 @@ private fun EmulationScreen(
                         pauseOverlay.value = controllerSettingsTransition(hasTouchscreen)
                     },
                     onQuit = onStop,
+                )
+            }
+
+            if (overlayState == PauseOverlay.DISCS) {
+                DiscDialog(
+                    discCount = discCount,
+                    currentIndex = discIndex,
+                    // The disc is changed as the game runs on, so go straight back to it.
+                    onSelect = { index ->
+                        host.nativeChangeDisc(index)
+                        pauseOverlay.value = PauseOverlay.CLOSED
+                    },
+                    onDismiss = { pauseOverlay.value = PauseOverlay.MENU },
                 )
             }
 
@@ -1647,8 +1674,10 @@ enum class LaunchFailureCategory { NONE, CORE_LOAD, CONTENT_LOAD, UNKNOWN }
 enum class PauseOverlay {
     /** No overlay visible; native gameplay input is routed normally. */
     CLOSED,
-    /** The pause menu (Resume / Video Options / Controller Settings / Quit) is visible. */
+    /** The pause menu (Resume / Change Disc / Video Options / Controller Settings / Quit) is visible. */
     MENU,
+    /** The list of the game's discs is visible; the core stays paused. */
+    DISCS,
     /** Touchscreen-only controller-settings menu; the core stays paused. */
     CONTROLLER_MENU,
     /** The shared video-options dialog is visible; the core stays paused. */
@@ -1666,6 +1695,7 @@ enum class PauseOverlay {
  */
 enum class PauseMenuFocusTarget {
     RESUME,
+    DISCS,
     VIDEO_OPTIONS,
     CONTROLLER_SETTINGS,
     QUIT,
@@ -1680,6 +1710,7 @@ internal fun quickBackTransition(current: PauseOverlay): PauseOverlay = when (cu
     PauseOverlay.CLOSED -> PauseOverlay.MENU
     PauseOverlay.MENU -> PauseOverlay.CLOSED
     PauseOverlay.CONTROLLER_MENU -> PauseOverlay.MENU
+    PauseOverlay.DISCS -> PauseOverlay.MENU
     PauseOverlay.VIDEO_OPTIONS -> PauseOverlay.MENU
     PauseOverlay.CONTROLLER_SETTINGS -> PauseOverlay.MENU
     PauseOverlay.TOUCH_CONTROLLER_SETTINGS -> PauseOverlay.MENU
@@ -1776,8 +1807,9 @@ private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
 }
 
 /**
- * Native pause-menu overlay (LIBRETRO_REFACTOR.md section 13, Phase 6): Resume, Video Options,
- * Controller Settings, and Quit (with confirm) — the sole in-session menu, opened by a quick
+ * Native pause-menu overlay (LIBRETRO_REFACTOR.md section 13, Phase 6): Resume, Change Disc for
+ * a game with several, Video Options, Controller Settings, and Quit (with confirm) — the sole
+ * in-session menu, opened by a quick
  * Back tap. Emulation is frozen (native `paused_` flag) for the whole time this is visible; see
  * [EmulationScreen]'s overlay LaunchedEffect, which also takes a silent local-only save
  * checkpoint on the CLOSED -> MENU transition (not surfaced here — see
@@ -1793,7 +1825,9 @@ private fun SaveFailureOverlay(onRetry: () -> Unit, onQuitAnyway: () -> Unit) {
 private fun PauseMenuOverlay(
     enabled: Boolean,
     focusTarget: PauseMenuFocusTarget,
+    hasSeveralDiscs: Boolean,
     onResume: () -> Unit,
+    onOpenDiscs: () -> Unit,
     onOpenVideoOptions: () -> Unit,
     onOpenControllerSettings: () -> Unit,
     onQuit: () -> Unit,
@@ -1803,6 +1837,7 @@ private fun PauseMenuOverlay(
     val pauseMenuScrollState = rememberScrollState()
     val shouldScroll = deviceProfile.hasTouchscreen && deviceProfile.isCompactHeight
     val resumeFocusRequester = remember { FocusRequester() }
+    val discsFocusRequester = remember { FocusRequester() }
     val videoOptionsFocusRequester = remember { FocusRequester() }
     val controllerSettingsFocusRequester = remember { FocusRequester() }
     val quitFocusRequester = remember { FocusRequester() }
@@ -1815,6 +1850,7 @@ private fun PauseMenuOverlay(
         if (!enabled) return@LaunchedEffect
         when (focusTarget) {
             PauseMenuFocusTarget.RESUME -> resumeFocusRequester.requestFocus()
+            PauseMenuFocusTarget.DISCS -> discsFocusRequester.requestFocus()
             PauseMenuFocusTarget.VIDEO_OPTIONS -> videoOptionsFocusRequester.requestFocus()
             PauseMenuFocusTarget.CONTROLLER_SETTINGS -> controllerSettingsFocusRequester.requestFocus()
             PauseMenuFocusTarget.QUIT -> quitFocusRequester.requestFocus()
@@ -1856,6 +1892,14 @@ private fun PauseMenuOverlay(
                 modifier = Modifier.fillMaxWidth().focusRequester(resumeFocusRequester),
             ) { Text(stringResource(R.string.pause_menu_resume)) }
             Spacer(modifier = Modifier.height(8.dp))
+            if (hasSeveralDiscs) {
+                TvOutlinedButton(
+                    onClick = onOpenDiscs,
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().focusRequester(discsFocusRequester),
+                ) { Text(stringResource(R.string.pause_menu_change_disc)) }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             TvOutlinedButton(
                 onClick = onOpenVideoOptions,
                 enabled = enabled,

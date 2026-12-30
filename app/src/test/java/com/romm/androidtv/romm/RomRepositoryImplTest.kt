@@ -475,6 +475,215 @@ class RomRepositoryImplTest {
             assertThat(outcome).isInstanceOf(StagingOutcome.UnsupportedMultiFile::class.java)
             assertThat((outcome as StagingOutcome.UnsupportedMultiFile).fileCount).isEqualTo(2)
         }
+
+        private fun romJson(vararg files: Pair<String, String>) = """
+            {
+              "id": 44, "fs_name": "Game (USA)", "fs_size_bytes": 900, "platform_slug": "gb", "has_multiple_files": false,
+              "files": [${files.withIndex().joinToString { (index, file) ->
+            """{"id": ${index + 1}, "file_name": "${file.first}", "file_size_bytes": 12, "category": "${file.second}"}"""
+        }}]
+            }
+        """.trimIndent()
+
+        @Test
+        fun `walkthroughs and a manual beside a single game file don't keep it from launching`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("faq.txt" to "walkthrough", "game.gb" to "game", "map.txt" to "walkthrough", "manual.pdf" to "manual")
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+            server.takeRequest()
+            assertThat(server.takeRequest().requestUrl!!.queryParameter("file_ids")).isEqualTo("2")
+        }
+
+        @Test
+        fun `only the game's own files are counted when there are several`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("disc1.gb" to "game", "disc2.gb" to "game", "faq.txt" to "walkthrough")
+                )
+            )
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isEqualTo(StagingOutcome.UnsupportedMultiFile(2))
+        }
+
+        @Test
+        fun `a CHD with its cue sheet launches as the CHD alone`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("Game (USA).cue" to "game", "faq.txt" to "walkthrough", "Game (USA).chd" to "game")
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+            server.takeRequest()
+            assertThat(server.takeRequest().requestUrl!!.queryParameter("file_ids")).isEqualTo("3")
+        }
+
+        @Test
+        fun `two CHDs that come with a file of another kind are still rejected`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("Disc 1.chd" to "game", "Disc 2.chd" to "game", "bonus.zip" to "game")
+                )
+            )
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isEqualTo(StagingOutcome.UnsupportedMultiFile(3))
+        }
+
+        @Test
+        fun `a rom whose only file is not categorized as a game still launches`() {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(romJson("game.gb" to "translation")))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+        }
+    }
+
+    @Nested
+    @DisplayName("a game of several discs")
+    inner class SeveralDiscs {
+        private val disc1 = "first disc"
+        private val disc2 = "the second disc"
+
+        private fun gameJson(sha1OfDisc2: String = "") = """
+            {
+              "id": 45, "fs_name": "Game Vol. 2 (USA)", "fs_size_bytes": 25, "platform_slug": "gb", "has_multiple_files": true,
+              "files": [
+                {"id": 5, "file_name": "Game (Disc 2).chd", "file_size_bytes": ${disc2.length}, "is_top_level": true, "sha1_hash": "$sha1OfDisc2"},
+                {"id": 4, "file_name": "Game (Disc 2).cue", "file_size_bytes": 9, "is_top_level": true},
+                {"id": 3, "file_name": "Game (Disc 1).chd", "file_size_bytes": ${disc1.length}, "is_top_level": true},
+                {"id": 2, "file_name": "Game (Disc 1).cue", "file_size_bytes": 9, "is_top_level": true},
+                {"id": 1, "file_name": "Game.m3u", "file_size_bytes": 9, "is_top_level": true}
+              ]
+            }
+        """.trimIndent()
+
+        private fun enqueue(vararg bodies: String) {
+            for (body in bodies) server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+        }
+
+        /** The file ids asked for since the last call; null for the request of the game itself. */
+        private fun requestedFileIds(): List<String?> = generateSequence {
+            server.takeRequest(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.map { it.requestUrl!!.queryParameter("file_ids") }.toList()
+
+        @Test
+        fun `launches a playlist of the discs, which are beside it under their own names`() {
+            enqueue(gameJson(), disc1, disc2)
+
+            val outcome = runBlocking { repo().stageForLaunch(45) }
+
+            val spec = (outcome as StagingOutcome.Success).launchSpec
+            val playlist = File(spec.contentPath!!)
+            assertThat(playlist.name).isEqualTo("45.m3u")
+            assertThat(playlist.readText()).isEqualTo("Game (Disc 1).chd\nGame (Disc 2).chd\n")
+            assertThat(File(playlist.parentFile, "Game (Disc 1).chd").readText()).isEqualTo(disc1)
+            assertThat(File(playlist.parentFile, "Game (Disc 2).chd").readText()).isEqualTo(disc2)
+            assertThat(spec.serverSaveFileName).isEqualTo("Game Vol. 2 (USA).srm")
+            assertThat(requestedFileIds()).containsExactly(null, "3", "5")
+        }
+
+        @Test
+        fun `a second launch downloads nothing and keeps the same identity`() {
+            enqueue(gameJson(), disc1, disc2, gameJson())
+            val cache = newCache()
+
+            val first = runBlocking { repo(cache).stageForLaunch(45) } as StagingOutcome.Success
+            val second = runBlocking { repo(cache).stageForLaunch(45) } as StagingOutcome.Success
+
+            assertThat(second.launchSpec.romHash).isEqualTo(first.launchSpec.romHash)
+            assertThat(second.launchSpec.contentPath).isEqualTo(first.launchSpec.contentPath)
+            assertThat(requestedFileIds()).containsExactly(null, "3", "5", null)
+        }
+
+        @Test
+        fun `launches without the server once it was downloaded`() {
+            enqueue(gameJson(), disc1, disc2)
+            server.enqueue(MockResponse().setResponseCode(503))
+            val cache = newCache()
+
+            val first = runBlocking { repo(cache).downloadForOffline(45) } as StagingOutcome.Success
+            val offline = runBlocking { repo(cache).stageForLaunch(45) } as StagingOutcome.Success
+
+            assertThat(offline.launchSpec.contentPath).isEqualTo(first.launchSpec.contentPath)
+            assertThat(offline.launchSpec.romHash).isEqualTo(first.launchSpec.romHash)
+            assertThat(offline.launchSpec.serverSaveFileName).isEqualTo(first.launchSpec.serverSaveFileName)
+        }
+
+        @Test
+        fun `a disc that doesn't arrive keeps the game from launching, and only that one is fetched again`() {
+            enqueue(gameJson(), disc1)
+            server.enqueue(MockResponse().setResponseCode(500))
+            enqueue(gameJson(), disc2)
+            val cache = newCache()
+
+            val failed = runBlocking { repo(cache).stageForLaunch(45) }
+            val playableOffline = cache.isRomPlayableOffline(45)
+            val retried = runBlocking { repo(cache).stageForLaunch(45) }
+
+            assertThat(failed).isEqualTo(StagingOutcome.NetworkError("HTTP 500"))
+            assertThat(playableOffline).isFalse()
+            assertThat(retried).isInstanceOf(StagingOutcome.Success::class.java)
+            assertThat(requestedFileIds()).containsExactly(null, "3", "5", null, "5")
+        }
+
+        @Test
+        fun `every disc is checked against the hash RomM has of it`() {
+            enqueue(gameJson(sha1OfDisc2 = "0".repeat(40)), disc1, disc2)
+
+            val outcome = runBlocking { repo().stageForLaunch(45) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.CorruptedDownload::class.java)
+        }
+
+        @Test
+        fun `progress runs over all discs together`() {
+            enqueue(gameJson(), disc1, disc2)
+            val total = (disc1.length + disc2.length).toLong()
+            val reports = mutableListOf<Pair<Long, Long?>>()
+
+            runBlocking { repo().downloadForOffline(45) { bytes, of -> reports += bytes to of } }
+
+            assertThat(reports.map { it.first }).isSorted().endsWith(total)
+            assertThat(reports.map { it.second }).containsOnly(total)
+        }
+
+        @Test
+        fun `a cue sheet with its tracks launches too`() {
+            enqueue(
+                """
+                {
+                  "id": 46, "fs_name": "Game (USA)", "fs_size_bytes": 16, "platform_slug": "gb", "has_multiple_files": true,
+                  "files": [
+                    {"id": 1, "file_name": "Game.bin", "file_size_bytes": 10, "is_top_level": true},
+                    {"id": 2, "file_name": "Game.cue", "file_size_bytes": 6, "is_top_level": true}
+                  ]
+                }
+                """.trimIndent(),
+                "sheet!", "raw tracks",
+            )
+
+            val outcome = runBlocking { repo().stageForLaunch(46) }
+
+            val playlist = File((outcome as StagingOutcome.Success).launchSpec.contentPath!!)
+            assertThat(playlist.readText()).isEqualTo("Game.cue\n")
+            assertThat(File(playlist.parentFile, "Game.bin").readText()).isEqualTo("raw tracks")
+        }
     }
 
     @Nested

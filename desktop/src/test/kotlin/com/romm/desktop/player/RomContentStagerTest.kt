@@ -555,6 +555,35 @@ class RomContentStagerTest {
     }
 
     @Test
+    fun `stage extracts the CHD from a package that also has its cue sheet`(@TempDir dir: Path) {
+        val chdBytes = "MComprHD".toByteArray() + ByteArray(64)
+        val archivePath = dir.resolve("fixture.zip")
+        ZipOutputStream(Files.newOutputStream(archivePath)).use { archive ->
+            archive.putNextEntry(ZipEntry("Sonic CD (USA).cue"))
+            archive.write("FILE \"Sonic CD (USA).bin\" BINARY".toByteArray())
+            archive.closeEntry()
+            archive.putNextEntry(ZipEntry("Sonic CD (USA).chd"))
+            archive.write(chdBytes)
+            archive.closeEntry()
+            archive.putNextEntry(ZipEntry("Sonic CD (USA).m3u"))
+            archive.write("Sonic CD (USA).cue".toByteArray())
+            archive.closeEntry()
+        }
+        val archiveBytes = Files.readAllBytes(archivePath)
+        val http = StubHttp { req -> StubHttp.response(req.url.toString(), body = archiveBytes) }
+
+        val staged = stager(http, dir).stage(
+            romId = 7L,
+            fileName = "Sonic CD (USA)",
+            expectedSizeBytes = archiveBytes.size.toLong(),
+            supportedExtensions = setOf(".bin", ".cue", ".iso", ".chd"),
+        )
+
+        assertThat(staged.path.fileName.toString()).isEqualTo("Sonic CD (USA).chd")
+        assertThat(Files.readAllBytes(staged.path)).containsExactly(*chdBytes)
+    }
+
+    @Test
     fun `stage classifies a size-mismatched multi-file ZIP as MultiFileContent, not a corrupt download`(@TempDir dir: Path) {
         // RomM's declared size for a multi-file ROM is the SUM of its files; the served ZIP is
         // compressed, so the size gate fires first. The bytes must still be diagnosed as a

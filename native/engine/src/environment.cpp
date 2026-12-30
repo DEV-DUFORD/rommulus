@@ -282,6 +282,35 @@ bool EnvironmentHandler::handle(unsigned cmd, void* data) {
             return true;
         }
 
+        case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: {
+            if (data == nullptr) return false;
+            *static_cast<unsigned*>(data) = 1;
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {
+            // Null takes the interface back, as Genesis Plus GX does for a cartridge.
+            discTray_.setInterface(static_cast<const struct retro_disk_control_callback*>(data));
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: {
+            // The first seven callbacks are those of the plain interface; the
+            // others name the discs and pick the first one, which aren't used.
+            const auto* ext = static_cast<const struct retro_disk_control_ext_callback*>(data);
+            if (ext == nullptr) {
+                discTray_.setInterface(nullptr);
+                return true;
+            }
+            struct retro_disk_control_callback callbacks {};
+            callbacks.set_eject_state = ext->set_eject_state;
+            callbacks.get_eject_state = ext->get_eject_state;
+            callbacks.get_image_index = ext->get_image_index;
+            callbacks.set_image_index = ext->set_image_index;
+            callbacks.get_num_images = ext->get_num_images;
+            callbacks.replace_image_index = ext->replace_image_index;
+            callbacks.add_image_index = ext->add_image_index;
+            discTray_.setInterface(&callbacks);
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_CAN_DUPE: {
             *static_cast<bool*>(data) = true;
             return true;

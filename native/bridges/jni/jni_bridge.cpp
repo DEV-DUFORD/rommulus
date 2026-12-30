@@ -160,6 +160,28 @@ Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeIsPaused(
     return (g_session != nullptr && g_session->isPaused()) ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeGetDiscCount(
+        JNIEnv* /*env*/, jobject /*thiz*/) {
+    return g_session != nullptr ? static_cast<jint>(g_session->discCount()) : 0;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeGetDiscIndex(
+        JNIEnv* /*env*/, jobject /*thiz*/) {
+    return g_session != nullptr ? static_cast<jint>(g_session->discIndex()) : 0;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeChangeDisc(
+        JNIEnv* /*env*/, jobject /*thiz*/, jint index) {
+    if (g_session == nullptr || index < 0) return JNI_FALSE;
+    return g_session->changeDisc(static_cast<unsigned>(index)) ? JNI_TRUE : JNI_FALSE;
+}
+
 // Returns [frameCount, audioFramesProduced, lastWidth, lastHeight, pixelFormat, coreRequestedShutdown,
 //          audioUnderrunFrames, audioOverrunFrames, port0ButtonMask, port1ButtonMask, port2ButtonMask, port3ButtonMask,
 //          port0LeftX, port0LeftY, port1LeftX, port1LeftY, port2LeftX, port2LeftY, port3LeftX, port3LeftY,

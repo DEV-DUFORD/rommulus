@@ -588,6 +588,7 @@ void EmulationSession::runLoop(bool& contextCreatedOut, bool& contextReleasedFor
         hardwareFrameHeightThisRun_ = 0;
         {
             std::lock_guard<std::mutex> lock(coreExecutionMutex_);
+            environment_.discTray().beforeFrame();
             core_.functions().retro_run();
         }
         if (coalesceHardwarePresentation_ &&
@@ -674,8 +675,10 @@ void EmulationSession::stop() {
     }
     core_.unload();
 
-    // The core's descriptor strings are invalid after retro_unload_game().
+    // The core's descriptor strings are invalid after retro_unload_game(),
+    // and its disk control callbacks after it is unloaded.
     environment_.clearInputDescriptors();
+    environment_.discTray().setInterface(nullptr);
 
     state_ = SessionState::kStopped;
     releaseProcessSlot();

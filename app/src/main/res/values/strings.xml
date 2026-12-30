@@ -109,6 +109,7 @@
     <!-- Pause Menu -->
     <string name="pause_menu_paused">Paused</string>
     <string name="pause_menu_resume">Resume</string>
+    <string name="pause_menu_change_disc">Change Disc</string>
     <string name="pause_menu_video_options">Video Options</string>
     <string name="pause_menu_controller_settings">Controller Settings</string>
     <string name="pause_menu_physical_controller_settings">Physical Controller Settings</string>
@@ -116,6 +117,10 @@
     <string name="pause_menu_touch_control_haptics">Touch Control Vibration</string>
     <string name="pause_menu_on_screen_controller_settings">On-Screen Controller Settings</string>
     <string name="pause_menu_quit">Quit</string>
+
+    <!-- Disc Dialog -->
+    <string name="disc_dialog_disc">Disc %1$d</string>
+    <string name="disc_dialog_current_disc">Disc %1$d (now playing)</string>
 
     <!-- Video Options Dialog -->
     <string name="video_options_title">Video Options</string>

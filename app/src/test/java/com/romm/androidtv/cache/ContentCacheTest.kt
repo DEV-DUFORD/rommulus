@@ -322,6 +322,57 @@ class ContentCacheTest {
         assertThat(cache.removeDownloadedRom(999L)).isFalse()
     }
 
+    @Nested
+    @DisplayName("a game on disc is one entry with several files")
+    inner class GameOnDisc {
+        private lateinit var folder: File
+        private lateinit var playlist: File
+        private lateinit var discs: List<File>
+        private val key get() = cache.key(CacheEntryKind.ROM, "s", "u", 5, listOf(1, 2))
+
+        @BeforeEach
+        fun recordGame() {
+            folder = File(cache.contentDir(CacheEntryKind.ROM), "discs/5").apply { mkdirs() }
+            playlist = File(folder, "5.m3u").apply { writeBytes(ByteArray(10)) }
+            discs = listOf("Disc 1.chd", "Disc 2.chd").map { name -> File(folder, name).apply { writeBytes(ByteArray(100)) } }
+            cache.record(key, CacheEntryKind.ROM, "s", "u", 5, "1,2", "hash", playlist, parts = discs)
+        }
+
+        @Test
+        fun `is found again after a restart, with the size of all its files`() {
+            val reopened = ContentCache(root, CacheDatabase(File(root, "index.json")), clock = { now })
+
+            assertThat(reopened.findValidEntry(key)!!.totalSizeBytes()).isEqualTo(210)
+            assertThat(reopened.totalSizeBytes()).isEqualTo(210)
+        }
+
+        @Test
+        fun `is no longer valid once a disc is gone or changed`() {
+            discs[1].delete()
+            assertThat(cache.findValidEntry(key)).isNull()
+
+            recordGame()
+            discs[0].appendText("x")
+            assertThat(cache.findValidEntry(key)).isNull()
+        }
+
+        @Test
+        fun `is removed with all its files`() {
+            assertThat(cache.removeDownloadedRom(5)).isTrue()
+
+            assertThat(folder).doesNotExist()
+            assertThat(cache.downloadedRomIds()).isEmpty()
+        }
+
+        @Test
+        fun `counts with all its files against the quota, and is evicted whole`() {
+            assertThat(cache.evictIfOverQuota(210, emptySet())).isEmpty()
+
+            assertThat(cache.evictIfOverQuota(209, emptySet())).containsExactly(key)
+            assertThat(folder).doesNotExist()
+        }
+    }
+
     @Test
     fun `sweeps orphaned temp files left by a killed download at construction time`() {
         val dir = cache.contentDir(CacheEntryKind.ROM).apply { mkdirs() }

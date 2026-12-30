@@ -414,7 +414,7 @@ class MainActivity : ComponentActivity() {
             averageRating = null,
             regions = emptyList(),
             languages = emptyList(),
-            fileSizeBytes = cached.sizeBytes,
+            fileSizeBytes = cached.totalSizeBytes(),
             lastPlayedIso = null,
             nowPlaying = false,
             fileName = cached.fileName.substringBeforeLast('.'),

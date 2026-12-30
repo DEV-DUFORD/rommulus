@@ -72,6 +72,18 @@ class NativeLibretroHost {
     /** True if the emulation thread is currently frozen via [nativeSetPaused]. */
     external fun nativeIsPaused(): Boolean
 
+    /** How many discs the running game has. `0` or `1` when there is nothing to change to. */
+    external fun nativeGetDiscCount(): Int
+
+    /** The disc that is in, counted from 0. */
+    external fun nativeGetDiscIndex(): Int
+
+    /**
+     * Puts another disc in, counted from 0. It happens as the game runs on, so for a paused one when it
+     * is resumed. False if there is no such disc.
+     */
+    external fun nativeChangeDisc(index: Int): Boolean
+
     /**
      * `[frameCount, audioFramesProduced, lastWidth, lastHeight, pixelFormat, coreRequestedShutdown,
      * audioUnderrunFrames, audioOverrunFrames, port0ButtonMask, port1ButtonMask, port2ButtonMask, port3ButtonMask,
