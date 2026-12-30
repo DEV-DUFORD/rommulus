@@ -8,6 +8,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.romm.androidtv.controller.adapters.AndroidControllerInputProfiles
 import com.romm.androidtv.controller.adapters.AndroidDeviceSignatureAdapter
+import com.romm.androidtv.controller.config.StickDeadzones
+import com.romm.androidtv.controller.config.withStickDeadzones
 import com.romm.androidtv.controller.isAndroidTvVirtualController
 import com.romm.androidtv.controller.model.*
 import com.romm.androidtv.controller.policy.AxisMappingPolicy
@@ -77,6 +79,9 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
 
     /** Preferred reconnect key per player port, retained across STOP/START cycles. */
     private var preferredSlotReconnectKeys: List<String?> = List(ControllerSlot.SLOT_COUNT) { null }
+
+    /** Chosen stick deadzones by the controller's unit key. */
+    private var stickDeadzones: Map<String, StickDeadzones> = emptyMap()
 
     private val virtualRemoteDeviceId = Int.MIN_VALUE
 
@@ -659,6 +664,7 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
             mapping
         } else {
             mapping.copy(axes = resolvedAxesToNeutral(resolvedAxesPerDevice[deviceId]))
+                .withStickDeadzones(stickDeadzonesOf(deviceId))
         }
         val mergedKeys = pressedKeysPerDevice[deviceId].orEmpty() +
             hatDpadKeysPerDevice[deviceId].orEmpty()
@@ -879,6 +885,18 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
     }
 
     /**
+     * Use the stick deadzones in [byUnitKey] from now on, for the controllers connected and
+     * any that connect later. A controller that is not in it uses the defaults.
+     */
+    fun setStickDeadzones(byUnitKey: Map<String, StickDeadzones>) {
+        stickDeadzones = byUnitKey
+        deviceIdToSlotIndex.keys.toList().forEach(::rebuildSnapshotForDevice)
+    }
+
+    private fun stickDeadzonesOf(deviceId: Int): StickDeadzones =
+        deviceIdToSignature[deviceId]?.unitKey?.let(stickDeadzones::get) ?: StickDeadzones()
+
+    /**
      * Install [newMapping] on [slotIndex]: re-resolve the device's axis
      * capabilities, rebuild the live snapshot from current physical input,
      * and push the updated slot exactly once.
@@ -902,6 +920,7 @@ class ControllerEventRouter : android.hardware.input.InputManager.InputDeviceLis
             newMapping
         } else {
             newMapping.copy(axes = resolvedAxesToNeutral(resolvedAxesPerDevice[deviceId]))
+                .withStickDeadzones(stickDeadzonesOf(deviceId))
         }
         val snapshot = GamepadSnapshot.fromPhysicalInput(
             (pressedKeys + hatKeys).mapNotNull { NeutralKey.fromPlatform(it) }.toSet(),

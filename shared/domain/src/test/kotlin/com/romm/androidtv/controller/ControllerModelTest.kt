@@ -492,6 +492,21 @@ class ControllerModelTest {
         }
 
         @Test
+        fun `two controllers of one model reconnect as the same one but have unit keys of their own`() {
+            val model = "vid:045e-pid:02e0-src:1689"
+            val first = DeviceSignature(model, 0x045e, 0x02e0, "Xbox", unitKey = "a")
+            val second = DeviceSignature(model, 0x045e, 0x02e0, "Xbox", unitKey = "b")
+            assertThat(first.matchesReconnect(second)).isTrue()
+            assertThat(first.unitKey).isNotEqualTo(second.unitKey)
+        }
+
+        @Test
+        fun `a controller that can't be told from others of its model has the reconnect key`() {
+            val signature = DeviceSignature("vid:045e-pid:02e0-src:1689", 0x045e, 0x02e0, "Xbox")
+            assertThat(signature.unitKey).isEqualTo(signature.reconnectKey)
+        }
+
+        @Test
         @DisplayName("full data equality still requires same name")
         fun `full equality requires same name`() {
             val sig1 = DeviceSignature("vid:045e-pid:02e0-src:1689", 0x045e, 0x02e0, "Xbox One")

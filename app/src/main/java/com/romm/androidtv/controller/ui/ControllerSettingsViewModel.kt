@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.romm.androidtv.controller.capture.ControllerBindingCaptureCoordinator
 import com.romm.androidtv.controller.capture.ControllerBindingCaptureState
+import com.romm.androidtv.controller.capture.StickCalibrationState
+import com.romm.androidtv.controller.capture.StickCalibrator
 import com.romm.androidtv.controller.config.BindingLabelFormatter
 import com.romm.androidtv.controller.config.BindingAddress
 import com.romm.androidtv.controller.config.BindingSlot
@@ -16,6 +18,9 @@ import com.romm.androidtv.controller.config.CoreControllerProfile
 import com.romm.androidtv.controller.config.CoreControlId
 import com.romm.androidtv.controller.config.InputKind
 import com.romm.androidtv.controller.config.PhysicalBinding
+import com.romm.androidtv.controller.config.Stick
+import com.romm.androidtv.controller.config.StickDeadzoneRepository
+import com.romm.androidtv.controller.config.StickDeadzones
 import com.romm.androidtv.controller.config.isPauseMenuControl
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -96,6 +101,8 @@ data class ConnectedControllerInfo(
     val deviceId: Int,
     val name: String?,
     val slotIndex: Int? = null,
+    /** What this one controller is known by, or null if that is unknown. */
+    val unitKey: String? = null,
 )
 
 internal fun playerControllerLabels(
@@ -147,6 +154,8 @@ data class ControllerConfigUiState(
     val playerControllerLabels: List<String?> = emptyList(),
     val activePlayerIndex: Int? = null,
     val rows: List<ControllerBindingRow> = emptyList(),
+    /** Chosen stick deadzones by controller; one without any uses the defaults. */
+    val stickDeadzones: Map<String, StickDeadzones> = emptyMap(),
     /** Control row currently focused (drives the artwork highlight). */
     val focusedControlId: CoreControlId? = null,
     /** Null when no capture dialog is shown. */
@@ -159,7 +168,13 @@ data class ControllerConfigUiState(
     val clearMappingsAwaitingConfirmation: Boolean = false,
     /** Brief non-blocking confirmation such as "A mapped to Button X". */
     val lastAppliedMessage: String? = null,
-)
+) {
+    /** The selected player's stick deadzones, or null when that player has no controller. */
+    val selectedStickDeadzones: StickDeadzones?
+        get() = connectedControllers.firstOrNull { it.slotIndex == selectedPlayerIndex }
+            ?.unitKey
+            ?.let { stickDeadzones[it] ?: StickDeadzones() }
+}
 
 /**
  * Drives the shared controller-configuration screen (CONTROLLER_SETTINGS.md Phase 5).
@@ -175,7 +190,9 @@ class ControllerSettingsViewModel(
     private val coreId: String,
     private val profile: CoreControllerProfile,
     private val repository: ControllerConfigRepository,
+    private val stickDeadzoneRepository: StickDeadzoneRepository,
     private val captureCoordinator: ControllerBindingCaptureCoordinator,
+    private val stickCalibrator: StickCalibrator,
     private val connectedDevicesProvider: () -> List<ConnectedControllerInfo> = { emptyList() },
     private val labelFormatter: (PhysicalBinding) -> String = { BindingLabelFormatter.label(it) },
 ) : ViewModel() {
@@ -189,6 +206,9 @@ class ControllerSettingsViewModel(
         ),
     )
     val uiState: StateFlow<ControllerConfigUiState> = _uiState.asStateFlow()
+
+    /** The open calibration, or null. Apart from [uiState] because it changes with every stick movement. */
+    val stickCalibration: StateFlow<StickCalibrationState?> = stickCalibrator.state
 
     /** Latest merged config, used for conflict decisions and row labels. */
     private var latestConfig: CoreControllerConfig? = null
@@ -210,6 +230,11 @@ class ControllerSettingsViewModel(
             }
         }
         viewModelScope.launch {
+            stickDeadzoneRepository.observe().collect { deadzones ->
+                _uiState.update { it.copy(stickDeadzones = deadzones) }
+            }
+        }
+        viewModelScope.launch {
             captureCoordinator.state.collect { captureState ->
                 _uiState.update { it.copy(capture = it.capture?.copy(captureState = captureState)) }
                 handleTerminalCaptureState(captureState)
@@ -220,6 +245,9 @@ class ControllerSettingsViewModel(
 
     fun refreshConnectedDevices() {
         val devices = connectedDevicesProvider()
+        stickCalibrator.state.value?.let { calibrating ->
+            if (devices.none { it.deviceId == calibrating.deviceId }) stickCalibrator.close()
+        }
         _uiState.update {
             it.copy(
                 connectedControllers = devices,
@@ -368,6 +396,44 @@ class ControllerSettingsViewModel(
         }
     }
 
+    /** Opens the stick calibration for the selected player's controller. */
+    fun openStickCalibration() {
+        val playerIndex = _uiState.value.selectedPlayerIndex
+        val deviceId = connectedDevicesProvider().firstOrNull { it.slotIndex == playerIndex }?.deviceId ?: return
+        stickCalibrator.open(deviceId, onStep = ::stepStickDeadzone, onMeasured = ::applyMeasuredDrift)
+    }
+
+    fun closeStickCalibration() = stickCalibrator.close()
+
+    fun measureSticks() = stickCalibrator.measure()
+
+    /** Moves the deadzone of [stick] by [steps] on the controller being calibrated. */
+    fun stepStickDeadzone(stick: Stick, steps: Int) {
+        val calibration = stickCalibrator.state.value ?: return
+        val minimum = StickDeadzones.minimumPercent(calibration.sticks[stick]?.flat ?: return)
+        stickCalibrator.select(stick)
+        viewModelScope.launch {
+            stickDeadzoneRepository.update(calibration.controllerKey) {
+                val percent = it[stick].coerceAtLeast(minimum) + steps * StickDeadzones.STEP_PERCENT
+                it.with(stick, percent.coerceIn(minimum, StickDeadzones.MAX_PERCENT))
+            }
+        }
+    }
+
+    private fun applyMeasuredDrift(drift: Map<Stick, Float>): Boolean {
+        val calibration = stickCalibrator.state.value ?: return false
+        val percents = drift.mapValues { (stick, offset) ->
+            val percent = StickDeadzones.forDrift(offset) ?: return false
+            percent.coerceAtLeast(StickDeadzones.minimumPercent(calibration.sticks[stick]?.flat ?: 0f))
+        }
+        viewModelScope.launch {
+            stickDeadzoneRepository.update(calibration.controllerKey) { current ->
+                percents.entries.fold(current) { result, (stick, percent) -> result.with(stick, percent) }
+            }
+        }
+        return true
+    }
+
     /** Reset Controller — resets only the selected player tab (no confirmation). */
     fun resetPlayer() {
         val playerIndex = _uiState.value.selectedPlayerIndex
@@ -505,7 +571,9 @@ class ControllerSettingsViewModel(
         private val coreId: String,
         private val profile: CoreControllerProfile,
         private val repository: ControllerConfigRepository,
+        private val stickDeadzoneRepository: StickDeadzoneRepository,
         private val captureCoordinator: ControllerBindingCaptureCoordinator,
+        private val stickCalibrator: StickCalibrator,
         private val connectedDevicesProvider: () -> List<ConnectedControllerInfo> = { emptyList() },
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -514,7 +582,9 @@ class ControllerSettingsViewModel(
                 coreId = coreId,
                 profile = profile,
                 repository = repository,
+                stickDeadzoneRepository = stickDeadzoneRepository,
                 captureCoordinator = captureCoordinator,
+                stickCalibrator = stickCalibrator,
                 connectedDevicesProvider = connectedDevicesProvider,
             ) as T
         }

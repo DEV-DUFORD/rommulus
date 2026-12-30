@@ -17,17 +17,14 @@ internal object AndroidControllerInputProfiles {
         axis: Int,
         normalizedValue: Float,
     ): Float {
+        return if (abs(normalizedValue) < minimumDeadzone(vendorId, productId, axis)) 0f else normalizedValue
+    }
+
+    /** The part of [axis] that is always ignored on this device, as a fraction of its travel. */
+    fun minimumDeadzone(vendorId: Int, productId: Int, axis: Int): Float {
         val isHyperkinN64Adapter =
             vendorId == HYPERKIN_VENDOR_ID && productId == HYPERKIN_PRODUCT_ID
         val isPrimaryStickAxis = axis == 0 || axis == 1
-        return if (
-            isHyperkinN64Adapter &&
-            isPrimaryStickAxis &&
-            abs(normalizedValue) < HYPERKIN_STICK_DEADZONE
-        ) {
-            0f
-        } else {
-            normalizedValue
-        }
+        return if (isHyperkinN64Adapter && isPrimaryStickAxis) HYPERKIN_STICK_DEADZONE else 0f
     }
 }

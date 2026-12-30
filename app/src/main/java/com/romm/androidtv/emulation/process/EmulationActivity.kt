@@ -77,15 +77,19 @@ import com.romm.androidtv.BuildConfig
 import com.romm.androidtv.R
 import com.romm.androidtv.config.SettingsRepository
 import com.romm.androidtv.controller.LibretroInputAdapter
+import com.romm.androidtv.controller.adapters.AndroidDeviceSignatureAdapter
 import com.romm.androidtv.controller.capture.ControllerBindingCaptureCoordinator
+import com.romm.androidtv.controller.capture.StickCalibrator
 import com.romm.androidtv.controller.config.ControllerConfigDatabase
 import com.romm.androidtv.controller.config.ControllerConfigRepository
 import com.romm.androidtv.controller.config.CoreControllerProfiles
 import com.romm.androidtv.controller.config.RoomControllerConfigRepository
+import com.romm.androidtv.controller.config.StickDeadzoneRepository
 import com.romm.androidtv.controller.config.toRouterMappings
 import com.romm.androidtv.controller.model.ControllerSlot
 import com.romm.androidtv.controller.ui.ControllerConfigScreen
 import com.romm.androidtv.controller.ui.ControllerSettingsViewModel
+import com.romm.androidtv.controller.ui.StickCalibrationScreen
 import com.romm.androidtv.controller.router.ControllerEventRouter
 import com.romm.androidtv.emulation.model.AdoptionResult
 import com.romm.androidtv.emulation.model.CandidateAdoptionHelper
@@ -194,6 +198,12 @@ class EmulationActivity : ComponentActivity() {
     private val controllerConfigRepository: ControllerConfigRepository by lazy {
         RoomControllerConfigRepository.create(ControllerConfigDatabase.database(applicationContext))
     }
+
+    private val stickDeadzoneRepository: StickDeadzoneRepository by lazy {
+        StickDeadzoneRepository(ControllerConfigDatabase.database(applicationContext).stickDeadzoneDao())
+    }
+
+    private val stickCalibrator: StickCalibrator by lazy { StickCalibrator(lifecycleScope) }
 
     /** Active core ID (Phase 7): used to resolve the controller profile for the in-pause-menu settings subpage. */
     private var coreIdForMapping: String? = null
@@ -686,6 +696,14 @@ class EmulationActivity : ComponentActivity() {
                 inputAdapter.start(lifecycleScope)
             }
 
+            lifecycleScope.launch {
+                try {
+                    stickDeadzoneRepository.observe().collect(controllerRouter::setStickDeadzones)
+                } catch (e: Exception) {
+                    Log.w(TAG, "onCreate: stick deadzone observation stopped", e)
+                }
+            }
+
             // Phase 3: live updates. observeCore emits the current merged config immediately, then
             // re-emits on any change, so in-game config edits take effect right away. Empty configs
             // produce an empty map and are a no-op on the router.
@@ -752,6 +770,8 @@ class EmulationActivity : ComponentActivity() {
                             pauseOverlay = pauseOverlay,
                             coreIdForMapping = coreIdForMapping,
                             controllerConfigRepository = controllerConfigRepository,
+                            stickDeadzoneRepository = stickDeadzoneRepository,
+                            stickCalibrator = stickCalibrator,
                             captureCoordinator = captureCoordinator,
                             controllerRouter = controllerRouter,
                             saveFailureVisible = saveFailureVisible,
@@ -1209,6 +1229,7 @@ class EmulationActivity : ComponentActivity() {
         // (consume) only while a capture is active; null when Idle lets the
         // existing gameplay/UI routing below run completely unchanged.
         captureCoordinator.onKeyEvent(event)?.let { return it }
+        stickCalibrator.onKeyEvent(event)?.let { return it }
 
         // The Xbox/game controller must never trigger the back-hint icon or the hold-to-exit
         // gesture — only the TV remote should. IMPORTANT: this Android TV box (Google TV
@@ -1289,6 +1310,7 @@ class EmulationActivity : ComponentActivity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         // Phase 4: capture raw input before all normal routing (see dispatchKeyEvent).
         captureCoordinator.onMotionEvent(event)?.let { return it }
+        stickCalibrator.onMotionEvent(event)?.let { return it }
 
         if ((event.source and InputDevice.SOURCE_JOYSTICK) == 0 &&
             (event.source and InputDevice.SOURCE_GAMEPAD) == 0
@@ -1366,6 +1388,8 @@ private fun EmulationScreen(
     pauseOverlay: MutableStateFlow<PauseOverlay>,
     coreIdForMapping: String?,
     controllerConfigRepository: ControllerConfigRepository,
+    stickDeadzoneRepository: StickDeadzoneRepository,
+    stickCalibrator: StickCalibrator,
     captureCoordinator: ControllerBindingCaptureCoordinator,
     controllerRouter: ControllerEventRouter,
     saveFailureVisible: Flow<Boolean>,
@@ -1582,6 +1606,8 @@ private fun EmulationScreen(
                 ControllerSettingsSubpage(
                     coreId = coreIdForMapping,
                     repository = controllerConfigRepository,
+                    stickDeadzoneRepository = stickDeadzoneRepository,
+                    stickCalibrator = stickCalibrator,
                     captureCoordinator = captureCoordinator,
                     controllerRouter = controllerRouter,
                     onBack = { pauseOverlay.value = PauseOverlay.MENU },
@@ -2053,6 +2079,8 @@ private fun ControllerSettingsMenu(
 private fun ControllerSettingsSubpage(
     coreId: String?,
     repository: ControllerConfigRepository,
+    stickDeadzoneRepository: StickDeadzoneRepository,
+    stickCalibrator: StickCalibrator,
     captureCoordinator: ControllerBindingCaptureCoordinator,
     controllerRouter: ControllerEventRouter,
     onBack: () -> Unit,
@@ -2067,6 +2095,8 @@ private fun ControllerSettingsSubpage(
         coreId = coreId ?: "",
         profile = profile,
         repository = repository,
+        stickDeadzoneRepository = stickDeadzoneRepository,
+        stickCalibrator = stickCalibrator,
         captureCoordinator = captureCoordinator,
         connectedDevicesProvider = {
             controllerRouter.connectedPhysicalDeviceAssignments().map { (deviceId, slotIndex) ->
@@ -2075,6 +2105,7 @@ private fun ControllerSettingsSubpage(
                     deviceId = deviceId,
                     name = device?.name,
                     slotIndex = slotIndex,
+                    unitKey = device?.let { AndroidDeviceSignatureAdapter.from(it).unitKey },
                 )
             }
         },
@@ -2103,6 +2134,7 @@ private fun ControllerSettingsSubpage(
         },
         onRowFocused = viewModel::onRowFocused,
         onRowSelected = viewModel::onRowSelected,
+        onCalibrateSticks = viewModel::openStickCalibration,
         onCaptureDialogDismiss = viewModel::dismissCaptureDialog,
         onCaptureClear = viewModel::clearPendingBinding,
         onConflictResolution = viewModel::resolveConflict,
@@ -2114,6 +2146,7 @@ private fun ControllerSettingsSubpage(
         onResetAllRequest = viewModel::requestResetAll,
         onResetAllCancel = viewModel::cancelResetAll,
     )
+    StickCalibrationScreen(viewModel)
 }
 
 /**

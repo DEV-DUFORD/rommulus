@@ -15,7 +15,12 @@ data class DeviceSignature(
     val descriptor: String,
     val vendorId: Int,
     val productId: Int,
-    val name: String
+    val name: String,
+    /**
+     * Identifies this one controller, also among others of its model, for settings that belong to
+     * it. On platforms that don't tell them apart this is the [reconnectKey].
+     */
+    val unitKey: String = descriptor,
 ) {
     /**
      * Reconnect identity key: VID + PID + source mask.

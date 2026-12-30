@@ -66,15 +66,19 @@ import com.romm.androidtv.romm.ClientTokenStore
 import com.romm.androidtv.cache.CacheDatabase
 import com.romm.androidtv.cache.ContentCache
 import com.romm.androidtv.config.SettingsRepository
+import com.romm.androidtv.controller.adapters.AndroidDeviceSignatureAdapter
 import com.romm.androidtv.controller.capture.ControllerBindingCaptureCoordinator
+import com.romm.androidtv.controller.capture.StickCalibrator
 import com.romm.androidtv.controller.ControllerAssignmentStore
 import com.romm.androidtv.controller.config.ControllerConfigDatabase
 import com.romm.androidtv.controller.config.ControllerConfigRepository
 import com.romm.androidtv.controller.config.CoreControllerProfiles
 import com.romm.androidtv.controller.config.RoomControllerConfigRepository
+import com.romm.androidtv.controller.config.StickDeadzoneRepository
 import com.romm.androidtv.controller.model.*
 import com.romm.androidtv.controller.router.ControllerEventRouter
 import com.romm.androidtv.controller.ui.ControllerConfigScreen
+import com.romm.androidtv.controller.ui.StickCalibrationScreen
 import com.romm.androidtv.controller.ui.ControllerConsoleListScreen
 import com.romm.androidtv.controller.ui.ControllerSettingsViewModel
 import com.romm.androidtv.emulation.model.CandidateExtras
@@ -447,6 +451,12 @@ class MainActivity : ComponentActivity() {
     private val controllerConfigRepository: ControllerConfigRepository by lazy {
         RoomControllerConfigRepository.create(ControllerConfigDatabase.database(applicationContext))
     }
+
+    private val stickDeadzoneRepository: StickDeadzoneRepository by lazy {
+        StickDeadzoneRepository(ControllerConfigDatabase.database(applicationContext).stickDeadzoneDao())
+    }
+
+    private val stickCalibrator: StickCalibrator by lazy { StickCalibrator(lifecycleScope) }
 
     // Gamepad injection diagnostics — shared observable state
     private val gamepadDiagnostics: GamepadInjectionDiagnostics by lazy {
@@ -1430,7 +1440,9 @@ class MainActivity : ComponentActivity() {
                                                     coreId = selectedControllerCoreId!!,
                                                     profile = profile,
                                                     repository = controllerConfigRepository,
+                                                    stickDeadzoneRepository = stickDeadzoneRepository,
                                                     captureCoordinator = captureCoordinator,
+                                                    stickCalibrator = stickCalibrator,
                                                     connectedDevicesProvider = {
                                                         controllerRouter.connectedPhysicalDeviceAssignments().map { (deviceId, slotIndex) ->
                                                             val device = InputDevice.getDevice(deviceId)
@@ -1438,6 +1450,9 @@ class MainActivity : ComponentActivity() {
                                                                 deviceId = deviceId,
                                                                 name = device?.name,
                                                                 slotIndex = slotIndex,
+                                                                unitKey = device?.let {
+                                                                    AndroidDeviceSignatureAdapter.from(it).unitKey
+                                                                },
                                                             )
                                                         }
                                                     },
@@ -1470,6 +1485,7 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 onRowFocused = controllerViewModel::onRowFocused,
                                                 onRowSelected = controllerViewModel::onRowSelected,
+                                                onCalibrateSticks = controllerViewModel::openStickCalibration,
                                                 onCaptureDialogDismiss = controllerViewModel::dismissCaptureDialog,
                                                 onCaptureClear = controllerViewModel::clearPendingBinding,
                                                 onConflictResolution = controllerViewModel::resolveConflict,
@@ -1481,6 +1497,7 @@ class MainActivity : ComponentActivity() {
                                                 onResetAllRequest = controllerViewModel::requestResetAll,
                                                 onResetAllCancel = controllerViewModel::cancelResetAll,
                                             )
+                                            StickCalibrationScreen(controllerViewModel)
                                         }
                                     }
                                     Screen.NATIVE_TOUCH_CONTROLLER_LIST -> {
@@ -3011,6 +3028,8 @@ class MainActivity : ComponentActivity() {
      */
     @Suppress("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        stickCalibrator.onKeyEvent(event)?.let { return it }
+
         // Android Back is always reserved for native handling
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             return super.dispatchKeyEvent(event)
@@ -3030,6 +3049,7 @@ class MainActivity : ComponentActivity() {
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         // Phase 4: capture raw input before all normal routing (see dispatchKeyEvent).
         captureCoordinator.onMotionEvent(event)?.let { return it }
+        stickCalibrator.onMotionEvent(event)?.let { return it }
 
         return super.dispatchGenericMotionEvent(event)
     }
