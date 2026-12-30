@@ -13,9 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -319,11 +320,15 @@ private fun SearchResultsGrid(
     LoadMoreOnScrollEnd(gridState = gridState, itemCount = roms.size, onLoadMore = onLoadMore)
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
-    val cardWidth = if (compact) 112.dp else 136.dp
     val itemSpacing = if (compact) 12.dp else 16.dp
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val columnCount = maxOf(1, ((maxWidth + itemSpacing) / (cardWidth + itemSpacing)).toInt())
+        val placedCovers = rememberPlacedCovers(
+            coverUrls = roms.map { it.coverUrl },
+            gridWidth = constraints.maxWidth,
+            spacing = itemSpacing,
+            posterWidth = if (compact) 112.dp else 136.dp,
+        )
 
         LaunchedEffect(restoreFocusRomId, roms) {
             val restoreIndex = restoreFocusRomId?.let { id ->
@@ -338,20 +343,24 @@ private fun SearchResultsGrid(
 
         LazyVerticalGrid(
             state = gridState,
-            columns = GridCells.Adaptive(minSize = cardWidth),
+            // A column for every pixel, of which each cover spans as many as it needs.
+            columns = GridCells.Fixed(constraints.maxWidth),
             contentPadding = PaddingValues(bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(roms, key = { it.id }) { rom ->
-                val itemIndex = roms.indexOf(rom)
+            itemsIndexed(
+                roms,
+                key = { _, rom -> rom.id },
+                span = { index, _ -> GridItemSpan(placedCovers[index].span) },
+            ) { itemIndex, rom ->
                 val focusRequester = cardFocusRequesters.getOrPut(rom.id) { FocusRequester() }
                 val selectable = isRomSelectable(rom)
                 GameCard(
                     title = rom.title,
                     subtitle = rom.platformDisplayName,
                     coverUrl = rom.coverUrl,
+                    placedCover = placedCovers[itemIndex],
                     isDownloaded = rom.id in downloadedRomIds,
                     downloadStatus = downloadQueue.statusFor(rom.id),
                     selectionMode = selectionMode,
@@ -372,8 +381,7 @@ private fun SearchResultsGrid(
                             }
                             val targetIndex = positionalGridNeighbor(
                                 currentIndex = itemIndex,
-                                columnCount = columnCount,
-                                itemCount = roms.size,
+                                placed = placedCovers,
                                 moveDown = moveDown,
                             ) ?: return@onPreviewKeyEvent false
                             focusScope.launch {

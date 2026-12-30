@@ -9,13 +9,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,11 +35,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.romm.androidtv.library.RomDownloadStatus
 import com.romm.androidtv.platform.currentDeviceProfile
 
@@ -50,6 +49,9 @@ private val GameCardShape = RoundedCornerShape(8.dp)
  * A poster-style cover-art card for a Home shelf or library grid, styled after
  * standard Android TV / Leanback card conventions. Supports subtle offline/download
  * status badges, progress overlay, and hold-to-select batch mode.
+ *
+ * The cover is always shown whole, on a card of its shape. A grid gives the size of the card
+ * with [placedCover]; on a shelf all cards have the same height.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -63,6 +65,7 @@ fun GameCard(
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     isSelectable: Boolean = true,
+    placedCover: PlacedCover? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit = {},
 ) {
@@ -96,17 +99,25 @@ fun GameCard(
         else -> Color.Transparent
     }
     val cardAlpha = if (selectionMode && !isSelectable) 0.45f else 1f
+    val coverSize = if (placedCover != null) {
+        with(LocalDensity.current) { DpSize(placedCover.width.toDp(), placedCover.height.toDp()) }
+    } else {
+        val height = (if (profile.usePortraitTouchLayout) 112.dp else 136.dp) / POSTER_SHAPE
+        DpSize(height * (rememberCoverShape(coverUrl) ?: POSTER_SHAPE), height)
+    }
 
     Column(
         modifier = modifier
-            .width(if (profile.usePortraitTouchLayout) 112.dp else 136.dp)
+            // In a grid the space up to the next card is part of the cell.
+            .wrapContentWidth(Alignment.Start)
+            .width(coverSize.width)
             .alpha(cardAlpha)
             .then(clickModifier),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f)
+                .height(coverSize.height)
                 .graphicsLayer {
                     val focusedScale = if (isFocused) 1.1f else 1f
                     scaleX = focusedScale
@@ -124,12 +135,7 @@ fun GameCard(
             contentAlignment = Alignment.Center,
         ) {
             if (coverUrl != null) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
+                CoverImage(coverUrl = coverUrl, contentDescription = title)
             } else {
                 Icon(
                     imageVector = Icons.Filled.SportsEsports,
