@@ -265,6 +265,7 @@ object LibraryApi {
                     coverUrl = resolveCoverUrl(origin, it.path_cover_large ?: it.path_cover_small, it.url_cover),
                     lastPlayedIso = it.rom_user?.last_played,
                     nowPlaying = it.rom_user?.now_playing ?: false,
+                    smallCoverUrl = if (it.path_cover_large == null) null else resolveCoverUrl(origin, it.path_cover_small, null),
                 )
             }
             RomListResult.Success(roms, json.total)

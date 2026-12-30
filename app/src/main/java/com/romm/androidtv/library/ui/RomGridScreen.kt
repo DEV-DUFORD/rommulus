@@ -22,9 +22,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,22 +72,6 @@ import com.romm.androidtv.platform.currentDeviceProfile
 import kotlinx.coroutines.launch
 
 /**
- * Returns the item directly above or below [currentIndex] in a grid. Keeping this
- * calculation independent of Compose makes vertical D-pad movement deterministic
- * when the destination row has not yet been composed.
- */
-internal fun positionalGridNeighbor(
-    currentIndex: Int,
-    columnCount: Int,
-    itemCount: Int,
-    moveDown: Boolean,
-): Int? {
-    if (currentIndex !in 0 until itemCount || columnCount <= 0) return null
-    val candidate = currentIndex + if (moveDown) columnCount else -columnCount
-    return candidate.takeIf { it in 0 until itemCount }
-}
-
-/**
  * Generic paginated ROM grid, used for both `PlatformDetailScreen` and
  * `CollectionDetailScreen` (UI_REFACTOR.md section 7.2/7.3). A platform or
  * collection can have hundreds of ROMs (confirmed live: 343 for one
@@ -109,6 +94,7 @@ fun RomGridScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
+    val atRest = rememberAtRest(gridState)
     val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
     val cardFocusRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val focusScope = rememberCoroutineScope()
@@ -228,13 +214,15 @@ fun RomGridScreen(
                     Text(text = "Nothing here yet.", color = RommTvColors.TextSecondary)
                 } else {
                     LoadMoreOnScrollEnd(gridState = gridState, itemCount = section.data.size, onLoadMore = viewModel::loadMore)
-                    val cardWidth = if (portraitTouchLayout) 112.dp else 136.dp
                     val itemSpacing = if (portraitTouchLayout) 12.dp else 16.dp
 
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        // This mirrors Adaptive's slot calculation. It gives D-pad Up/Down a
-                        // stable row stride even while LazyVerticalGrid composes a new row.
-                        val columnCount = maxOf(1, ((maxWidth + itemSpacing) / (cardWidth + itemSpacing)).toInt())
+                        val placedCovers = rememberPlacedCovers(
+                            coverUrls = section.data.map { it.coverUrl },
+                            gridWidth = constraints.maxWidth,
+                            spacing = itemSpacing,
+                            posterWidth = if (portraitTouchLayout) 112.dp else 136.dp,
+                        )
 
                         LaunchedEffect(restoreFocusRomId, section.data) {
                             val restoreIndex = restoreFocusRomId?.let { id ->
@@ -260,20 +248,26 @@ fun RomGridScreen(
 
                         LazyVerticalGrid(
                             state = gridState,
-                            columns = GridCells.Adaptive(minSize = cardWidth),
+                            // A column for every pixel, of which each cover spans as many as it needs.
+                            columns = GridCells.Fixed(constraints.maxWidth),
                             contentPadding = PaddingValues(bottom = 24.dp),
-                            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
                             verticalArrangement = Arrangement.spacedBy(itemSpacing),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(section.data, key = { it.id }) { rom: LibraryRom ->
-                                val itemIndex = section.data.indexOf(rom)
+                            itemsIndexed(
+                                section.data,
+                                key = { _, rom -> rom.id },
+                                span = { index, _ -> GridItemSpan(placedCovers[index].span) },
+                            ) { itemIndex, rom: LibraryRom ->
                                 val focusRequester = cardFocusRequesters.getOrPut(rom.id) { FocusRequester() }
                                 val romSelectable = isRomSelectable(rom)
                                 GameCard(
                                     title = rom.title,
                                     subtitle = rom.platformDisplayName,
                                     coverUrl = rom.coverUrl,
+                                    smallCoverUrl = rom.smallCoverUrl,
+                                    atRest = atRest,
+                                    placedCover = placedCovers[itemIndex],
                                     isDownloaded = rom.id in downloadedRomIds,
                                     downloadStatus = downloadQueue.statusFor(rom.id),
                                     selectionMode = selectionMode,
@@ -297,8 +291,7 @@ fun RomGridScreen(
                                             }
                                             val targetIndex = positionalGridNeighbor(
                                                 currentIndex = itemIndex,
-                                                columnCount = columnCount,
-                                                itemCount = section.data.size,
+                                                placed = placedCovers,
                                                 moveDown = moveDown,
                                             ) ?: return@onPreviewKeyEvent false
                                             focusScope.launch {
@@ -327,7 +320,7 @@ fun RomGridScreen(
                                 )
                             }
                             if (uiState.isLoadingMore) {
-                                item {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
                                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator(color = RommTvColors.Romm500)
                                     }
