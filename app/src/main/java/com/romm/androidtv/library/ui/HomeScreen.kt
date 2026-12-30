@@ -180,7 +180,7 @@ private fun LiveMultiplayerShelf(
     onJoin: (JoinableStreamSession) -> Unit,
 ) {
     val portraitTouchLayout = currentDeviceProfile().usePortraitTouchLayout
-    val cardWidth = if (portraitTouchLayout) 112.dp else 136.dp
+    val coverHeight = (if (portraitTouchLayout) 112.dp else 136.dp) / POSTER_SHAPE
 
     Column(modifier = Modifier.padding(bottom = 28.dp)) {
         Row(
@@ -208,7 +208,7 @@ private fun LiveMultiplayerShelf(
             items(sessions, key = { "${it.platform}:${it.container}:${it.claimedAt ?: ""}" }) { session ->
                 LiveMultiplayerCard(
                     session = session,
-                    cardWidth = cardWidth,
+                    coverHeight = coverHeight,
                     onClick = { onJoin(session) },
                 )
             }
@@ -219,7 +219,7 @@ private fun LiveMultiplayerShelf(
 @Composable
 private fun LiveMultiplayerCard(
     session: JoinableStreamSession,
-    cardWidth: Dp,
+    coverHeight: Dp,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -234,7 +234,7 @@ private fun LiveMultiplayerCard(
 
     Column(
         modifier = Modifier
-            .width(cardWidth)
+            .width(coverHeight * (rememberCoverShape(session.coverUrl) ?: POSTER_SHAPE))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -244,7 +244,7 @@ private fun LiveMultiplayerCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f)
+                .height(coverHeight)
                 .clip(RoundedCornerShape(10.dp))
                 .background(RommTvColors.NightLo)
                 .border(
@@ -253,13 +253,9 @@ private fun LiveMultiplayerCard(
                     shape = RoundedCornerShape(10.dp),
                 ),
         ) {
-            if (session.coverUrl != null) {
-                AsyncImage(
-                    model = session.coverUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            val coverUrl = session.coverUrl
+            if (coverUrl != null) {
+                CoverImage(coverUrl = coverUrl, contentDescription = title)
             } else {
                 Box(
                     modifier = Modifier.fillMaxSize().padding(8.dp),

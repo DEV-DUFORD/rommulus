@@ -3,6 +3,7 @@ package com.romm.androidtv.library.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,8 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
@@ -108,21 +110,34 @@ fun DownloadedGamesScreen(
                 color = RommTvColors.TextSecondary,
             )
         } else if (roms.isNotEmpty()) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(136.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(roms, key = { it.id }) { rom ->
-                    GameCard(
-                        title = rom.title,
-                        subtitle = rom.platformDisplayName,
-                        coverUrl = rom.coverUrl,
-                        isDownloaded = true,
-                        onClick = { onOpenGame(rom.id) },
-                    )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val placedCovers = rememberPlacedCovers(
+                    coverUrls = roms.map { it.coverUrl },
+                    gridWidth = constraints.maxWidth,
+                    spacing = 16.dp,
+                    posterWidth = 136.dp,
+                )
+                LazyVerticalGrid(
+                    // A column for every pixel, of which each cover spans as many as it needs.
+                    columns = GridCells.Fixed(constraints.maxWidth),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    itemsIndexed(
+                        roms,
+                        key = { _, rom -> rom.id },
+                        span = { index, _ -> GridItemSpan(placedCovers[index].span) },
+                    ) { index, rom ->
+                        GameCard(
+                            title = rom.title,
+                            subtitle = rom.platformDisplayName,
+                            coverUrl = rom.coverUrl,
+                            placedCover = placedCovers[index],
+                            isDownloaded = true,
+                            onClick = { onOpenGame(rom.id) },
+                        )
+                    }
                 }
             }
         }
