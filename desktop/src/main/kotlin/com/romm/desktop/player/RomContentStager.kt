@@ -1,5 +1,6 @@
 package com.romm.desktop.player
 
+import com.romm.androidtv.emulation.model.withoutCueSheetsOfChd
 import com.romm.androidtv.romm.RommApi
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -161,9 +162,10 @@ internal fun gameDownloadClient(client: OkHttpClient): OkHttpClient =
  * and a torn cache file is healed by the next launch's size/hash pass). A failed download never
  * leaves a partial destination behind. ZIP and 7z content is detected by file signature (the
  * detail API's file name may omit the archive extension), then its playable members — the entries
- * matching the selected core's supported extensions, ignoring `.m3u` playlist metadata — are
- * resolved: exactly one is extracted atomically with the same safety limits as Android, zero or
- * two-plus reject fail-closed (no usable content / genuinely multi-file ROM). A size-mismatched
+ * matching the selected core's supported extensions, ignoring `.m3u` playlist metadata and the cue
+ * sheet beside a CHD — are resolved: exactly one is extracted atomically with the same safety
+ * limits as Android, zero or two-plus reject fail-closed (no usable content / genuinely multi-file
+ * ROM). A size-mismatched
  * download that still reads as a complete archive takes this same path instead of failing as a
  * corrupt transfer, because RomM's multi-file packages are compressed ZIPs whose size can never
  * equal the declared sum of their members.
@@ -419,15 +421,16 @@ class OkHttpRomContentStager(
         // Pick the playable member(s). `.m3u` entries are playlist metadata — RomM synthesizes
         // one into every multi-file package it serves — never the payload itself, so they are
         // not candidates. A candidate is any other entry whose name matches a core-supported
-        // extension. Exactly one candidate is stageable:
+        // extension, except the cue sheet beside a CHD. Exactly one candidate is stageable:
         //  - zero candidates -> no usable content in the package (mislabeled/corrupt upload);
         //  - two or more     -> genuinely multi-file content (multi-disc / multi-part ROM),
         //    rejected as such — the archive is intact, not corrupt.
-        val candidates = entries
+        val playable = entries
             .filterNot { it.name.lowercase(Locale.ROOT).endsWith(M3U_EXTENSION) }
             .filter { entry ->
                 normalizedExtensions.any { ext -> entry.name.lowercase(Locale.ROOT).endsWith(ext) }
             }
+        val candidates = withoutCueSheetsOfChd(playable) { it.name }
         if (candidates.isEmpty()) {
             throw RomContentStagingException(
                 "downloaded ${archiveFormat.label} ROM '$safeName' contains no file supported by the selected core",

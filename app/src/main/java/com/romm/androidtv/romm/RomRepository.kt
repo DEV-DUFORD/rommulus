@@ -12,6 +12,7 @@ import com.romm.androidtv.cache.ZipArchiveExtractor
 import com.romm.androidtv.emulation.model.CoreManifest
 import com.romm.androidtv.emulation.model.ANDROID_CORE_ABIS
 import com.romm.androidtv.emulation.model.LaunchSpec
+import com.romm.androidtv.emulation.model.withoutCueSheetsOfChd
 import com.romm.androidtv.network.extractServerKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -207,8 +208,11 @@ class RomRepositoryImpl(
         }
 
         // Section 10: initial support explicitly rejects multi-file content with a clear message.
-        val file = rom.files.singleOrNull()
-            ?: return@withContext StagingOutcome.UnsupportedMultiFile(rom.files.size)
+        // RomM lists a game's walkthroughs, manuals and the like with its files; they don't count.
+        // Neither does the cue sheet beside a CHD.
+        val gameFiles = withoutCueSheetsOfChd(rom.gameFiles.ifEmpty { rom.files }) { it.fileName }
+        val file = gameFiles.singleOrNull()
+            ?: return@withContext StagingOutcome.UnsupportedMultiFile(gameFiles.size)
 
         val coreId = resolveApprovedCoreId(rom.platformSlug)
             ?: return@withContext StagingOutcome.NoApprovedCore(rom.platformSlug)

@@ -475,6 +475,83 @@ class RomRepositoryImplTest {
             assertThat(outcome).isInstanceOf(StagingOutcome.UnsupportedMultiFile::class.java)
             assertThat((outcome as StagingOutcome.UnsupportedMultiFile).fileCount).isEqualTo(2)
         }
+
+        private fun romJson(vararg files: Pair<String, String>) = """
+            {
+              "id": 44, "fs_name": "Game (USA)", "fs_size_bytes": 900, "platform_slug": "gb", "has_multiple_files": false,
+              "files": [${files.withIndex().joinToString { (index, file) ->
+            """{"id": ${index + 1}, "file_name": "${file.first}", "file_size_bytes": 12, "category": "${file.second}"}"""
+        }}]
+            }
+        """.trimIndent()
+
+        @Test
+        fun `walkthroughs and a manual beside a single game file don't keep it from launching`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("faq.txt" to "walkthrough", "game.gb" to "game", "map.txt" to "walkthrough", "manual.pdf" to "manual")
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+            server.takeRequest()
+            assertThat(server.takeRequest().requestUrl!!.queryParameter("file_ids")).isEqualTo("2")
+        }
+
+        @Test
+        fun `only the game's own files are counted when there are several`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("disc1.gb" to "game", "disc2.gb" to "game", "faq.txt" to "walkthrough")
+                )
+            )
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isEqualTo(StagingOutcome.UnsupportedMultiFile(2))
+        }
+
+        @Test
+        fun `a CHD with its cue sheet launches as the CHD alone`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("Game (USA).cue" to "game", "faq.txt" to "walkthrough", "Game (USA).chd" to "game")
+                )
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+            server.takeRequest()
+            assertThat(server.takeRequest().requestUrl!!.queryParameter("file_ids")).isEqualTo("3")
+        }
+
+        @Test
+        fun `a game of two CHDs with their cue sheets is still rejected`() {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    romJson("Disc 1.chd" to "game", "Disc 1.cue" to "game", "Disc 2.chd" to "game", "Disc 2.cue" to "game")
+                )
+            )
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isEqualTo(StagingOutcome.UnsupportedMultiFile(4))
+        }
+
+        @Test
+        fun `a rom whose only file is not categorized as a game still launches`() {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(romJson("game.gb" to "translation")))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("hello world!"))
+
+            val outcome = runBlocking { repo().stageForLaunch(44) }
+
+            assertThat(outcome).isInstanceOf(StagingOutcome.Success::class.java)
+        }
     }
 
     @Nested
