@@ -959,9 +959,14 @@ static void testAdaptiveTouchShouldersAndDecks() {
     EXPECT_EQ(merged.axes.rx, 10);
     EXPECT_EQ(merged.axes.ry, 0);
 
-    // 5. Standard deck latch lock & UNLOCK + 4-axis PadRefresh
-    deck.deck = TouchDeck::Standard;
+    // 5. Standard deck defaults to Right Stick (since physical D-Pad defaults to Left Stick) + latch lock & UNLOCK
+    TouchDeckState defaultDeck;
+    EXPECT_TRUE(defaultDeck.standardRightStick);
     const auto gStd = computeDeckGeometry(TouchDeck::Standard, HudMode::Full);
+    defaultDeck.update(true, false, gStd.stickPad.x + gStd.stickPad.w - 4, gStd.stickPad.y + gStd.stickPad.h / 2,
+                       HudMode::Full, shBoth);
+    EXPECT_TRUE(defaultDeck.stickTouched && defaultDeck.stickDrivesRight && defaultDeck.stickX == 10);
+    deck.deck = TouchDeck::Standard;
     EXPECT_EQ(deck.update(true, true, gStd.leftShoulderLock.x + 4, gStd.leftShoulderLock.y + 4, HudMode::Full, shBoth),
               TouchAction::ToggleLockLeftShoulder);
     EXPECT_TRUE((deck.lockedButtons & (1u << PadLayout::kLB)) != 0);

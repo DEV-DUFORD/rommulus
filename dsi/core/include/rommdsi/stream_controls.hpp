@@ -168,7 +168,7 @@ DeckGeometry computeDeckGeometry(TouchDeck deck, HudMode hud);
 
 struct TouchDeckState {
     TouchDeck deck = TouchDeck::Standard;
-    bool standardRightStick = false; // In Standard deck: false = Left Stick, true = Right Stick
+    bool standardRightStick = true;  // In Standard deck: true = Right Stick (D-Pad defaults to Left Stick), false = Left Stick
     uint32_t lockedButtons = 0;      // Bitmask of latched W3C buttons (LT/RT/LB/RB/L3/R3)
     uint32_t pressedButtons = 0;     // Currently held touch W3C buttons
     bool stickTouched = false;
