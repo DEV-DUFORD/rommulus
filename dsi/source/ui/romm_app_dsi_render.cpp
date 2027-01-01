@@ -1,4 +1,5 @@
 #include "romm_app_dsi.hpp"
+#include "../stream/transport.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -183,7 +184,8 @@ void RommAppDSi::renderTopScreen() {
         topHud_.drawTextCentered(128, 76, pal.textPrimary, p.displayName, 1, 200);
         topHud_.drawTextCentered(128, 96, pal.romm200, std::to_string(p.romCount) + " ROMs", 1);
         topHud_.drawTextCentered(128, 114, pal.textSecondary,
-                                 emu ? ("Launcher: " + emu->displayName) : "Browse Only", 1);
+                                 emu ? ("Launcher: " + emu->displayName) :
+                                 streamConfig_.isPlatformStreamable(p.slug) ? "WebRTC streaming" : "Browse Only", 1);
     } else {
         texCache_.clearPendingFocus();
         topHud_.fillRoundedRect(24, 56, 208, 84, pal.ink);
@@ -420,7 +422,8 @@ void RommAppDSi::renderBottomPlatforms(const RommPalette& pal) {
         bottomFb_.drawText(14, y + 7, sel ? ColorRGBA(255, 255, 255) : pal.textPrimary, p.displayName, 1, 198);
 
         const auto* emu = EmulatorRegistry::primaryEmulatorForPlatform(p.slug, settings_);
-        std::string badge = emu ? std::to_string(p.romCount) : "Info";
+        std::string badge = emu ? std::to_string(p.romCount) :
+                            streamConfig_.isPlatformStreamable(p.slug) ? "Live" : "Info";
         int bw = FbCanvas::measureText(badge, 1);
         bottomFb_.drawText(246 - bw, y + 7, sel ? pal.romm200 : pal.textSecondary, badge, 1, 34);
     }
@@ -477,11 +480,13 @@ void RommAppDSi::renderBottomSettings(const RommPalette& pal) {
     for (const auto& st : emuStatuses_) if (st.installed) ++installedEmus;
 
     struct Row { std::string label; std::string val; };
-    Row rows[11] = {
+    Row rows[13] = {
         {"Theme", themeDisplayName(settings_.theme)},
+        {"Stream Controls", "Remap >"},
         {"Emulator Manager", std::to_string(installedEmus) + "/" + std::to_string(emuStatuses_.size()) + " >"},
         {"BIOS / Firmware", "Manage >"},
         {"Auto-Sync Saves", settings_.autoSyncSaves ? "ON" : "OFF"},
+        {"Show Streamable", settings_.showStreamableGames ? "ON" : "OFF"},
         {"Show Unsupported", settings_.showUnsupportedSystems ? "ON" : "OFF"},
         {"DS CPU Boost 133MHz", settings_.ndsBoostCpu ? "ON" : "OFF"},
         {"DS VRAM Boost", settings_.ndsBoostVram ? "ON" : "OFF"},
@@ -491,11 +496,11 @@ void RommAppDSi::renderBottomSettings(const RommPalette& pal) {
         {"Sign Out", settings_.username.empty() ? "Login" : settings_.username}
     };
 
-    settingsSel_ = std::clamp(settingsSel_, 0, 10);
-    settingsScroll_ = std::clamp(settingsScroll_, 0, std::max(0, 11 - kVisibleListRows));
+    settingsSel_ = std::clamp(settingsSel_, 0, 12);
+    settingsScroll_ = std::clamp(settingsScroll_, 0, std::max(0, 13 - kVisibleListRows));
     for (int row = 0; row < kVisibleListRows; ++row) {
         int idx = settingsScroll_ + row;
-        if (idx >= 11) break;
+        if (idx >= 13) break;
         bool sel = (idx == settingsSel_);
         int y = 26 + row * 23;
 
@@ -515,10 +520,14 @@ void RommAppDSi::renderBottomGameDetail(const RommPalette& pal) {
 
     bool hasLocal = detailHasLocal_;
     const auto* emu = detailPrimaryEmu_;
+    bool streamable = canStreamDetail();
 
     std::string statusLine;
     ColorRGBA statusCol = pal.badgeWarning();
-    if (!emu) {
+    if (streamable && !emu) {
+        statusLine = shortPlatformTag(detail_.platformSlug) + " / WebRTC 192x144 / 30 FPS";
+        statusCol = pal.badgeSuccess();
+    } else if (!emu) {
         statusLine = shortPlatformTag(detail_.platformSlug) + " · Browse only";
     } else if (detailPlanOk_) {
         statusLine = shortPlatformTag(detail_.platformSlug) + (hasLocal ? " · On SD" : " · Cloud");
@@ -541,6 +550,13 @@ void RommAppDSi::renderBottomGameDetail(const RommPalette& pal) {
     }
 
     // Action Deck buttons
+    if (streamable && !emu) {
+        drawButton({8, 72, 240, 28}, "STREAM GAME", detailActionSel_ == 0, pal.badgeSuccess(), pal.textPrimary);
+        drawButton({8, 106, 240, 24}, detailIsFavorite_ ? "* Favorited" : "+ Favorite",
+                   detailActionSel_ == 1, pal.stageLo, pal.textPrimary);
+        drawButton({8, 166, 72, 20}, "B: Back", false, pal.ink, pal.textSecondary);
+        return;
+    }
     std::string playLbl = hasLocal ? "PLAY (Sync & Boot)" : "DOWNLOAD & PLAY";
     drawButton({8, 72, 240, 28}, playLbl, detailActionSel_ == 0,
                emu ? pal.badgeSuccess() : pal.stageLo, ColorRGBA(255, 255, 255));
@@ -556,10 +572,234 @@ void RommAppDSi::renderBottomGameDetail(const RommPalette& pal) {
                detailActionSel_ == 4, detailIsFavorite_ ? pal.romm600 : pal.stageLo, pal.textPrimary);
 
     drawButton({8, 166, 72, 20}, "B: Back", false, pal.ink, pal.textSecondary);
-    bottomFb_.drawText(90, 173, pal.textSecondary, "D-Pad / Touch  |  A: Select", 1);
+    if (streamable)
+        drawButton({88, 166, 160, 20}, "X: Stream 192x144", detailActionSel_ == 5, pal.romm500, pal.textPrimary);
+    else
+        bottomFb_.drawText(90, 173, pal.textSecondary, "D-Pad / Touch  |  A: Select", 1);
+}
+
+void RommAppDSi::drawStreamControls(const stream::StreamStats& stats, bool audioEnabled, bool playing,
+                                    stream::HudMode hud, const stream::TouchDeckState& deckState,
+                                    const stream::TouchShoulders& shoulders, bool statsOnly) {
+    using namespace stream;
+    const auto pal = paletteForTheme(settings_.theme);
+    const auto g = computeDeckGeometry(deckState.deck, hud);
+
+    auto toRect = [](const TouchRect& r) { return RectI{r.x, r.y, r.w, r.h}; };
+    auto drawPill = [&](const TouchRect& r, const std::string& label, ColorRGBA bg, ColorRGBA border, ColorRGBA fg) {
+        bottomFb_.fillRoundedRect(r.x, r.y, r.w, r.h, bg);
+        bottomFb_.drawRectBorder(r.x, r.y, r.w, r.h, border);
+        bottomFb_.drawTextCentered(r.x + r.w / 2, r.y + (r.h - 7) / 2, fg, label, 1, r.w - 4);
+    };
+
+    // Header strip (26 px for Off/Mini, 44 px for Full Debug)
+    bottomFb_.fillRect(0, 0, 256, g.headerHeight, pal.ink);
+    bottomFb_.drawHLine(0, g.headerHeight - 1, 256, pal.romm600);
+
+    if (hud == HudMode::Full) {
+        if (playing) {
+            char line[64];
+            std::snprintf(line, sizeof(line), "%u/%uF RX%u G%u R%u W%u",
+                          stats.fps, stats.targetFps, stats.incomingFps,
+                          stats.gaps, stats.recovered, stats.waiting);
+            bottomFb_.drawText(4, 3, pal.textPrimary, line, 1, 200);
+            std::snprintf(line, sizeof(line), "V%u%% S%u%% P%u Q%u/%u Sk%u E%u",
+                          stats.videoPercent, stats.srtpPercent, stats.maxInputMs,
+                          stats.avgQueueMs, stats.maxQueueMs, stats.skipped, stats.errors);
+            bottomFb_.drawText(4, 17, pal.romm200, line, 1, 200);
+            std::snprintf(line, sizeof(line), "AD%u/%u PCM%u+%u Dry%u",
+                          stats.audioDrops, stats.audioPackets, stats.audioMs,
+                          stats.bridgedMs, stats.audioUnderruns);
+            bottomFb_.drawText(4, 31, pal.textPrimary, line, 1, 200);
+        } else {
+            bottomFb_.drawText(4, 8, pal.textPrimary, detail_.title, 1, 200);
+            bottomFb_.drawText(4, 24, pal.romm200, "Waiting for 192x144 H.264", 1, 200);
+        }
+        drawPill(g.menuBtn, "MENU", pal.romm500, pal.romm200, ColorRGBA(255, 255, 255));
+        drawPill(g.deckBtn, touchDeckShortName(deckState.deck), pal.cardSurface(), pal.romm400, pal.romm200);
+    } else {
+        if (!playing) {
+            bottomFb_.drawText(6, 3, pal.textPrimary, detail_.title, 1, 140);
+            bottomFb_.drawText(6, 14, pal.romm200, "Waiting for video..", 1, 140);
+        } else if (hud == HudMode::Mini) {
+            char line[48];
+            std::snprintf(line, sizeof(line), "%u FPS  %s", stats.fps, audioEnabled ? "Audio ON" : "Muted");
+            bottomFb_.drawText(6, 3, pal.textPrimary, detail_.title, 1, 140);
+            bottomFb_.drawText(6, 14, pal.romm200, line, 1, 140);
+        } else {
+            bottomFb_.drawText(6, 9, pal.textPrimary, detail_.title, 1, 140);
+        }
+        drawPill(g.deckBtn, std::string("D:") + touchDeckShortName(deckState.deck),
+                 pal.cardSurface(), pal.romm400, pal.romm200);
+        drawPill(g.menuBtn, "MENU", pal.romm500, pal.romm200, ColorRGBA(255, 255, 255));
+    }
+
+    if (statsOnly) {
+        const size_t bytes = static_cast<size_t>(256 * g.headerHeight) * sizeof(uint16_t);
+        DC_FlushRange(bottomFb_.data(), bytes);
+        dmaCopy(bottomFb_.data(), bgGetGfxPtr(bottomBg_), bytes);
+        return;
+    }
+
+    bottomFb_.fillRect(0, g.headerHeight, 256, 192 - g.headerHeight, pal.nightLo);
+
+    auto drawPadWithLock = [&](const TouchRect& padRect, const TouchRect& lockRect,
+                               const char* label, int buttonIdx) {
+        const bool pressed = (deckState.pressedButtons & (1u << buttonIdx)) != 0;
+        const bool locked  = (deckState.lockedButtons & (1u << buttonIdx)) != 0;
+        ColorRGBA bg = pressed ? pal.romm500 : (locked ? pal.romm600 : pal.cardSurface());
+        ColorRGBA border = pressed ? ColorRGBA(255, 255, 255) : (locked ? pal.badgeSuccess() : pal.cardBorder());
+        bottomFb_.fillRoundedRect(padRect.x, padRect.y, padRect.w, padRect.h, bg);
+        bottomFb_.drawRectBorder(padRect.x, padRect.y, padRect.w, padRect.h, border);
+        int textScale = (padRect.h >= 24) ? 2 : 1;
+        int textH = 7 * textScale;
+        bottomFb_.drawTextCentered(padRect.x + padRect.w / 2, padRect.y + (padRect.h - textH) / 2,
+                                   (pressed || locked) ? ColorRGBA(255, 255, 255) : pal.textPrimary,
+                                   label, textScale, padRect.w - 6);
+
+        if (lockRect.w > 0) {
+            ColorRGBA lbg = locked ? pal.badgeSuccess() : pal.stageLo;
+            ColorRGBA lbd = locked ? ColorRGBA(255, 255, 255) : pal.cardBorder();
+            ColorRGBA lfg = locked ? ColorRGBA(255, 255, 255) : pal.textSecondary;
+            bottomFb_.fillRoundedRect(lockRect.x, lockRect.y, lockRect.w, lockRect.h, lbg);
+            bottomFb_.drawRectBorder(lockRect.x, lockRect.y, lockRect.w, lockRect.h, lbd);
+            bottomFb_.drawTextCentered(lockRect.x + lockRect.w / 2, lockRect.y + (lockRect.h - 7) / 2,
+                                       lfg, locked ? "LOCKED" : "LOCK", 1, lockRect.w - 4);
+        }
+    };
+
+    auto drawStickPad = [&](const TouchRect& r, const char* title) {
+        const bool active = deckState.stickTouched;
+        bottomFb_.fillRoundedRect(r.x, r.y, r.w, r.h, active ? pal.stageHi : pal.cardSurface());
+        bottomFb_.drawRectBorder(r.x, r.y, r.w, r.h, active ? pal.romm200 : pal.romm400);
+
+        const int cx = r.x + r.w / 2;
+        const int cy = r.y + r.h / 2;
+        const int half = std::max(8, std::min(r.w, r.h) / 2 - 10);
+
+        bottomFb_.drawRectBorder(cx - half, cy - half, half * 2, half * 2, pal.stageLo);
+        bottomFb_.drawHLine(cx - half, cy, half * 2, pal.stageLo);
+        bottomFb_.drawVLine(cx, cy - half, half * 2, pal.stageLo);
+
+        bottomFb_.drawTextCentered(cx, r.y + 4, pal.romm200, title, 1, r.w - 8);
+        if (r.h >= 120) {
+            bottomFb_.drawTextCentered(cx, r.y + r.h - 11, pal.textSecondary, "Drag to steer", 1, r.w - 8);
+        }
+
+        int kx = cx + (active ? (deckState.stickX * half) / 10 : 0);
+        int ky = cy + (active ? (deckState.stickY * half) / 10 : 0);
+        bottomFb_.fillRoundedRect(kx - 5, ky - 5, 11, 11, active ? pal.romm400 : pal.romm600);
+        bottomFb_.drawRectBorder(kx - 5, ky - 5, 11, 11, active ? ColorRGBA(255, 255, 255) : pal.romm200);
+    };
+
+    const bool anyLock = (deckState.lockedButtons != 0);
+
+    if (deckState.deck == TouchDeck::Standard) {
+        drawPadWithLock(g.leftShoulderPad, g.leftShoulderLock, shoulders.leftLabel, shoulders.leftButton);
+        drawPadWithLock(g.l3Pad, g.l3Lock, "L3", PadLayout::kL3);
+        drawStickPad(g.stickPad, deckState.standardRightStick ? "R-STICK" : "L-STICK");
+        drawPadWithLock(g.rightShoulderPad, g.rightShoulderLock, shoulders.rightLabel, shoulders.rightButton);
+        drawPadWithLock(g.r3Pad, g.r3Lock, "R3", PadLayout::kR3);
+
+        drawButton(toRect(g.stickFlipBtn), deckState.standardRightStick ? "Stick: R" : "Stick: L",
+                   false, pal.cardSurface(), pal.textPrimary);
+        drawButton(toRect(g.audioBtn), audioEnabled ? "Audio ON" : "Muted",
+                   false, audioEnabled ? pal.badgeSuccess() : pal.stageLo, ColorRGBA(255, 255, 255));
+        drawButton(toRect(g.unlockBtn), "UNLOCK", anyLock,
+                   anyLock ? pal.badgeWarning() : pal.stageLo,
+                   anyLock ? ColorRGBA(255, 255, 255) : pal.textSecondary);
+        drawButton(toRect(g.dimBtn), "DIM", false, pal.cardSurface(), pal.textPrimary);
+    } else if (deckState.deck == TouchDeck::Aim) {
+        drawStickPad(g.stickPad, "R-STICK (AIM)");
+        drawPadWithLock(g.leftShoulderPad, g.leftShoulderLock, shoulders.leftLabel, shoulders.leftButton);
+        drawPadWithLock(g.rightShoulderPad, g.rightShoulderLock, shoulders.rightLabel, shoulders.rightButton);
+
+        bool l3Hit = (deckState.pressedButtons & (1u << PadLayout::kL3)) != 0;
+        bool r3Hit = (deckState.pressedButtons & (1u << PadLayout::kR3)) != 0;
+        drawButton(toRect(g.l3Pad), "L3", l3Hit, l3Hit ? pal.romm500 : pal.cardSurface(),
+                   l3Hit ? ColorRGBA(255, 255, 255) : pal.textPrimary);
+        drawButton(toRect(g.r3Pad), "R3", r3Hit, r3Hit ? pal.romm500 : pal.cardSurface(),
+                   r3Hit ? ColorRGBA(255, 255, 255) : pal.textPrimary);
+        drawButton(toRect(g.audioBtn), audioEnabled ? "Audio ON" : "Muted",
+                   false, audioEnabled ? pal.badgeSuccess() : pal.stageLo, ColorRGBA(255, 255, 255));
+        drawButton(toRect(g.unlockBtn), "UNLOCK", anyLock,
+                   anyLock ? pal.badgeWarning() : pal.stageLo,
+                   anyLock ? ColorRGBA(255, 255, 255) : pal.textSecondary);
+        drawButton(toRect(g.dimBtn), "DIM", false, pal.cardSurface(), pal.textPrimary);
+    } else {
+        int cardY = g.headerHeight + 10;
+        int cardH = 150 - cardY;
+        bottomFb_.fillRoundedRect(12, cardY, 232, cardH, pal.cardSurface());
+        bottomFb_.drawRectBorder(12, cardY, 232, cardH, pal.cardBorder());
+        int midY = cardY + cardH / 2;
+        bottomFb_.drawTextCentered(128, midY - 22, pal.textPrimary, detail_.title, 1, 216);
+        bottomFb_.drawTextCentered(128, midY - 4, pal.romm200,
+                                   audioEnabled ? "192x144  WebRTC  24 FPS Audio" : "192x144  WebRTC  30 FPS Muted",
+                                   1, 216);
+        bottomFb_.drawTextCentered(128, midY + 14, pal.textSecondary,
+                                   "L+R+START: Menu  SEL+Key: Chords", 1, 216);
+
+        drawButton(toRect(g.audioBtn), audioEnabled ? "Audio: ON" : "Audio: OFF",
+                   false, audioEnabled ? pal.badgeSuccess() : pal.stageLo, ColorRGBA(255, 255, 255));
+        drawButton(toRect(g.dimBtn), "Dim Screen", false, pal.cardSurface(), pal.textPrimary);
+    }
+
+    bottomFb_.presentToVram(bgGetGfxPtr(bottomBg_));
+}
+
+void RommAppDSi::drawStreamMenu(int sel, bool audioEnabled, stream::HudMode hud,
+                                stream::TouchDeck deck, bool controlsLoadFailed) {
+    using namespace stream;
+    const auto pal = paletteForTheme(settings_.theme);
+
+    bottomFb_.clear(pal.nightLo);
+    bottomFb_.fillRoundedRect(8, 6, 240, 180, pal.nightHi);
+    bottomFb_.drawRectBorder(8, 6, 240, 180, pal.romm400);
+    bottomFb_.fillRect(9, 7, 238, 18, pal.romm600);
+    bottomFb_.drawText(14, 12, ColorRGBA(255, 255, 255), "Stream Menu", 1, 168);
+    bottomFb_.drawText(190, 12, pal.romm200, "B:Resume", 1, 52);
+
+    struct MenuRow { const char* left; std::string right; };
+    MenuRow rows[6] = {
+        {"Resume Stream", ""},
+        {"Audio", audioEnabled ? "< ON (24 FPS) >" : "< OFF (30 FPS) >"},
+        {"Debug HUD", std::string("< ") + hudModeName(hud) + " >"},
+        {"Touch Deck", std::string("< ") + touchDeckShortName(deck) + " >"},
+        {"Controls", controlsLoadFailed ? "Defaults >" : "Remap >"},
+        {"Dim Bottom LCD", "Tap to wake"}
+    };
+
+    for (int i = 0; i < 6; ++i) {
+        int y = 29 + i * 20;
+        bool foc = (sel == i);
+        bottomFb_.fillRoundedRect(14, y, 228, 18, foc ? pal.romm500 : pal.cardSurface());
+        bottomFb_.drawRectBorder(14, y, 228, 18, foc ? pal.romm200 : pal.cardBorder());
+        ColorRGBA lCol = foc ? ColorRGBA(255, 255, 255) : pal.textPrimary;
+        ColorRGBA rCol = foc ? ColorRGBA(255, 255, 255) : pal.romm200;
+        bottomFb_.drawText(20, y + 5, lCol, rows[i].left, 1, rows[i].right.empty() ? 216 : 104);
+        if (!rows[i].right.empty()) {
+            bottomFb_.drawText(130, y + 5, rCol, rows[i].right, 1, 106);
+        }
+    }
+
+    drawButton({14, 154, 110, 24}, "Save & Exit", sel == 6,
+               sel == 6 ? pal.badgeSuccess() : pal.stageLo, ColorRGBA(255, 255, 255));
+    drawButton({132, 154, 110, 24}, "Exit (No Save)", sel == 7,
+               sel == 7 ? pal.badgeDanger() : pal.stageLo, ColorRGBA(255, 255, 255));
+
+    bottomFb_.presentToVram(bgGetGfxPtr(bottomBg_));
+}
+
+void RommAppDSi::drawStreamDimmed() {
+    bottomFb_.clear(ColorRGBA(0, 0, 0));
+    bottomFb_.presentToVram(bgGetGfxPtr(bottomBg_));
 }
 
 void RommAppDSi::renderBottomModal(const RommPalette& pal) {
+    if (modal_ == ActiveModal::StreamControls) {
+        streamControlsMenu_.draw(bottomFb_, pal, stream::nowMs());
+        return;
+    }
     bottomFb_.fillRectBlend(0, 0, 256, 192, ColorRGBA(0, 0, 0), 170);
     bottomFb_.fillRoundedRect(8, 10, 240, 172, pal.nightHi);
     bottomFb_.drawRectBorder(8, 10, 240, 172, pal.romm300);
@@ -648,6 +888,7 @@ void RommAppDSi::renderBottomModal(const RommPalette& pal) {
             bottomFb_.drawTextCentered(128, 164, pal.textSecondary, "A: Download BIOS from RomM", 1);
             break;
         }
+        case ActiveModal::StreamControls:
         case ActiveModal::None:
             break;
     }

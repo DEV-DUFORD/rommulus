@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fb_graphics.hpp"
+#include "stream_controls_menu.hpp"
 #include "texture_cache_dsi.hpp"
 #include "touch_keyboard.hpp"
 #include "../platform/platform_dsi.hpp"
@@ -12,6 +13,7 @@
 #include "rommdsi/romm_types.hpp"
 #include "rommdsi/save_sync.hpp"
 #include "rommdsi/storage.hpp"
+#include "rommdsi/stream.hpp"
 
 #include <cstdint>
 #include <string>
@@ -42,7 +44,8 @@ enum class ActiveModal {
     SavePicker,
     SaveConflict,
     EmulatorManager,
-    BiosManager
+    BiosManager,
+    StreamControls
 };
 
 enum class KeyboardTarget {
@@ -79,6 +82,15 @@ private:
     void refreshEmulatorStatus();
     void refreshBiosList();
     bool isPlatformVisible(const std::string& slug) const;
+    bool canStreamDetail() const;
+    void streamDetail();
+    void runStreamSession();
+    void drawStreamControls(const stream::StreamStats& stats, bool audioEnabled, bool playing,
+                            stream::HudMode hud, const stream::TouchDeckState& deckState,
+                            const stream::TouchShoulders& shoulders, bool statsOnly = false);
+    void drawStreamMenu(int sel, bool audioEnabled, stream::HudMode hud,
+                        stream::TouchDeck deck, bool controlsLoadFailed);
+    void drawStreamDimmed();
     void filterVisibleRoms(std::vector<LibraryRom>& roms) const;
 
     // Onboarding & Auth
@@ -102,7 +114,7 @@ private:
     void handleOnboardingInput(uint32_t kDown, int tx, int ty, bool tap);
     void handleLibraryInput(uint32_t kDown, int tx, int ty, bool tap);
     void handleGameDetailInput(uint32_t kDown, uint32_t kHeld, int tx, int ty, bool tap, bool touchHeld);
-    void handleModalInput(uint32_t kDown, int tx, int ty, bool tap);
+    void handleModalInput(uint32_t kDown, uint32_t kHeld, int tx, int ty, bool tap);
 
     // Rendering (implemented in romm_app_dsi_render.cpp)
     void renderFrame();
@@ -137,9 +149,11 @@ private:
     StorageManager storage_;
     CurlHttpClient http_;
     RommApiClient api_;
+    stream::StreamingConfig streamConfig_;
     SaveSyncCoordinator saveSync_;
     TextureCacheDSi texCache_;
     TouchKeyboard keyboard_;
+    StreamControlsMenu streamControlsMenu_;
 
     AppSettings settings_;
     DsiTelemetry telemetry_;
