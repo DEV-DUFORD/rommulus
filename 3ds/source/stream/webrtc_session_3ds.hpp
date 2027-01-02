@@ -44,7 +44,10 @@ public:
         std::string& errorOut,
         const WebRtcProgressFn& progress = nullptr,
         bool isJoiner = false,
-        bool allowInsecureTls = false
+        bool allowInsecureTls = false,
+        bool softwareBaseline = false,
+        int audioMaxRateHz = 0,
+        int audioBitrateBps = 0
     );
 
     void setTargetQuality(int width, int height, int bitrateKbps, int targetFps) {
@@ -67,6 +70,14 @@ public:
 
     // Send an SRTCP PLI (Picture Loss Indication) to request an immediate H.264 IDR keyframe.
     void sendPliKeyframeRequest();
+
+    // Queue a control text or PLI to be sent strictly from the media thread (Old 3DS single-owner I/O).
+    bool enqueueControlText(std::string text);
+    void enqueuePliKeyframeRequest();
+    std::string lastDisconnectReason() const;
+
+    // Send an SRTCP Generic NACK (RFC 4585) requesting retransmission of missing video RTP packets.
+    void sendNackRequest(uint16_t pid, uint16_t blp);
 
 private:
     bool ensureCertificate(std::string& errorOut);
@@ -137,6 +148,10 @@ private:
     LightLock dtlsWriteLock_{};
     LightLock sctpLock_{};
     LightLock rtcpSendLock_{};
+    LightLock txQueueLock_{};
+    std::deque<std::string> pendingTxTexts_;
+    bool pendingPli_ = false;
+    std::string lastDisconnectReason_;
 
     // Exported DTLS-SRTP keying material
     bool srtpKeysExported_ = false;
@@ -160,7 +175,9 @@ private:
     bool hasNextVideoSeq_ = false;
     uint16_t nextVideoSeq_ = 0;
     u64 gapStartedMs_ = 0;
+    bool nackSentForGap_ = false;
     uint32_t videoDropCount_ = 0;
+    uint32_t nackSentCount_ = 0;
     u64 iceStartMs_ = 0;
 
     webrtc::SctpDataChannel sctp_;
@@ -172,6 +189,9 @@ private:
     int targetH_ = 368;
     int targetBitrateKbps_ = 1500;
     int targetFps_ = 60;
+    bool softwareBaseline_ = false;
+    int audioMaxRateHz_ = 0;
+    int audioBitrateBps_ = 0;
 };
 
 } // namespace romm3ds

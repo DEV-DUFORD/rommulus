@@ -9,6 +9,10 @@ get_filename_component(ROMM_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(ROMM_LIBRETRO_INCLUDE "${ROMM_REPO_ROOT}/third_party/libretro")
 set(ROMM_CORES_ARCHIVE "${CMAKE_CURRENT_LIST_DIR}/build/cores-3ds/libromm3ds_cores.a"
     CACHE FILEPATH "Prebuilt static archive of all localized 3DS libretro cores")
+set(ROMM_AVC_ARCHIVE "${CMAKE_CURRENT_LIST_DIR}/build/bench-3ds/libavc.a"
+    CACHE FILEPATH "Prebuilt static archive of OpenCORE AVC (pvavc) for Old 3DS/2DS streaming")
+set(ROMM_AVC_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/build/bench-3ds/include"
+    CACHE PATH "Header directory for OpenCORE AVC (vdec.h, log.h)")
 
 # Assemble PICA200 stereoscopic 3D box art shader (box3d.v.pica -> box3d_shbin.h + box3d_shbin.o)
 set(SHADER_SRC "${CMAKE_CURRENT_LIST_DIR}/shaders/box3d.v.pica")
@@ -90,6 +94,7 @@ target_include_directories(RomMulus PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/source"
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${ROMM_LIBRETRO_INCLUDE}"
+    "${ROMM_AVC_INCLUDE}"
     "${DEVKITPRO}/libctru/include"
     "${DEVKITPRO}/portlibs/3ds/include"
 )
@@ -111,6 +116,7 @@ target_link_options(RomMulus PRIVATE
 target_link_libraries(RomMulus PRIVATE
     romm3ds_core_arm
     "${ROMM_CORES_ARCHIVE}"
+    "${ROMM_AVC_ARCHIVE}"
     citro2d
     citro3d
     curl

@@ -49,7 +49,8 @@ cmake -G Ninja -S "${DS3_ROOT}/core" -B "${DS3_ROOT}/build/host-tests" \
 cmake --build "${DS3_ROOT}/build/host-tests" -j"$(nproc)"
 ctest --test-dir "${DS3_ROOT}/build/host-tests" --output-on-failure
 
-echo "==> [2/4] Cross-compiling 13 vendored libretro cores for ARM11 3DS"
+echo "==> [2/4] Cross-compiling 13 vendored libretro cores + OpenCORE AVC for ARM11 3DS"
+make -C "${DS3_ROOT}/benchmark" decoder DEVKITPRO="${DEVKITPRO}" -j"$(nproc)"
 cmake -G Ninja \
     -S "${DS3_ROOT}/cores" \
     -B "${DS3_ROOT}/build/cores-3ds" \
@@ -64,7 +65,9 @@ cmake -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/3DS.cmake" \
     -DDEVKITPRO="${DEVKITPRO}" \
     -DROMM_APP_VERSION="${APP_VERSION}" \
-    -DROMM_CORES_ARCHIVE="${DS3_ROOT}/build/cores-3ds/libromm3ds_cores.a"
+    -DROMM_CORES_ARCHIVE="${DS3_ROOT}/build/cores-3ds/libromm3ds_cores.a" \
+    -DROMM_AVC_ARCHIVE="${DS3_ROOT}/build/bench-3ds/libavc.a" \
+    -DROMM_AVC_INCLUDE="${DS3_ROOT}/build/bench-3ds/include"
 cmake --build "${DS3_ROOT}/build/app-3ds" -j"$(nproc)"
 
 mkdir -p "${DIST_DIR}"

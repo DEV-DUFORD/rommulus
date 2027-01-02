@@ -60,18 +60,65 @@ struct TouchRect {
     }
 };
 
-// Shared 320x240 bottom-screen hit & render rects for the unpaused streaming L3/R3 deck
+// Shared 320x240 bottom-screen hit & render rects for the unpaused streaming decks
 namespace stream_deck {
 inline constexpr TouchRect kInfo   = {  8.0f,   6.0f, 188.0f,  46.0f};
 inline constexpr TouchRect kPause  = {202.0f,   6.0f,  60.0f,  46.0f};
 inline constexpr TouchRect kDim    = {268.0f,   6.0f,  44.0f,  46.0f};
+// New 3DS / New 2DS XL L3/R3 deck (has physical ZL/ZR + C-Stick)
 inline constexpr TouchRect kL3     = {  8.0f,  58.0f, 116.0f, 132.0f};
 inline constexpr TouchRect kL3R3   = {130.0f,  58.0f,  60.0f, 132.0f};
 inline constexpr TouchRect kR3     = {196.0f,  58.0f, 116.0f, 132.0f};
 inline constexpr TouchRect kLockL3 = {  8.0f, 196.0f, 116.0f,  38.0f};
 inline constexpr TouchRect kUnlock = {130.0f, 196.0f,  60.0f,  38.0f};
 inline constexpr TouchRect kLockR3 = {196.0f, 196.0f, 116.0f,  38.0f};
+// Old 3DS / Old 2DS full companion deck (ZL/ZR triggers + L3/R3 + stylus Right Stick)
+inline constexpr TouchRect kO3dsZL     = {  8.0f,  58.0f,  84.0f,  76.0f};
+inline constexpr TouchRect kO3dsL3     = {  8.0f, 140.0f,  84.0f,  54.0f};
+inline constexpr TouchRect kO3dsRStick = { 98.0f,  58.0f, 124.0f, 136.0f};
+inline constexpr TouchRect kO3dsZR     = {228.0f,  58.0f,  84.0f,  76.0f};
+inline constexpr TouchRect kO3dsR3     = {228.0f, 140.0f,  84.0f,  54.0f};
+inline constexpr TouchRect kO3dsLockZL = {  8.0f, 200.0f,  62.0f,  34.0f};
+inline constexpr TouchRect kO3dsLockL3 = { 74.0f, 200.0f,  54.0f,  34.0f};
+inline constexpr TouchRect kO3dsUnlock = {132.0f, 200.0f,  56.0f,  34.0f};
+inline constexpr TouchRect kO3dsLockR3 = {192.0f, 200.0f,  54.0f,  34.0f};
+inline constexpr TouchRect kO3dsLockZR = {250.0f, 200.0f,  62.0f,  34.0f};
 } // namespace stream_deck
+
+namespace stream_presets {
+inline constexpr int kNewBitrates[6] = {750, 1000, 1250, 1500, 1750, 2000};
+inline constexpr const char* kNewBitrateLabels[6] = {
+    "0.75 Mbps", "1.0 Mbps", "1.25 Mbps", "1.5 Mbps", "1.75 Mbps", "2.0 Mbps"
+};
+inline constexpr int kNewResW[4] = {640, 720, 640, 480};
+inline constexpr int kNewResH[4] = {368, 416, 480, 272};
+inline constexpr const char* kNewResLabels[4] = {
+    "640x368 (16:9 Sharp)", "720x416 (16:9 Ultra)", "640x480 (4:3 Classic)", "480x272 (16:9 Smooth)"
+};
+
+inline constexpr int kOldBitrates[4] = {250, 350, 450, 550};
+inline constexpr const char* kOldBitrateLabels[4] = {
+    "250 kbps", "350 kbps", "450 kbps", "550 kbps"
+};
+inline constexpr int kOldResW[4] = {400, 384, 320, 256};
+inline constexpr int kOldResH[4] = {240, 224, 240, 144};
+inline constexpr const char* kOldResLabels[4] = {
+    "400x240 (Native)", "384x224 (16:9)", "320x240 (4:3)", "256x144 (16:9 Fast)"
+};
+
+inline int bitrateCount(bool isNew3ds) { return isNew3ds ? 6 : 4; }
+inline int bitrateKbps(bool isNew3ds, int idx) {
+    return isNew3ds ? kNewBitrates[idx % 6] : kOldBitrates[idx % 4];
+}
+inline const char* bitrateLabel(bool isNew3ds, int idx) {
+    return isNew3ds ? kNewBitrateLabels[idx % 6] : kOldBitrateLabels[idx % 4];
+}
+inline int resW(bool isNew3ds, int idx) { return isNew3ds ? kNewResW[idx % 4] : kOldResW[idx % 4]; }
+inline int resH(bool isNew3ds, int idx) { return isNew3ds ? kNewResH[idx % 4] : kOldResH[idx % 4]; }
+inline const char* resLabel(bool isNew3ds, int idx) {
+    return isNew3ds ? kNewResLabels[idx % 4] : kOldResLabels[idx % 4];
+}
+} // namespace stream_presets
 
 class RommApp3DS {
 public:
@@ -204,12 +251,19 @@ private:
     bool streamTouchR3_ = false;
     bool streamLockL3_ = false;
     bool streamLockR3_ = false;
+    bool streamTouchZL_ = false;
+    bool streamTouchZR_ = false;
+    bool streamLockZL_ = false;
+    bool streamLockZR_ = false;
+    bool streamTouchRStick_ = false;
+    s16 streamTouchRStickX_ = 0; // -140..+140 (matches C-Stick scale)
+    s16 streamTouchRStickY_ = 0; // -140..+140 (+up, matches C-Stick convention)
     bool streamBottomDirty_ = false;
     int streamPauseSel_ = 0;
     int streamStateSlot_ = 1;
-    int streamBitrateIdx_ = 3; // 0=750, 1=1000, 2=1250, 3=1500, 4=1750, 5=2000 kbps (2.0 Mbps safe Wi-Fi cap)
-    int streamResIdx_ = 0;     // 0=640x368 (16:9), 1=720x416 (16:9), 2=640x480 (4:3), 3=480x272 (16:9)
-    int streamTargetFps_ = 60; // 60 or 30 FPS (30 FPS doubles bits-per-frame at same bitrate!)
+    int streamBitrateIdx_ = 3; // Adjusted for Old 3DS in init()
+    int streamResIdx_ = 0;
+    int streamTargetFps_ = 60; // Adjusted to 30 for Old 3DS in init()
     bool streamStretchFull_ = false;
     bool topWideMode_ = false;
 

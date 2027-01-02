@@ -169,6 +169,7 @@ AccessControlInfo:
     - pxi:dev
     - soc:U
     - ssl:C
+    - y2r:u
 
 SystemControlInfo:
   SaveDataSize: 0KB

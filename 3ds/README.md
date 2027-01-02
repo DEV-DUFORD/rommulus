@@ -17,12 +17,12 @@ Native Nintendo 3DS / 2DS (`Old 3DS / 2DS` & `New 3DS / New 2DS XL`) client for 
   - **Direct Install to DS (TWiLight Menu++)**: downloads & extracts `.nds` ROMs into `sdmc:/roms/nds/` with 256 KB buffered I/O.
   - **One-Click Direct Boot**: auto-syncs cloud `.sav`, configures `sdmc:/_nds/nds-bootstrap.ini` + one-shot `softResetParams.bin` (keeping `AUTORUNGAME = 0` so opening TWiLight Menu++ from HOME Menu always opens its normal menu), and boots straight into the DS title (`0x0004800453524C41`).
   - **Save Sync**: negotiates and syncs standard `nds-bootstrap` `.sav` files under `sdmc:/roms/nds/saves/`.
-- **Native Hardware-Accelerated WebRTC Game Streaming (New 3DS / New 2DS XL)**:
+- **Native WebRTC Game Streaming (All 3DS & 2DS Models)**:
   - Stream GameCube, PS2, Wii, PS1, N64, Dreamcast, PSP, Saturn, Xbox, PS3, Wii U, Xbox 360, DOS, and Vita directly from unmodified RomM 5.1+ / 5.4+ Selkies WebRTC (or WebSockets) containers without a browser.
-  - Full native 3DS WebRTC stack (Signaling WS, SDP Offer/Answer, STUN/ICE, DTLS 1.2 + `use_srtp` via `mbedtls`, pre-expanded AES-128-CTR SRTP, 64-slot RTP reorder buffer, unordered SCTP + DCEP DataChannel controls).
-  - Launches New 3DS's `mvd` hardware H.264 decoder (`0x0004013020004102`) on-demand via `pm:app` (so one universal CIA still boots cleanly on Old 3DS/2DS!), decodes on dedicated New 3DS Core 2 (`mvdstd`, `MVD_OUTPUT_BGR565`), plays `libopus` 48 kHz stereo audio via `ndsp`, and switches the Top Screen into **native `800×240` physical Wide Mode (`gfxSetWide(true)`)** for 2× sharper text.
-  - Bottom-screen **Stream Pause Menu** (`L+R+START` or tap Bottom Screen): Live Save States, Bitrate (`0.75–2.0 Mbps`), Resolution (`640×368`, `720×416`, `640×480`, `480×272`), Target FPS (`60 / 30 FPS`), Xbox/Nintendo face-button swap, Save & Exit, and Exit Without Saving.
-  - *Note: Game Streaming is gated to New 3DS / New 2DS XL (Old 3DS lacks the `mvd` hardware H.264 decoder and Core 2).*
+  - Full native 3DS WebRTC stack (Signaling WS, SDP Offer/Answer, STUN/ICE, DTLS 1.2 + `use_srtp` via `mbedtls`, pre-expanded AES-128-CTR SRTP, 64-slot RTP reorder buffer with RFC 4585 Generic NACK retransmission, unordered SCTP + DCEP DataChannel controls).
+  - **New 3DS / New 2DS XL**: Launches New 3DS's `mvd` hardware H.264 decoder (`0x0004013020004102`) on-demand via `pm:app`, decodes on dedicated Core 2 (`mvdstd`, `MVD_OUTPUT_BGR565`), plays `libopus` 48 kHz stereo audio via `ndsp`, and switches the Top Screen into **native `800×240` physical Wide Mode (`gfxSetWide(true)`)** with presets up to `720×416 @ 60 FPS` (`0.75–2.0 Mbps`).
+  - **Old 3DS / Old 2DS**: Automatically switches to OpenCORE AVC (`pvavc`) Constrained Baseline H.264 decoding (`use_cpu: true`, `cpu_encode_threading: false`) with **`y2r:u` hardware YUV420→RGB565 8×8 Morton-tiled DMA**, offloads 24 kHz mono Opus onto Core 1's 30% time slice (`APT_SetAppCpuTimeLimit(30)`), stays in crisp `400×240` 2D mode at a locked **30 FPS** cap, and exposes a bottom-screen companion deck (`ZL`/`ZR` triggers, `L3`/`R3`, lock latches, and stylus Right Stick) with presets for **`400×240` (Native)**, **`384×224` (16:9)**, **`320×240` (4:3)**, and **`256×144` (16:9 Fast)** (`250–550 kbps`).
+  - Bottom-screen **Stream Pause Menu** (`L+R+START` or tap `PAUSE`): Live Save States, Bitrate, Resolution, Target FPS (`30 / 60 FPS`), per-button Controls Remap, Save & Exit, and Exit Without Saving.
 - **13 Statically Linked Vendored Libretro Cores** (zero `dlopen` needed, works identically in `.3dsx` and `.cia`):
   - **Gambatte** (GB / GBC), **FCEUmm** (NES / Famicom), **mGBA** (GBA — New 3DS) & **gpSP** (GBA with ARM11 Dynarec JIT — auto-selected on Old 3DS/2DS), **Snes9x** (SNES / SFC — New 3DS) & **Snes9x 2002** (SNES / SFC — auto-selected on Old 3DS/2DS), **Genesis Plus GX** (Genesis / Mega Drive / SMS / Game Gear / Sega CD), **Beetle PCE Fast** (TG-16 / PC Engine), **Stella** (Atari 2600), **ProSystem** (Atari 7800), **Handy** (Atari Lynx), **Beetle NeoPop** (Neo Geo Pocket / Color), **Beetle WonderSwan** (WonderSwan / Color).
 - **RomMulus Parity**:
@@ -51,7 +51,8 @@ Native Nintendo 3DS / 2DS (`Old 3DS / 2DS` & `New 3DS / New 2DS XL`) client for 
 | **Library / Tabs** | `D-Pad` / Touch: Navigate · `A`: Select · `B`: Back · `L`/`R`: Switch Tabs (or paginate Platform ROMs) · `X`: Cycle Home shelf / Clear Cache · `Y`: Search · `START`: Exit |
 | **Game Detail (3D Box)** | `Circle Pad` / `C-Stick` / Touch drag: Spin 3D game box 360° · `X`: Zoom (or next screenshot) · `Y`: Toggle auto-spin / screenshots · `D-Pad` + `A` or Touch: Trigger action |
 | **In-Game Emulation** | `ZL` / `ZR` / `L+R+START` / Touch bottom screen: Open Bottom-Screen Pause Menu |
-| **Remote Streaming (N3DS)** | Full dual-stick + `ZL`/`ZR` W3C gamepad · Bottom Screen `L3` / `L3+R3` / `R3` touch deck (hold or lock) + per-button `L3`/`R3` remap · `L+R+START` / tap `PAUSE`: Open Stream Pause Menu |
+| **Remote Streaming (N3DS)** | Full dual-stick + `ZL`/`ZR` W3C gamepad · Bottom Screen `L3` / `L3+R3` / `R3` touch deck (hold or lock) + per-button remap · `L+R+START` / tap `PAUSE`: Open Stream Pause Menu |
+| **Remote Streaming (O3DS/2DS)** | Circle Pad + D-Pad + face/shoulder buttons · Bottom Screen `ZL`/`ZR` + `L3`/`R3` touch pads (with lock latches) + stylus `R-STICK` analog pad · `L+R+START` / tap `PAUSE`: Open Stream Pause Menu |
 
 ## Building from Source
 
@@ -75,3 +76,14 @@ cmake -G Ninja -S 3ds/core -B 3ds/build/host-tests
 cmake --build 3ds/build/host-tests
 ctest --test-dir 3ds/build/host-tests --output-on-failure
 ```
+
+### Standalone Old 3DS / 2DS H.264 Streaming Benchmark
+
+To measure software H.264 (`pvavc`), `y2r:u` vs. CPU RGB conversion, Opus, and real SRTP + Opus Core 0 vs. Core 1 performance offline on Old 3DS/2DS hardware (no RomM server or Wi-Fi required):
+
+```bash
+make -C 3ds/benchmark -j"$(nproc)"
+./3ds/scripts/push-cia.py <3DS_IP> 3ds/dist/RomMulusBench.cia
+```
+
+Requires `devkitARM` + `bannertool` / `makerom`, host `libopus`, and either `ffmpeg` (with `libx264`) or `gst-launch-1.0` (with `x264enc` + `avdec_h264`). Launch **RomMulus Bench** from HOME Menu; results append to `sdmc:/RomMulus3DSBench.csv`.

@@ -1389,6 +1389,63 @@ void testRound4ReviewRegressions() {
     }
 }
 
+void testOld3dsSoftwareStreamingProtocol() {
+    // 1. Default SETTINGS omits softwareBaseline keys; softwareBaseline=true emits use_cpu & single-slice threading
+    std::string hwCmd = streaming::buildSettingsCommand(640, 368, 60, 1500, true);
+    CHECK(hwCmd.find("\"use_cpu\"") == std::string::npos);
+    CHECK(hwCmd.find("\"cpu_encode_threading\"") == std::string::npos);
+    CHECK(hwCmd.find("\"audio_bitrate\"") == std::string::npos);
+
+    std::string swCmd = streaming::buildSettingsCommand(400, 240, 30, 550, true, true, 32000);
+    CHECK(swCmd.find("\"use_cpu\":true") != std::string::npos);
+    CHECK(swCmd.find("\"cpu_encode_threading\":false") != std::string::npos);
+    CHECK(swCmd.find("\"audio_bitrate\":32000") != std::string::npos);
+    CHECK(swCmd.find("\"manual_width\":400") != std::string::npos);
+    CHECK(swCmd.find("\"manual_height\":240") != std::string::npos);
+
+    // 2. SDP NACK detection distinguishes Generic NACK from PLI-only, and mono audio fmtp overrides answer
+    const std::string sdpWithNack =
+        "v=0\r\n"
+        "a=ice-ufrag:u1\r\n"
+        "a=ice-pwd:p1\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 102\r\n"
+        "a=mid:video0\r\n"
+        "a=rtpmap:102 H264/90000\r\n"
+        "a=fmtp:102 profile-level-id=42e01f;packetization-mode=1\r\n"
+        "a=rtcp-fb:102 nack\r\n"
+        "a=rtcp-fb:102 nack pli\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=mid:audio0\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=fmtp:111 minptime=10;stereo=1\r\n";
+    webrtc::ParsedSdpOffer offer;
+    CHECK(webrtc::parseSdpOffer(sdpWithNack, offer));
+    CHECK(offer.videoOffersNack);
+    webrtc::configureMonoAudioFmtp(offer, 24000, 32000);
+    std::string ans = webrtc::buildSdpAnswer(offer, "lu", "lp", "AA:BB", "10.0.0.5", 42000);
+    CHECK(ans.find("a=fmtp:111 stereo=0;maxplaybackrate=24000;maxaveragebitrate=32000\r\n") != std::string::npos);
+
+    const std::string sdpPliOnly =
+        "v=0\r\n"
+        "a=ice-ufrag:u1\r\n"
+        "a=ice-pwd:p1\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 102\r\n"
+        "a=mid:video0\r\n"
+        "a=rtpmap:102 H264/90000\r\n"
+        "a=rtcp-fb:102 nack pli\r\n";
+    webrtc::ParsedSdpOffer offerPliOnly;
+    CHECK(webrtc::parseSdpOffer(sdpPliOnly, offerPliOnly));
+    CHECK(!offerPliOnly.videoOffersNack);
+
+    // 3. RFC 4585 Generic NACK layout
+    auto nack = webrtc::buildRtcpNack(0x11223344u, 0xAABBCCDDu, 0x1234u, 0x0005u);
+    CHECK(nack.size() == 16);
+    CHECK(nack[0] == 0x81u && nack[1] == 205u && nack[2] == 0u && nack[3] == 3u);
+    CHECK(nack[4] == 0x11u && nack[7] == 0x44u);
+    CHECK(nack[8] == 0xAAu && nack[11] == 0xDDu);
+    CHECK(nack[12] == 0x12u && nack[13] == 0x34u && nack[14] == 0x00u && nack[15] == 0x05u);
+}
+
 } // namespace
 
 int main() {
@@ -1406,6 +1463,7 @@ int main() {
     testRound2ReviewRegressions();
     testRound3ReviewRegressions();
     testRound4ReviewRegressions();
+    testOld3dsSoftwareStreamingProtocol();
     std::cout << "ALL ROMM3DS CORE TESTS PASSED (" << gPassed << " assertions)\n";
     return 0;
 }

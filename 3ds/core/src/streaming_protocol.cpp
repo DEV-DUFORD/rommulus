@@ -399,7 +399,15 @@ std::vector<std::vector<uint8_t>> splitAnnexBNalUnitsForMvd(const uint8_t* data,
     return nalus;
 }
 
-std::string buildSettingsCommand(int width, int height, int framerate, int bitrateKbps, bool manualResolution) {
+std::string buildSettingsCommand(
+    int width,
+    int height,
+    int framerate,
+    int bitrateKbps,
+    bool manualResolution,
+    bool softwareBaseline,
+    int audioBitrateBps
+) {
     json dict = {
         {"encoder", "x264enc"},
         {"rate_control_mode", "cbr"},
@@ -423,6 +431,14 @@ std::string buildSettingsCommand(int width, int height, int framerate, int bitra
     }
     if (bitrateKbps > 0) {
         dict["video_bitrate"] = bitrateKbps;
+    }
+    if (softwareBaseline) {
+        // Software H.264 Baseline decoder (PVAVC) requires single-slice Constrained Baseline frames.
+        dict["use_cpu"] = true;
+        dict["cpu_encode_threading"] = false;
+    }
+    if (audioBitrateBps > 0) {
+        dict["audio_bitrate"] = audioBitrateBps;
     }
     return "SETTINGS," + dict.dump();
 }

@@ -142,7 +142,15 @@ bool unpackOpusPacket(const uint8_t* data, size_t len, const uint8_t*& outPtr, s
 std::vector<std::vector<uint8_t>> splitAnnexBNalUnitsForMvd(const uint8_t* data, size_t len);
 
 // Selkies text commands
-std::string buildSettingsCommand(int width, int height, int framerate, int bitrateKbps, bool manualResolution);
+std::string buildSettingsCommand(
+    int width,
+    int height,
+    int framerate,
+    int bitrateKbps,
+    bool manualResolution,
+    bool softwareBaseline = false,
+    int audioBitrateBps = 0
+);
 std::string buildResizeCommand(int width, int height);
 std::string buildGamepadConnectCommand(int slot, const std::string& name, int axes = 4, int buttons = 16);
 std::string buildGamepadDisconnectCommand(int slot);
