@@ -634,12 +634,19 @@ PsxConvertResult convertPsxDiscToPopsEboot(
     std::vector<uint8_t> sfo = buildPopsParamSfo(discId, title);
 
     size_t slash = outputEbootPath.rfind('/');
-    if (slash != std::string::npos) {
-        StorageManager::mkdirRecursive(outputEbootPath.substr(0, slash));
+    const std::string outputParentDir = (slash != std::string::npos) ? outputEbootPath.substr(0, slash) : std::string();
+    if (!outputParentDir.empty()) {
+        StorageManager::mkdirRecursive(outputParentDir);
     }
+    auto cleanupEmptyParent = [&]() {
+        if (!outputParentDir.empty() && !StorageManager::fileExists(outputEbootPath)) {
+            StorageManager::removeEmptyDirectory(outputParentDir);
+        }
+    };
     std::string tmpPath = outputEbootPath + ".tmp";
     FILE* out = std::fopen(tmpPath.c_str(), "wb");
     if (!out) {
+        cleanupEmptyParent();
         res.errorMessage = "Failed creating output EBOOT.PBP";
         return res;
     }
@@ -843,6 +850,7 @@ PsxConvertResult convertPsxDiscToPopsEboot(
 
     if (!ok) {
         StorageManager::removeFile(tmpPath);
+        cleanupEmptyParent();
         if (res.errorMessage.empty()) res.errorMessage = "POPS EBOOT conversion failed";
         return res;
     }
@@ -850,6 +858,7 @@ PsxConvertResult convertPsxDiscToPopsEboot(
     StorageManager::removeFile(outputEbootPath);
     if (std::rename(tmpPath.c_str(), outputEbootPath.c_str()) != 0) {
         StorageManager::removeFile(tmpPath);
+        cleanupEmptyParent();
         res.errorMessage = "Failed finalizing EBOOT.PBP";
         return res;
     }
@@ -1185,16 +1194,16 @@ PsxConvertResult convertPsxMultiDiscToPopsEboot(
     }
 
     size_t slash = outputEbootPath.rfind('/');
-    if (slash != std::string::npos) {
-        StorageManager::mkdirRecursive(outputEbootPath.substr(0, slash));
-    }
+    const std::string outputParentDir = (slash != std::string::npos) ? outputEbootPath.substr(0, slash) : std::string();
+    auto cleanupEmptyParent = [&]() {
+        if (!outputParentDir.empty() && !StorageManager::fileExists(outputEbootPath)) {
+            StorageManager::removeEmptyDirectory(outputParentDir);
+        }
+    };
     std::string tmpPath = outputEbootPath + ".tmp";
     std::string artTmpPath = outputEbootPath + ".art.tmp";
     PopsOutFile out;
-    if (!out.open(tmpPath)) {
-        res.errorMessage = "Failed creating output EBOOT.PBP";
-        return res;
-    }
+    bool outOpened = false;
 
     auto writeAll = [&](const void* ptr, size_t len) -> bool { return out.write(ptr, len); };
     auto writeZeros = [&](size_t count) -> bool { return out.writeZeros(count); };
@@ -1264,8 +1273,19 @@ PsxConvertResult convertPsxMultiDiscToPopsEboot(
             discId = makeFallbackDiscId((gameTitle.empty() ? discPath : gameTitle) + "_D" + std::to_string(d + 1));
         }
 
-        // Write PBP header + PARAM.SFO + Artwork + DATA.PSP + PSTITLEIMG000000 once Disc 1's ID is known.
+        // Create output folder and write PBP header once Disc 1 has been acquired and validated.
         if (d == 0) {
+            if (!outputParentDir.empty()) {
+                StorageManager::mkdirRecursive(outputParentDir);
+            }
+            if (!out.open(tmpPath)) {
+                reader.reset();
+                if (releaseDisc) releaseDisc(d, discPath);
+                res.errorMessage = "Failed creating output EBOOT.PBP";
+                ok = false;
+                break;
+            }
+            outOpened = true;
             mainDiscId = discId;
             res.discId = mainDiscId;
             if (title.empty()) title = mainDiscId;
@@ -1487,11 +1507,12 @@ PsxConvertResult convertPsxMultiDiscToPopsEboot(
         }
     }
 
-    if (!out.close()) ok = false;
+    if (outOpened && !out.close()) ok = false;
 
     if (!ok) {
         StorageManager::removeFile(artTmpPath);
         StorageManager::removeFile(tmpPath);
+        cleanupEmptyParent();
         if (res.errorMessage.empty()) res.errorMessage = "Multi-disc POPS conversion failed";
         return res;
     }
@@ -1499,6 +1520,7 @@ PsxConvertResult convertPsxMultiDiscToPopsEboot(
     StorageManager::removeFile(outputEbootPath);
     if (std::rename(tmpPath.c_str(), outputEbootPath.c_str()) != 0) {
         StorageManager::removeFile(tmpPath);
+        cleanupEmptyParent();
         res.errorMessage = "Failed finalizing multi-disc EBOOT.PBP";
         return res;
     }

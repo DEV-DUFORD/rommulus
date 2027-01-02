@@ -1158,6 +1158,72 @@ void testMultiDiscPops(const std::string& tmpDir) {
     CHECK(psarOff + endOff + 8 <= pbp.size());
     CHECK(std::memcmp(pbp.data() + psarOff + endOff, "STARTDAT", 8) == 0);
 
+    // XMB folder names under ms0:/PSP/GAME/ must stay <= 31 printable ASCII chars to avoid "Corrupted Data".
+    CHECK(StorageManager::makePspGameFolderName("Final Fantasy VIII (USA)") == "Final Fantasy VIII (USA)");
+    const std::string ac3Long =
+        "Ace Combat 3 - Electrosphere (Japan, Asia) (Rev 1) [T-En by Load Word Team v1.1]";
+    const std::string ac3Folder = StorageManager::makePspGameFolderName(ac3Long);
+    CHECK(ac3Folder.size() <= 31 && ac3Folder.size() >= 10);
+    CHECK(ac3Folder == StorageManager::makePspGameFolderName(ac3Long));
+    const std::string ac3Rev2 = StorageManager::makePspGameFolderName(
+        "Ace Combat 3 - Electrosphere (Japan, Asia) (Rev 2) [T-En by Load Word Team v1.1]");
+    CHECK(ac3Rev2.size() <= 31 && ac3Rev2 != ac3Folder);
+
+    auto dirExists = [](const std::string& p) {
+        struct stat st{};
+        return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    };
+
+    // Cancelling multi-disc conversion on Disc 1 or Disc 2 must never leave an empty PSP/GAME/<folder> behind.
+    const std::string cancelDir1 = mdDir + "/CancelledDisc1";
+    auto cancel1 = convertPsxMultiDiscToPopsEboot(
+        2,
+        [&](size_t, std::string&, bool& outCancelled, std::string& errOut) {
+            outCancelled = true;
+            errOut = "Cancelled";
+            return false;
+        },
+        nullptr,
+        cancelDir1 + "/EBOOT.PBP",
+        "Metal Gear Solid",
+        dataPspPath
+    );
+    CHECK(!cancel1.ok && cancel1.cancelled);
+    CHECK(!dirExists(cancelDir1));
+
+    const std::string cancelDir2 = mdDir + "/CancelledDisc2";
+    auto cancel2 = convertPsxMultiDiscToPopsEboot(
+        2,
+        [&](size_t idx, std::string& outPath, bool& outCancelled, std::string& errOut) {
+            if (idx == 0) {
+                outPath = d1;
+                return true;
+            }
+            outCancelled = true;
+            errOut = "Cancelled";
+            return false;
+        },
+        nullptr,
+        cancelDir2 + "/EBOOT.PBP",
+        "Metal Gear Solid",
+        dataPspPath
+    );
+    CHECK(!cancel2.ok && cancel2.cancelled);
+    CHECK(!dirExists(cancelDir2));
+
+    // Cancelling single-disc conversion must also remove its empty parent folder.
+    const std::string cancelSingleDir = mdDir + "/CancelledSingle";
+    auto cancelSingle = convertPsxDiscToPopsEboot(
+        d1,
+        cancelSingleDir + "/EBOOT.PBP",
+        "Cancelled Single",
+        dataPspPath,
+        PopsArtwork{},
+        [](uint64_t, uint64_t, const std::string&) { return false; }
+    );
+    CHECK(!cancelSingle.ok && cancelSingle.cancelled);
+    CHECK(!dirExists(cancelSingleDir));
+
     ParamSfoInfo info = parseParamSfo(pbp.data() + u32le(8), u32le(12) - u32le(8));
     CHECK(info.valid && info.discId == "SCUS94163" && info.title == "Final Fantasy VII");
 }

@@ -879,8 +879,11 @@ void RommAppPSP::playOrLaunchDetailGame(const std::string& saveSlot, bool startF
             std::string stem = (dt == std::string::npos) ? base : base.substr(0, dt);
 
             std::string dataPsp = storageRoot_ + "/PSP/GAME/RomMulus/pops_data.psp";
+            const PsxDiscTag cleanTag = parsePsxDiscTag(stem);
             std::string ebootDst = settings_.psxGamesDir + "/" +
-                                   StorageManager::sanitizeFileName(stem) + "/EBOOT.PBP";
+                                   StorageManager::makePspGameFolderName(
+                                       cleanTag.cleanStem.empty() ? stem : cleanTag.cleanStem
+                                   ) + "/EBOOT.PBP";
             drawProgressOverlayFrame(detail_.title, "Preparing PS1 artwork...", -1.0f, "");
             auto conv = convertPsxDiscToPopsEboot(
                 detailLocalPath_,
@@ -1282,6 +1285,20 @@ bool RommAppPSP::installDetailRom() {
 void RommAppPSP::deleteDetailLocalRom() {
     if (detailLocalPath_.empty()) return;
     StorageManager::removeFile(detailLocalPath_);
+    // For PS1 EBOOTs in ms0:/PSP/GAME/<folder>/EBOOT.PBP, also clean up POPS_LOG.TXT and the now-empty
+    // parent folder so Sony XMB does not display a "Corrupted Data" icon for the removed game.
+    const std::string psxPrefix = settings_.psxGamesDir + "/";
+    if (detailLocalPath_.rfind(psxPrefix, 0) == 0) {
+        size_t lastSlash = detailLocalPath_.rfind('/');
+        if (lastSlash != std::string::npos && lastSlash > psxPrefix.size()) {
+            std::string gameDir = detailLocalPath_.substr(0, lastSlash);
+            std::string folder = gameDir.substr(psxPrefix.size());
+            if (!folder.empty() && folder.find('/') == std::string::npos && folder != "RomMulus") {
+                StorageManager::removeFile(gameDir + "/POPS_LOG.TXT");
+                StorageManager::removeEmptyDirectory(gameDir);
+            }
+        }
+    }
     if (detail_.id > 0) storage_.removeCachedRom(detail_.id);
     if (EmulatorRegistry::canonicalSystemSlug(detail_.platformSlug) == "psx") {
         for (const auto& sib : collectPsxSiblingDiscs(detail_)) {

@@ -547,6 +547,16 @@ bool StorageManager::removeFile(const std::string& path) {
     return std::remove(path.c_str()) == 0;
 }
 
+bool StorageManager::removeEmptyDirectory(const std::string& dir) {
+    if (dir.empty()) return false;
+    std::string clean = dir;
+    while (clean.size() > 1 && clean.back() == '/') clean.pop_back();
+    struct stat st{};
+    if (stat(clean.c_str(), &st) != 0) return true;
+    if (!S_ISDIR(st.st_mode)) return false;
+    return rmdir(clean.c_str()) == 0;
+}
+
 bool StorageManager::removeDirectoryRecursive(const std::string& dir) {
     DIR* d = opendir(dir.c_str());
     if (!d) return true;
@@ -580,6 +590,29 @@ std::string StorageManager::sanitizeFileName(const std::string& name) {
     while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
     if (out.empty()) out = "rom";
     return out;
+}
+
+std::string StorageManager::makePspGameFolderName(const std::string& rawName) {
+    // Sony PSP XMB marks PSP/GAME/<folder>/EBOOT.PBP as "Corrupted Data" when <folder> exceeds 31 chars.
+    constexpr size_t kMaxXmbFolderLen = 31;
+    std::string clean = sanitizeFileName(rawName);
+    for (char& ch : clean) {
+        unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c > 0x7E) ch = '_';
+    }
+    while (!clean.empty() && (clean.front() == ' ' || clean.front() == '.')) clean.erase(clean.begin());
+    while (!clean.empty() && (clean.back() == ' ' || clean.back() == '.')) clean.pop_back();
+    if (clean.empty()) clean = "PSXGAME";
+    if (clean.size() <= kMaxXmbFolderLen) return clean;
+
+    const std::string hash6 = Md5Hasher::hashHex(clean).substr(0, 6);
+    std::string prefix = clean.substr(0, kMaxXmbFolderLen - 1 - hash6.size());
+    while (!prefix.empty() &&
+           (prefix.back() == ' ' || prefix.back() == '.' || prefix.back() == '_' || prefix.back() == '-')) {
+        prefix.pop_back();
+    }
+    if (prefix.empty()) prefix = "PSX";
+    return prefix + "_" + hash6;
 }
 
 void StorageManager::syncClockFromHttpDate(const std::string& httpDate) {

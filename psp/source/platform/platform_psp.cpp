@@ -669,7 +669,7 @@ bool PlatformPSP::installRomFromRomm(
                 : std::string("ms0:");
             std::string dataPsp = root + "/PSP/GAME/RomMulus/pops_data.psp";
             const PsxDiscTag cleanTag = parsePsxDiscTag(detail.fsName.empty() ? detail.title : detail.fsName);
-            std::string folderName = StorageManager::sanitizeFileName(
+            std::string folderName = StorageManager::makePspGameFolderName(
                 cleanTag.cleanStem.empty() ? detail.title : cleanTag.cleanStem
             );
             std::string ebootDst = settings.psxGamesDir + "/" + folderName + "/EBOOT.PBP";
@@ -820,19 +820,31 @@ bool PlatformPSP::installRomFromRomm(
         }
     }
 
-    // PS1 PBP files must live inside their own folder: ms0:/PSP/GAME/<slug>/EBOOT.PBP
+    // PS1 PBP files must live inside their own <=31-char folder: ms0:/PSP/GAME/<folder>/EBOOT.PBP.
+    // Non-PBP PS1 discs (.chd/.bin/.img/.iso) stage in tmpDir so PSP/GAME never gets stray files/folders.
     std::string finalDestDir = romDir;
     std::string downloadPath;
-    if (isArchive) {
+    const bool isDirectPsxPbp = (slug == "psx" && !isArchive && ext == ".pbp");
+    const bool stagePsxDiscInTmp = (slug == "psx" && !isArchive && ext != ".pbp");
+    if (isArchive || stagePsxDiscInTmp) {
         StorageManager::mkdirRecursive(storage.tmpDir());
         downloadPath = storage.tmpDir() + "/" + safeName;
-    } else if (slug == "psx" && ext == ".pbp") {
-        finalDestDir = romDir + "/" + StorageManager::sanitizeFileName(fileStemName(safeName));
+    } else if (isDirectPsxPbp) {
+        const PsxDiscTag cleanTag = parsePsxDiscTag(fileStemName(safeName));
+        finalDestDir = romDir + "/" + StorageManager::makePspGameFolderName(
+            cleanTag.cleanStem.empty() ? fileStemName(safeName) : cleanTag.cleanStem
+        );
         StorageManager::mkdirRecursive(finalDestDir);
         downloadPath = finalDestDir + "/EBOOT.PBP";
     } else {
         downloadPath = romDir + "/" + safeName;
     }
+
+    auto cleanupDirectPsxDir = [&]() {
+        if (isDirectPsxPbp && !StorageManager::fileExists(downloadPath)) {
+            StorageManager::removeEmptyDirectory(finalDestDir);
+        }
+    };
 
     if (slug == "psp" && ext == ".chd") {
         if (StorageManager::fileExists(downloadPath)) {
@@ -845,6 +857,7 @@ bool PlatformPSP::installRomFromRomm(
     }
     if (progress && !progress("Connecting to server...", 0.0f,
                               detail.fileSizeBytes > 0 ? ("0 B / " + formatBytesShort(detail.fileSizeBytes)) : safeName)) {
+        cleanupDirectPsxDir();
         errorOut = "Cancelled";
         return false;
     }
@@ -884,11 +897,13 @@ bool PlatformPSP::installRomFromRomm(
 
     if (!dlRes.ok()) {
         StorageManager::removeFile(downloadPath);
+        cleanupDirectPsxDir();
         errorOut = dlRes.errorMessage.empty() ? "Download failed" : dlRes.errorMessage;
         return false;
     }
 
     std::vector<std::string> extractedDiscs;
+    std::string psxTmpExtractDir;
     if (isArchive) {
         if (progress && !progress("Extracting archive", 0.74f, safeName)) {
             StorageManager::removeFile(downloadPath);
@@ -896,10 +911,14 @@ bool PlatformPSP::installRomFromRomm(
             return false;
         }
 
-        // For PS1 archives containing a .pbp, extract into its own EBOOT folder
-        std::string extractDir = (slug == "psx")
-            ? (romDir + "/" + StorageManager::sanitizeFileName(fileStemName(safeName)))
-            : romDir;
+        // Extract PS1 archives inside tmpDir first so cancelled/failed extracts or disc conversions
+        // never leave empty or oversized folders inside ms0:/PSP/GAME/ ("Corrupted Data" in XMB).
+        std::string extractDir = romDir;
+        if (slug == "psx") {
+            psxTmpExtractDir = storage.tmpDir() + "/psx_extract";
+            StorageManager::removeDirectoryRecursive(psxTmpExtractDir);
+            extractDir = psxTmpExtractDir;
+        }
         StorageManager::mkdirRecursive(extractDir);
 
         auto ex = extractArchive(
@@ -918,20 +937,32 @@ bool PlatformPSP::installRomFromRomm(
         StorageManager::removeFile(downloadPath);
 
         if (!ex.success || ex.primaryRomPath.empty()) {
+            if (!psxTmpExtractDir.empty()) StorageManager::removeDirectoryRecursive(psxTmpExtractDir);
             errorOut = ex.errorMessage.empty() ? "Archive extraction failed" : ex.errorMessage;
             return false;
         }
         outInstalledPath = ex.primaryRomPath;
         if (slug == "psx") extractedDiscs = sortPsxDiscPaths(ex.extractedFiles);
 
-        // Rename extracted PS1 *.pbp to EBOOT.PBP so Sony POPS & XMB recognize it
+        // Move extracted PS1 *.pbp into an XMB-safe <=31-char ms0:/PSP/GAME/<folder>/EBOOT.PBP
         if (slug == "psx" && getExtLower(outInstalledPath) == ".pbp") {
-            std::string ebootDst = parentDir(outInstalledPath) + "/EBOOT.PBP";
-            if (outInstalledPath != ebootDst) {
-                if (StorageManager::fileExists(ebootDst)) StorageManager::removeFile(ebootDst);
-                if (std::rename(outInstalledPath.c_str(), ebootDst.c_str()) == 0) {
-                    outInstalledPath = ebootDst;
-                }
+            const PsxDiscTag cleanTag = parsePsxDiscTag(fileStemName(safeName));
+            std::string pbpDir = settings.psxGamesDir + "/" + StorageManager::makePspGameFolderName(
+                cleanTag.cleanStem.empty() ? fileStemName(safeName) : cleanTag.cleanStem
+            );
+            StorageManager::mkdirRecursive(pbpDir);
+            std::string ebootDst = pbpDir + "/EBOOT.PBP";
+            if (StorageManager::fileExists(ebootDst)) StorageManager::removeFile(ebootDst);
+            if (std::rename(outInstalledPath.c_str(), ebootDst.c_str()) != 0) {
+                StorageManager::removeEmptyDirectory(pbpDir);
+                if (!psxTmpExtractDir.empty()) StorageManager::removeDirectoryRecursive(psxTmpExtractDir);
+                errorOut = "Failed installing extracted EBOOT.PBP";
+                return false;
+            }
+            outInstalledPath = ebootDst;
+            if (!psxTmpExtractDir.empty()) {
+                StorageManager::removeDirectoryRecursive(psxTmpExtractDir);
+                psxTmpExtractDir.clear();
             }
         }
     } else {
@@ -948,11 +979,20 @@ bool PlatformPSP::installRomFromRomm(
             std::string dataPsp = root + "/PSP/GAME/RomMulus/pops_data.psp";
             const PsxDiscTag cleanTag = parsePsxDiscTag(fileStemName(outInstalledPath));
             std::string gameFolder = settings.psxGamesDir + "/" +
-                                     StorageManager::sanitizeFileName(
+                                     StorageManager::makePspGameFolderName(
                                          cleanTag.cleanStem.empty() ? fileStemName(outInstalledPath) : cleanTag.cleanStem
                                      );
             std::string ebootDst = gameFolder + "/EBOOT.PBP";
+            auto cleanupStagedPsx = [&]() {
+                if (!psxTmpExtractDir.empty()) {
+                    StorageManager::removeDirectoryRecursive(psxTmpExtractDir);
+                    psxTmpExtractDir.clear();
+                } else if (stagePsxDiscInTmp) {
+                    StorageManager::removeFile(outInstalledPath);
+                }
+            };
             if (progress && !progress("Preparing PS1 artwork...", -1.0f, detail.title)) {
+                cleanupStagedPsx();
                 errorOut = "Cancelled";
                 return false;
             }
@@ -982,6 +1022,7 @@ bool PlatformPSP::installRomFromRomm(
                       onConvProgress
                   );
             if (!conv.ok) {
+                cleanupStagedPsx();
                 errorOut = conv.errorMessage.empty() ? "PS1 to POPS conversion failed" : conv.errorMessage;
                 return false;
             }
@@ -991,6 +1032,7 @@ bool PlatformPSP::installRomFromRomm(
             } else {
                 StorageManager::removeFile(outInstalledPath);
             }
+            cleanupStagedPsx();
             outInstalledPath = conv.ebootPath;
             outDiscId = conv.discId;
         }

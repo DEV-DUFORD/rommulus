@@ -53,8 +53,11 @@ public:
     static int64_t fileSize(const std::string& path);
     static bool mkdirRecursive(const std::string& dir);
     static bool removeFile(const std::string& path);
+    static bool removeEmptyDirectory(const std::string& dir);
     static bool removeDirectoryRecursive(const std::string& dir);
     static std::string sanitizeFileName(const std::string& name);
+    // Build a Sony PSP XMB-safe folder name for ms0:/PSP/GAME/<folder>/EBOOT.PBP (<= 31 ASCII chars).
+    static std::string makePspGameFolderName(const std::string& rawName);
     static void syncClockFromHttpDate(const std::string& httpDate);
     static bool hasSyncedHttpClock();
     static int64_t currentUtcEpoch();
