@@ -345,6 +345,30 @@ class RommServerAddressTest {
         }
 
         @Test
+        fun `tailscale CGNAT ipv4 http accepted`() {
+            assertThat(valid("http://100.64.0.1:8080").origin).isEqualTo("http://100.64.0.1:8080")
+            assertThat(valid("100.100.1.5:8080").origin).isEqualTo("http://100.100.1.5:8080")
+            assertThat(valid("http://100.127.255.254").origin).isEqualTo("http://100.127.255.254")
+            // Outside 100.64.0.0/10 remains public and rejected over HTTP.
+            assertThat(invalid("http://100.63.255.255")).isEqualTo(InvalidReason.INSECURE_PUBLIC_HTTP)
+            assertThat(invalid("http://100.128.0.1")).isEqualTo(InvalidReason.INSECURE_PUBLIC_HTTP)
+        }
+
+        @Test
+        fun `tailscale MagicDNS and local domain names http accepted`() {
+            assertThat(valid("http://romm.tail12345.ts.net:8080").origin)
+                .isEqualTo("http://romm.tail12345.ts.net:8080")
+            assertThat(valid("http://romm.lan:8080").origin).isEqualTo("http://romm.lan:8080")
+            assertThat(valid("http://romm.home").origin).isEqualTo("http://romm.home")
+            assertThat(valid("http://romm.home.arpa:8080").origin).isEqualTo("http://romm.home.arpa:8080")
+            assertThat(valid("http://romm.internal").origin).isEqualTo("http://romm.internal")
+            assertThat(valid("http://romm.localdomain").origin).isEqualTo("http://romm.localdomain")
+            assertThat(valid("http://romm:8080").origin).isEqualTo("http://romm:8080")
+            // Bare apex ts.net is not a MagicDNS tailnet host.
+            assertThat(invalid("http://ts.net")).isEqualTo(InvalidReason.INSECURE_PUBLIC_HTTP)
+        }
+
+        @Test
         fun `classify returns secure for https`() {
             assertThat(RommServerAddress.classify(valid("https://example.com")))
                 .isEqualTo(AddressClassification.SECURE)

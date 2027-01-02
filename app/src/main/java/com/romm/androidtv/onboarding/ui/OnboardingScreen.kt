@@ -1,5 +1,8 @@
 package com.romm.androidtv.onboarding.ui
 
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -28,6 +33,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -39,6 +45,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.romm.androidtv.library.ui.ControllerFriendlyTextField
 import com.romm.androidtv.library.ui.RommTvColors
+import com.romm.androidtv.library.ui.TvOutlinedButton
+import com.romm.androidtv.network.CustomCertificateStore
+import com.romm.androidtv.network.RommOkHttpClient
 import com.romm.androidtv.platform.WindowWidthClass
 import com.romm.androidtv.platform.currentDeviceProfile
 import com.romm.androidtv.network.RommServerAddress
@@ -136,7 +145,7 @@ private fun WelcomeStep(
 
     LaunchedEffect(Unit) {
         focusManager.clearFocus()
-        continueFocus.requestFocus()
+        runCatching { continueFocus.requestFocus() }
     }
 
     Column(
@@ -191,6 +200,35 @@ private fun ServerStep(
 
     val fieldFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    var certFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val importCertLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val store = RommOkHttpClient.customCertificateStore()
+        if (store == null) {
+            certFeedback = false to "Certificate storage is not initialized."
+            return@rememberLauncherForActivityResult
+        }
+        val result = runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val raw = input.readBytes()
+                if (raw.size > CustomCertificateStore.MAX_IMPORT_BYTES) {
+                    throw IllegalArgumentException("Certificate file is too large (max 256 KiB).")
+                }
+                raw
+            } ?: throw IllegalArgumentException("Unable to read selected file.")
+            store.importCertificates(bytes).getOrThrow()
+        }
+        result.onSuccess { imported ->
+            val names = imported.joinToString(", ") { it.subjectName }
+            certFeedback = true to "Imported ${imported.size} certificate(s): $names"
+            onValidateServer()
+        }.onFailure { err ->
+            certFeedback = false to (err.message ?: "Invalid certificate file.")
+        }
+    }
 
     // Amber HTTP warning: show when the CURRENT input parses to an accepted
     // private-LAN HTTP origin. Pure + cheap; recomputed on every edit.
@@ -201,7 +239,7 @@ private fun ServerStep(
 
     LaunchedEffect(Unit) {
         focusManager.clearFocus()
-        fieldFocus.requestFocus()
+        runCatching { fieldFocus.requestFocus() }
     }
 
     Column(
@@ -289,11 +327,36 @@ private fun ServerStep(
                 OnboardingServerError.SetupIncomplete -> stringResource(R.string.onboarding_server_error_setup)
                 OnboardingServerError.UserpassDisabled -> stringResource(R.string.onboarding_server_error_userpass)
                 OnboardingServerError.InsecurePublicHttp -> stringResource(R.string.onboarding_server_error_public_http)
+                OnboardingServerError.TlsFailure -> stringResource(R.string.onboarding_server_error_tls)
                 OnboardingServerError.PersistenceFailure -> stringResource(R.string.onboarding_server_error_persistence)
             }
             showError(
                 error = message,
                 modifier = Modifier.testTag("onboarding_server_error"),
+            )
+            if (error is OnboardingServerError.TlsFailure) {
+                Spacer(modifier = Modifier.height(12.dp))
+                TvOutlinedButton(
+                    onClick = {
+                        try {
+                            importCertLauncher.launch(arrayOf("*/*"))
+                        } catch (_: ActivityNotFoundException) {
+                            certFeedback = false to "No file picker available on this device."
+                        }
+                    },
+                    modifier = Modifier.testTag("onboarding_import_cert"),
+                ) {
+                    Text(stringResource(R.string.onboarding_import_certificate))
+                }
+            }
+        }
+
+        certFeedback?.let { (ok, msg) ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (ok) Color(0xFF4caf50) else Color(0xFFF87171),
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
 

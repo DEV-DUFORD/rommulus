@@ -238,9 +238,28 @@ public enum RommServerAddress {
         return result
     }
 
+    private static let privateDomainSuffixes: [String] = [
+        ".local",
+        ".localhost",
+        ".localdomain",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".internal",
+        ".intranet",
+        ".private",
+        ".corp",
+        ".localnet",
+        ".box",
+        ".ts.net",
+        ".tailscale.net",
+    ]
+
     public static func isPrivateLanHost(_ host: String) -> Bool {
-        let lower = host.lowercased()
-        if lower == "localhost" || lower.hasSuffix(".local") {
+        var lower = host.lowercased()
+        while lower.hasSuffix(".") { lower.removeLast() }
+        guard !lower.isEmpty else { return false }
+        if lower == "localhost" {
             return true
         }
         if lower.contains(":") {
@@ -249,7 +268,10 @@ public enum RommServerAddress {
         if isIPv4Literal(lower) {
             return isPrivateIPv4(lower)
         }
-        return false
+        if !lower.contains(".") {
+            return true
+        }
+        return privateDomainSuffixes.contains(where: { lower.hasSuffix($0) })
     }
 
     private static func isIPv4Literal(_ host: String) -> Bool {
@@ -268,6 +290,7 @@ public enum RommServerAddress {
         let a = octets[0], b = octets[1]
         return a == 127 ||
             a == 10 ||
+            (a == 100 && (64...127).contains(b)) ||
             (a == 172 && (16...31).contains(b)) ||
             (a == 192 && b == 168) ||
             (a == 169 && b == 254)

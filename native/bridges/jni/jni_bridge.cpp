@@ -125,6 +125,37 @@ Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeLoadCoreWi
 }
 
 extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeLoadCoreWithContentPaused(
+        JNIEnv* env, jobject /*thiz*/, jstring corePath, jstring systemDir, jstring saveDir,
+        jstring contentPath) {
+    if (g_session != nullptr) {
+        LOGE("nativeLoadCoreWithContentPaused: a session already exists in this process");
+        return JNI_FALSE;
+    }
+
+    auto session = std::make_unique<romm::EmulationSession>();
+    if (!session->acquireProcessSlot()) {
+        LOGE("nativeLoadCoreWithContentPaused: another session is already the active process slot");
+        return JNI_FALSE;
+    }
+
+    std::string path = jstringToStd(env, corePath);
+    std::string sysDir = jstringToStd(env, systemDir);
+    std::string savDir = jstringToStd(env, saveDir);
+    std::string content = jstringToStd(env, contentPath);
+
+    if (!session->start(path, sysDir, savDir, content, /*startPaused=*/true)) {
+        LOGE("nativeLoadCoreWithContentPaused: start() failed: %s", session->lastError().c_str());
+        session->releaseProcessSlot();
+        return JNI_FALSE;
+    }
+
+    g_session = std::move(session);
+    return JNI_TRUE;
+}
+
+extern "C"
 JNIEXPORT void JNICALL
 Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeStopSession(
         JNIEnv* /*env*/, jobject /*thiz*/) {
@@ -256,6 +287,14 @@ Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeRestoreSta
         JNIEnv* env, jobject /*thiz*/, jstring statePath) {
     if (g_session == nullptr) return JNI_FALSE;
     return g_session->restoreState(jstringToStd(env, statePath)) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_romm_androidtv_emulation_nativehost_NativeLibretroHost_nativeSupportsSaveStates(
+        JNIEnv* /*env*/, jobject /*thiz*/) {
+    if (g_session == nullptr) return JNI_FALSE;
+    return g_session->supportsSaveStates() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C"

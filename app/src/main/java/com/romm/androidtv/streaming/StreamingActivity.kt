@@ -2787,6 +2787,18 @@ private fun StreamWebViewContainer(
                         onStreamPageReady()
                     }
 
+                    override fun onReceivedSslError(
+                        view: WebView?,
+                        handler: android.webkit.SslErrorHandler?,
+                        error: android.net.http.SslError?,
+                    ) {
+                        if (RommOkHttpClient.isWebViewSslErrorTrusted(error)) {
+                            handler?.proceed()
+                        } else {
+                            handler?.cancel()
+                        }
+                    }
+
                     override fun onReceivedError(
                         view: WebView?,
                         request: WebResourceRequest?,

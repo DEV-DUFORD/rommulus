@@ -170,8 +170,28 @@ class CandidateAdoptionHelperTest {
             assertThat(isCompatibleSaveSize("mgba", 131072L, legacySize)).isTrue()
             assertThat(isCompatibleSaveSize("mgba", legacySize, 131072L)).isTrue()
         }
+        assertThat(isCompatibleSaveSize("mgba", 131072L, 65536L + 16L)).isTrue()
+        assertThat(isCompatibleSaveSize("mgba", 131072L, 131072L + 16L)).isTrue()
         assertThat(isCompatibleSaveSize("mgba", 131072L, 16384L)).isFalse()
         assertThat(isCompatibleSaveSize("sameboy", 131072L, 65536L)).isFalse()
+    }
+
+    @Test
+    fun `Nintendo cross-emulator save formats with RTC trailers and N64 sub-regions are accepted`() {
+        // GB/GBC RTC trailers (44/48 bytes)
+        assertThat(isCompatibleSaveSize("gambatte", 32768L, 32768L + 44L)).isTrue()
+        assertThat(isCompatibleSaveSize("gambatte", 32768L, 32768L + 48L)).isTrue()
+        assertThat(isCompatibleSaveSize("gambatte", 32768L, 32768L + 16L)).isFalse()
+
+        // SNES RTC trailers (20/44/48 bytes)
+        assertThat(isCompatibleSaveSize("snes9x", 8192L, 8192L + 20L)).isTrue()
+        assertThat(isCompatibleSaveSize("snes9x", 32768L, 32768L + 48L)).isTrue()
+
+        // N64 standalone saves (.eep 512/2048, .sra/.mpk 32KiB, .fla 128KiB)
+        for (standalone in listOf(512L, 2048L, 32768L, 131072L)) {
+            assertThat(isCompatibleSaveSize("mupen64plus_next", 296960L, standalone)).isTrue()
+        }
+        assertThat(isCompatibleSaveSize("mupen64plus_next", 296960L, 1234L)).isFalse()
     }
 
     @Test

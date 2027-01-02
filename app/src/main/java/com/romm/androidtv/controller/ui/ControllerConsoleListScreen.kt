@@ -81,7 +81,7 @@ fun ControllerConsoleListScreen(
         if (firstCardReady && hasItems && !initialFocusRequested) {
             initialFocusRequested = true
             focusManager.clearFocus()
-            firstItemFocusRequester.requestFocus()
+            runCatching { firstItemFocusRequester.requestFocus() }
         }
     }
 

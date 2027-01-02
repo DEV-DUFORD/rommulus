@@ -2,6 +2,8 @@
 
 package com.romm.androidtv.network
 
+import android.net.http.SslError
+import android.os.Build
 import android.util.Log
 import android.webkit.CookieManager
 import kotlinx.coroutines.CompletableDeferred
@@ -9,9 +11,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import java.io.File
 import java.net.CookieManager as JavaCookieManager
 import java.net.CookiePolicy
 import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
@@ -21,8 +25,8 @@ import kotlin.coroutines.resumeWithException
 /**
  * Builds an OkHttpClient configured for RomM API calls.
  *
- * - Strict HTTPS-only (no cleartext)
- * - System trust anchors only
+ * - System trust anchors + device user-installed CAs + app-imported custom certificates
+ *   via [RommTrustManager] (strict X.509 validation, never blindly trusts unknown certs)
  * - CookieJar backed by [RomMCookieSync] to share cookies with Android WebView
  * - No credential logging
  * - Redirects follow by default; auth-specific calls disable redirects in AuthService.
@@ -32,11 +36,44 @@ object RommOkHttpClient {
     private val javaCookieManager = JavaCookieManager(null, CookiePolicy.ACCEPT_ALL)
     private val cookieSync = RomMCookieSync(javaCookieManager)
 
+    @Volatile
+    private var customCertStore: CustomCertificateStore? = null
+
+    private val rommTrustManager: RommTrustManager by lazy {
+        RommTrustManager(
+            customCertsProvider = { customCertStore?.allX509Certificates().orEmpty() },
+        )
+    }
+
+    private val rommSslSocketFactory: SSLSocketFactory by lazy {
+        SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(rommTrustManager), null)
+        }.socketFactory
+    }
+
+    /** Initializes the app-private [CustomCertificateStore] (called from [com.romm.androidtv.RommApplication.onCreate]). */
+    fun initCustomCertificates(directory: File) {
+        customCertStore = CustomCertificateStore(directory)
+    }
+
+    /** Returns the initialized [CustomCertificateStore], or null before app init / in JVM unit tests. */
+    fun customCertificateStore(): CustomCertificateStore? = customCertStore
+
+    /**
+     * Checks whether a WebView [SslError]'s server certificate is trusted by [RommTrustManager]
+     * (e.g., an app-imported custom CA/certificate or user-installed self-signed certificate).
+     */
+    fun isWebViewSslErrorTrusted(error: SslError?): Boolean {
+        if (error == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val x509 = error.certificate?.x509Certificate ?: return false
+        return rommTrustManager.isCertificateTrusted(x509)
+    }
+
     /** The shared CookieSync instance — accessible for manual flush/sync. */
     val cookieSyncJar: RomMCookieSync get() = cookieSync
 
     /**
-     * Build the client. Reuses the same client instance after first call.
+     * Build the client. Reuses the same trust configuration across callers.
      */
     fun build(
         sslSocketFactory: SSLSocketFactory? = null,
@@ -55,11 +92,13 @@ object RommOkHttpClient {
             builder.hostnameVerifier(hostnameVerifier)
         }
 
-        sslSocketFactory?.let { factory ->
-            val tm = extractTrustManager(factory)
+        if (sslSocketFactory != null) {
+            val tm = extractTrustManager(sslSocketFactory)
             if (tm != null) {
-                builder.sslSocketFactory(factory, tm)
+                builder.sslSocketFactory(sslSocketFactory, tm)
             }
+        } else {
+            builder.sslSocketFactory(rommSslSocketFactory, rommTrustManager)
         }
 
         return builder.build()

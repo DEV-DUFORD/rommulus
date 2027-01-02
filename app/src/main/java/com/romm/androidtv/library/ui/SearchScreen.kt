@@ -332,7 +332,16 @@ private fun SearchResultsGrid(
             gridState.scrollToItem(restoreIndex)
             withFrameNanos { }
             withFrameNanos { }
-            cardFocusRequesters[roms[restoreIndex].id]?.requestFocus()
+            val targetRomId = roms.getOrNull(restoreIndex)?.id
+            if (targetRomId != null) {
+                try {
+                    cardFocusRequesters[targetRomId]?.requestFocus()
+                } catch (_: IllegalStateException) {
+                    // Item not attached yet on this frame; retry once after layout.
+                    withFrameNanos { }
+                    runCatching { cardFocusRequesters[targetRomId]?.requestFocus() }
+                }
+            }
             onFocusRestored()
         }
 
@@ -382,7 +391,13 @@ private fun SearchResultsGrid(
                                     withFrameNanos { }
                                     withFrameNanos { }
                                 }
-                                cardFocusRequesters[roms[targetIndex].id]?.requestFocus()
+                                val targetRomId = roms.getOrNull(targetIndex)?.id ?: return@launch
+                                try {
+                                    cardFocusRequesters[targetRomId]?.requestFocus()
+                                } catch (_: IllegalStateException) {
+                                    withFrameNanos { }
+                                    runCatching { cardFocusRequesters[targetRomId]?.requestFocus() }
+                                }
                             }
                             true
                         },

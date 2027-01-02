@@ -44,7 +44,7 @@ fun SaveConflictScreen(
     LaunchedEffect(attached) {
         if (attached) {
             view.postOnAnimation {
-                cancelFocusRequester.requestFocus()
+                runCatching { cancelFocusRequester.requestFocus() }
             }
         }
     }

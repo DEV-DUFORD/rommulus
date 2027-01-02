@@ -56,7 +56,10 @@ enum class AddressClassification {
  * objects, no I/O).
  *
  * Policy: HTTPS is accepted for any valid host; HTTP is accepted only for
- * private-LAN hosts (loopback, RFC1918, link-local, ULA, `.local`). Public HTTP
+ * private-LAN and private-mesh hosts (loopback, RFC1918, RFC6598/Tailscale
+ * CGNAT `100.64.0.0/10`, link-local, ULA, single-label local hostnames,
+ * Tailscale MagicDNS `*.ts.net`, and local-use domains such as `.local`,
+ * `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`). Public HTTP
  * is rejected as [InvalidReason.INSECURE_PUBLIC_HTTP]. HTTPS is never silently
  * downgraded to HTTP.
  */
@@ -176,37 +179,47 @@ object RommServerAddress {
         return path.substring(0, end)
     }
 
-    private fun isPrivateLanHost(host: String): Boolean = when {
-        host.equals("localhost", ignoreCase = true) -> true
-        host.endsWith(".local", ignoreCase = true) -> true
-        host.contains(':') -> isPrivateIpv6(host)
-        host.matches(IPV4_LITERAL_REGEX) -> isPrivateIpv4(host)
-        else -> false
+    private fun isPrivateLanHost(host: String): Boolean {
+        val normalized = host.trimEnd('.').lowercase()
+        if (normalized.isEmpty()) return false
+        return when {
+            normalized == "localhost" -> true
+            normalized.contains(':') -> isPrivateIpv6(normalized)
+            normalized.matches(IPV4_LITERAL_REGEX) -> isPrivateIpv4(normalized)
+            !normalized.contains('.') -> true // Single-label local / router / Tailscale MagicDNS hostname
+            PRIVATE_DOMAIN_SUFFIXES.any { suffix -> normalized.endsWith(suffix) } -> true
+            else -> false
+        }
     }
 
     private fun isPrivateIpv4(host: String): Boolean {
-        val octets = host.split('.').map { it.toInt() }
-        val a = octets[0]
-        val b = octets[1]
-        return a == 127 ||                                        // loopback 127/8
+        val octets = host.split('.').map { it.toIntOrNull() ?: return false }
+        if (octets.size != 4 || octets.any { it !in 0..255 }) return false
+        return isPrivateIpv4Octets(octets[0], octets[1])
+    }
+
+    private fun isPrivateIpv4Octets(a: Int, b: Int): Boolean =
+        a == 127 ||                                               // loopback 127/8
             a == 10 ||                                            // RFC1918 10/8
+            (a == 100 && b in 64..127) ||                         // RFC6598 CGNAT / Tailscale 100.64/10
             (a == 172 && b in 16..31) ||                          // RFC1918 172.16/12
             (a == 192 && b == 168) ||                             // RFC1918 192.168/16
             (a == 169 && b == 254)                                // IPv4 link-local 169.254/16
-    }
 
     private fun isPrivateIpv6(host: String): Boolean = try {
         val address = InetAddress.getByName(stripBrackets(host))
         val bytes = address.address
-        if (bytes.size != 16) {
-            false
-        } else {
-            val b0 = bytes[0].toInt() and 0xff
-            val b1 = bytes[1].toInt() and 0xff
-            val loopback = bytes.take(15).all { it.toInt() == 0 } && bytes[15].toInt() == 1
-            val uniqueLocal = (b0 and 0xfe) == 0xfc                        // fc00::/7
-            val linkLocal = b0 == 0xfe && (b1 and 0xc0) == 0x80            // fe80::/10
-            loopback || uniqueLocal || linkLocal
+        when (bytes.size) {
+            4 -> isPrivateIpv4Octets(bytes[0].toInt() and 0xff, bytes[1].toInt() and 0xff)
+            16 -> {
+                val b0 = bytes[0].toInt() and 0xff
+                val b1 = bytes[1].toInt() and 0xff
+                val loopback = bytes.take(15).all { it.toInt() == 0 } && bytes[15].toInt() == 1
+                val uniqueLocal = (b0 and 0xfe) == 0xfc                    // fc00::/7 (incl. Tailscale fd7a::)
+                val linkLocal = b0 == 0xfe && (b1 and 0xc0) == 0x80        // fe80::/10
+                loopback || uniqueLocal || linkLocal
+            }
+            else -> false
         }
     } catch (_: Exception) {
         false
@@ -216,6 +229,23 @@ object RommServerAddress {
         if (host.startsWith("[") && host.endsWith("]")) host.substring(1, host.length - 1) else host
 
     private val IPV4_LITERAL_REGEX = Regex("""\d{1,3}(?:\.\d{1,3}){3}""")
+
+    private val PRIVATE_DOMAIN_SUFFIXES = listOf(
+        ".local",
+        ".localhost",
+        ".localdomain",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".internal",
+        ".intranet",
+        ".private",
+        ".corp",
+        ".localnet",
+        ".box",
+        ".ts.net",
+        ".tailscale.net",
+    )
 
     // ---- Scheme inference for bare inputs (no explicit ://) ----
 

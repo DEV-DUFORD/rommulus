@@ -43,7 +43,7 @@ fun SaveQuarantineScreen(
     LaunchedEffect(attached) {
         if (attached) {
             view.postOnAnimation {
-                dismissFocusRequester.requestFocus()
+                runCatching { dismissFocusRequester.requestFocus() }
             }
         }
     }

@@ -2571,7 +2571,7 @@ class MainActivity : ComponentActivity() {
                 userKey = sessUsername,
                 romId = spec.romId,
                 romHash = spec.romHash,
-                slot = SavePathPolicy.AUTOSAVE_SLOT,
+                slot = spec.saveSlot,
             )
             if (localEntity != null) {
                 val uiModel = com.romm.androidtv.library.ui.ConflictResolutionMapper.mapConflict(localEntity, preparation.operation)
@@ -2794,7 +2794,7 @@ class MainActivity : ComponentActivity() {
         // Request focus while the lock overlay is visible so all key events route to it.
         LaunchedEffect(isPreparing, pending != null) {
             if (isPreparing || pending != null) {
-                focusRequester.requestFocus()
+                runCatching { focusRequester.requestFocus() }
             }
         }
 

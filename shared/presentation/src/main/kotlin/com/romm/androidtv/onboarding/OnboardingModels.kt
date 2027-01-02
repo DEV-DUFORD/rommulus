@@ -28,6 +28,7 @@ sealed interface OnboardingServerError {
     data object SetupIncomplete : OnboardingServerError
     data object UserpassDisabled : OnboardingServerError
     data object InsecurePublicHttp : OnboardingServerError
+    data object TlsFailure : OnboardingServerError
     data object PersistenceFailure : OnboardingServerError
 }
 

@@ -132,7 +132,11 @@ fun AuthenticatedWebViewScreen(
                             handler: SslErrorHandler?,
                             error: android.net.http.SslError?
                         ) {
-                            handler?.cancel()
+                            if (com.romm.androidtv.network.RommOkHttpClient.isWebViewSslErrorTrusted(error)) {
+                                handler?.proceed()
+                            } else {
+                                handler?.cancel()
+                            }
                         }
 
                         override fun onReceivedHttpAuthRequest(

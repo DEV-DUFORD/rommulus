@@ -444,7 +444,7 @@ class OnboardingPresenter(
                 setServerError(OnboardingServerError.InvalidAddress)
 
             ServerValidationResult.TlsFailure ->
-                setServerError(OnboardingServerError.InvalidAddress)
+                setServerError(OnboardingServerError.TlsFailure)
 
             ServerValidationResult.SetupIncomplete ->
                 setServerError(OnboardingServerError.SetupIncomplete)

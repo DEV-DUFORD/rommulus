@@ -131,7 +131,7 @@ fun ControllerCaptureDialog(
     val scope = rememberCoroutineScope()
     var clearJob by remember { mutableStateOf<Job?>(null) }
     var clearedByBackHold by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     DisposableEffect(Unit) {
         onDispose { clearJob?.cancel() }
     }

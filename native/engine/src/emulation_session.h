@@ -17,6 +17,7 @@
 #include "core_library.h"
 #include "frame_scheduler.h"
 #include "input_state.h"
+#include "save_ram_persistence.h"
 
 #include <native/engine/AudioSink.h>
 #include <native/engine/HardwareContext.h>
@@ -25,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -90,7 +92,7 @@ public:
     // out of that buffer during the call rather than retaining the pointer.
     // Returns false on any failure; check lastError().
     bool start(const std::string& corePath, const std::string& systemDir, const std::string& saveDir,
-               const std::string& contentPath = "");
+               const std::string& contentPath = "", bool startPaused = false);
 
     // Supplies a frontend-specific core option before start(). Platform
     // hosts use this for choices that must not alter another host's defaults.
@@ -135,6 +137,7 @@ public:
     // stale or incompatible state is rejected without invoking the core.
     bool checkpointState(const std::string& statePath);
     bool restoreState(const std::string& statePath);
+    bool supportsSaveStates();
 
     // Enables changed-only, crash-safe SRAM checkpoints from the emulation
     // thread. The first check occurs after interval; subsequent writes only
@@ -185,7 +188,10 @@ public:
     // audio callback reads silence and counts it as underrun, same as any
     // other stall). No separate mute/freeze mechanism was needed. Safe to
     // call from any thread; does not touch the core or any callback state.
-    void setPaused(bool paused) { paused_.store(paused); }
+    void setPaused(bool paused) {
+        paused_.store(paused);
+        commandCv_.notify_all();
+    }
     bool isPaused() const { return paused_.load(); }
     void setReleaseHardwareContextWhenPaused(bool enabled) {
         releaseHardwareContextWhenPaused_.store(enabled);
@@ -205,6 +211,9 @@ private:
 
     void emulationThreadMain(CoreInitParams params);
     void runLoop(bool& contextCreatedOut, bool& contextReleasedForPauseOut);
+    bool runOnEmulationThread(std::function<bool()> task);
+    void processPendingCommand();
+    void cancelPendingCommand();
     void checkpointAutosaveIfChanged();
     void* memoryDataUnlocked(unsigned id);
     size_t memorySizeUnlocked(unsigned id);
@@ -231,6 +240,7 @@ private:
     std::string lastError_;
     std::string coreIdentity_;
     bool isMgba_ = false;
+    SaveRamCoreKind saveRamCoreKind_ = SaveRamCoreKind::kGeneric;
 
     InputState inputState_;
     double avFps_ = 60.0;
@@ -272,6 +282,20 @@ private:
     std::atomic<bool> autosaveEnabled_{false};
     std::string lastAutosavePath_;
     std::vector<uint8_t> lastAutosaveImage_;
+
+    // Synchronous command handoff onto the emulation thread so cores with
+    // thread-bound OpenGL contexts or libco fibers (e.g. mupen64plus_next)
+    // execute retro_serialize / retro_unserialize on the exact emulation thread.
+    std::atomic<bool> emulationThreadInLoop_{false};
+    std::thread::id emulationThreadId_{};
+    std::mutex commandSubmitMutex_;
+    std::mutex commandMutex_;
+    std::condition_variable commandCv_;
+    std::condition_variable commandDoneCv_;
+    std::function<bool()> pendingCommand_;
+    bool commandPending_ = false;
+    bool commandDone_ = false;
+    bool commandResult_ = false;
 };
 
 }  // namespace romm

@@ -8,6 +8,7 @@ import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
 import com.romm.androidtv.network.AndroidLogSink
 import com.romm.androidtv.network.RommLog
+import com.romm.androidtv.network.RommOkHttpClient
 import com.romm.androidtv.sync.RommWorkerFactory
 import com.romm.androidtv.romm.save.SaveDatabase
 
@@ -23,6 +24,7 @@ class RommApplication : Application(), Configuration.Provider, ImageLoaderFactor
     override fun onCreate() {
         super.onCreate()
         RommLog.sink = AndroidLogSink
+        RommOkHttpClient.initCustomCertificates(filesDir.resolve("custom_certs"))
     }
 
     override val workManagerConfiguration: Configuration = Configuration.Builder()
@@ -30,6 +32,7 @@ class RommApplication : Application(), Configuration.Provider, ImageLoaderFactor
         .build()
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient { RommOkHttpClient.build() }
         .components { add(SvgDecoder.Factory()) }
         .build()
 

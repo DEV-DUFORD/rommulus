@@ -238,7 +238,7 @@ internal fun VideoOptionsDialog(
 
     LaunchedEffect(firstToggleReady) {
         if (firstToggleReady) {
-            scanlinesFocusRequester.requestFocus()
+            runCatching { scanlinesFocusRequester.requestFocus() }
         }
     }
 }
