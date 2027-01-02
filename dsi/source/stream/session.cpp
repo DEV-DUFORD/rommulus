@@ -822,10 +822,14 @@ void RommAppDSi::runStreamSession() {
                             redrawDeck(played);
                         } else if (deckState.pressedButtons != prevPressed ||
                                    deckState.lockedButtons != prevLocked ||
-                                   deckState.stickTouched != prevStickTouched ||
-                                   deckState.stickX != prevStickX ||
-                                   deckState.stickY != prevStickY) {
+                                   deckState.stickTouched != prevStickTouched) {
                             redrawDeck(played);
+                        } else if (deckState.stickTouched &&
+                                   (deckState.stickX != prevStickX || deckState.stickY != prevStickY)) {
+                            drawStreamStick(computeDeckGeometry(deckState.deck, hud).stickPad,
+                                            deckState, prevStickX, prevStickY);
+                            prevStickX = deckState.stickX;
+                            prevStickY = deckState.stickY;
                         }
                     }
 

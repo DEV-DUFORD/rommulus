@@ -98,6 +98,8 @@ disconnect, and timeout) release the session without creating a save state.
     shoulder pads with `LOCK` latches, plus `L3`, `R3`, `Audio`, `UNLOCK`, and
     `DIM`.
   - **Minimal (`Min`)**: Uncluttered title/status card with `Audio` and `Dim Screen`.
+  - While dragging a stick in Standard or Aim, only the stick marker moves.
+    The client redraws the deck on touch-down and release, not on every axis change.
 - **Adaptive touch shoulders**: By default the touch shoulder pads send `LT` and
   `RT`. If you remap physical `L` or `R` to `LT` and/or `RT` and leave `LB`
   and/or `RB` unbound, the corresponding touch pad automatically switches to

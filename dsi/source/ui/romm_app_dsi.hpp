@@ -88,6 +88,8 @@ private:
     void drawStreamControls(const stream::StreamStats& stats, bool audioEnabled, bool playing,
                             stream::HudMode hud, const stream::TouchDeckState& deckState,
                             const stream::TouchShoulders& shoulders, bool statsOnly = false);
+    void drawStreamStick(const stream::TouchRect& pad, const stream::TouchDeckState& state,
+                         int previousX, int previousY);
     void drawStreamMenu(int sel, bool audioEnabled, stream::HudMode hud,
                         stream::TouchDeck deck, bool controlsLoadFailed);
     void drawStreamDimmed();

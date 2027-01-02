@@ -578,6 +578,28 @@ void RommAppDSi::renderBottomGameDetail(const RommPalette& pal) {
         bottomFb_.drawText(90, 173, pal.textSecondary, "D-Pad / Touch  |  A: Select", 1);
 }
 
+void RommAppDSi::drawStreamStick(const stream::TouchRect& pad, const stream::TouchDeckState& state,
+                                int previousX, int previousY) {
+    const int half = std::max(8, std::min(pad.w, pad.h) / 2 - 10);
+    const int x = pad.x + pad.w / 2 - 5;
+    const int y = pad.y + pad.h / 2 - 5;
+    auto* vram = bgGetGfxPtr(bottomBg_);
+    // Keep the backing canvas marker-free so dragging only touches two 11x11 patches.
+    const int oldX = x + previousX * half / 10;
+    const int oldY = y + previousY * half / 10;
+    for (int row = 0; row < 11; ++row) {
+        const int offset = (oldY + row) * FbCanvas::kWidth + oldX;
+        volatile uint16_t* dst = vram + offset;
+        for (int col = 0; col < 11; ++col) dst[col] = bottomFb_.data()[offset + col];
+    }
+    const auto pal = paletteForTheme(settings_.theme);
+    const int kx = x + state.stickX * half / 10;
+    const int ky = y + state.stickY * half / 10;
+    FbCanvas overlay(vram);
+    overlay.fillRoundedRect(kx, ky, 11, 11, state.stickTouched ? pal.romm400 : pal.romm600);
+    overlay.drawRectBorder(kx, ky, 11, 11, state.stickTouched ? ColorRGBA(255, 255, 255) : pal.romm200);
+}
+
 void RommAppDSi::drawStreamControls(const stream::StreamStats& stats, bool audioEnabled, bool playing,
                                     stream::HudMode hud, const stream::TouchDeckState& deckState,
                                     const stream::TouchShoulders& shoulders, bool statsOnly) {
@@ -685,11 +707,6 @@ void RommAppDSi::drawStreamControls(const stream::StreamStats& stats, bool audio
         if (r.h >= 120) {
             bottomFb_.drawTextCentered(cx, r.y + r.h - 11, pal.textSecondary, "Drag to steer", 1, r.w - 8);
         }
-
-        int kx = cx + (active ? (deckState.stickX * half) / 10 : 0);
-        int ky = cy + (active ? (deckState.stickY * half) / 10 : 0);
-        bottomFb_.fillRoundedRect(kx - 5, ky - 5, 11, 11, active ? pal.romm400 : pal.romm600);
-        bottomFb_.drawRectBorder(kx - 5, ky - 5, 11, 11, active ? ColorRGBA(255, 255, 255) : pal.romm200);
     };
 
     const bool anyLock = (deckState.lockedButtons != 0);
@@ -745,6 +762,7 @@ void RommAppDSi::drawStreamControls(const stream::StreamStats& stats, bool audio
     }
 
     bottomFb_.presentToVram(bgGetGfxPtr(bottomBg_));
+    if (g.stickPad.w) drawStreamStick(g.stickPad, deckState, 0, 0);
 }
 
 void RommAppDSi::drawStreamMenu(int sel, bool audioEnabled, stream::HudMode hud,
