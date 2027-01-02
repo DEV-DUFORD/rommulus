@@ -6,7 +6,7 @@
     "url": "https://raw.githubusercontent.com/DEV-DUFORD/rommulus/main/dsi/meta/rommulus.unistore",
     "file": "rommulus.unistore",
     "version": 3,
-    "revision": 2
+    "revision": 3
   },
   "storeContent": [
     {
@@ -24,7 +24,7 @@
         ],
         "license": "GPL-3.0",
         "version": "0.5.2",
-        "last_updated": "2026-12-29 at 02:15 (UTC)",
+        "last_updated": "2027-01-02 at 16:09 (UTC)",
         "color": "#3F9099",
         "icon_index": -1
       },
@@ -83,7 +83,7 @@
         ],
         "license": "GPL-3.0",
         "version": "0.5.2",
-        "last_updated": "2026-12-29 at 02:15 (UTC)",
+        "last_updated": "2027-01-02 at 16:09 (UTC)",
         "color": "#3F9099",
         "icon_index": -1
       },
