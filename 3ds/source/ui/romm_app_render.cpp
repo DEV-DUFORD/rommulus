@@ -389,9 +389,13 @@ void RommApp3DS::renderTopEye(C3D_RenderTarget* target, float iod) {
                              "Host Video Too Large (" + std::to_string(stream_.oversizedWidth()) + "x" +
                              std::to_string(stream_.oversizedHeight()) + ")");
             drawTextCentered(200, 102, 0.8f, 0.40f, pal.textPrimary,
-                             "New 3DS H.264 hardware supports up to 720p (1280x720).");
+                             telemetry_.isNew3ds
+                                 ? "New 3DS H.264 hardware supports up to 720p (1280x720)."
+                                 : "Old 3DS/2DS software H.264 supports up to 480x256 Baseline.");
             drawTextCentered(200, 124, 0.8f, 0.38f, pal.textSecondary,
-                             "Lower the host's stream resolution to 720p or less.");
+                             telemetry_.isNew3ds
+                                 ? "Lower the host's stream resolution to 720p or less."
+                                 : "Lower the host's stream resolution to 400x240 or less.");
             drawTextCentered(200, 150, 0.8f, 0.36f, pal.badgeSuccess(),
                              "Audio & controller input are still active!");
         } else if (stream_.decodedFrameCount() == 0) {
@@ -656,7 +660,7 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
 
             drawText(188, 52, 0.5f, 0.58f, pal.textPrimary, truncateText(p.displayName, 26), 200.0f);
             drawText(188, 104, 0.5f, 0.44f, pal.romm300, std::to_string(p.romCount) + " games in RomM");
-            bool canStream = telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(p.slug);
+            bool canStream = streamingConfig_.isPlatformStreamable(p.slug);
             bool isNative = (CoreManifest::classifySystem(p.slug) != SystemKind::Unsupported);
             ColorRGBA bCol = (isNative || canStream) ? pal.badgeSuccess() : pal.textSecondary;
             const char* bLbl = isNative ? systemBadgeLabel(p.slug) : (canStream ? "REMOTE STREAM" : "BROWSE");
@@ -814,7 +818,7 @@ void RommApp3DS::renderTopLibraryShowcase(C3D_RenderTarget* target, float iod) {
     }
     drawText(infoX, 118, 0.5f, 0.36f, pal.romm300, truncateText(focused.platformDisplayName, 26));
 
-    bool canStream = telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(focused.platformSlug);
+    bool canStream = streamingConfig_.isPlatformStreamable(focused.platformSlug);
     bool isNative = (CoreManifest::classifySystem(focused.platformSlug) != SystemKind::Unsupported);
     ColorRGBA badgeBg = (isNative || canStream) ? pal.romm600 : pal.ink;
     const char* badgeText = isNative ? systemBadgeLabel(focused.platformSlug) : (canStream ? "STREAM" : "BROWSE");
@@ -1371,7 +1375,7 @@ void RommApp3DS::renderBottomGameDetail() {
         btn0 = "Play";
         btn1 = "Choose Save";
         btn3 = detailRetroCached_ ? "Remove ROM" : "Download";
-    } else if (telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(detail_.platformSlug)) {
+    } else if (streamingConfig_.isPlatformStreamable(detail_.platformSlug)) {
         btn0 = "Stream";
         btn0Col = pal.romm500;
         btn1 = boxAutoSpin_ ? "Pause 3D Spin" : "Spin 3D Box";
@@ -1505,7 +1509,90 @@ void RommApp3DS::renderBottomStreaming() {
                             stream_deck::kDim.y + 25.0f, 0.5f, 0.30f, stream_deck::kDim.w - 6.0f,
                             pal.textSecondary, "LCD");
 
-        // Tactile Stick-Click Touch Deck: L3 | L3+R3 (single-touch bridge) | R3
+        if (!telemetry_.isNew3ds) {
+            // Old 3DS / Old 2DS companion deck: ZL/ZR triggers + L3/R3 + stylus Right Stick
+            auto drawCompactPad = [&](const TouchRect& r, const char* label, const char* subtitle,
+                                      bool pressed, bool locked) {
+                const bool active = pressed || locked;
+                ColorRGBA bg = pressed ? pal.romm500 : (locked ? pal.romm600 : pal.cardSurface());
+                ColorRGBA border = pressed ? pal.romm200 : (locked ? pal.badgeSuccess() : pal.cardBorder());
+                drawPanel(r, bg, border, active);
+
+                float cx = r.x + r.w * 0.5f;
+                ColorRGBA txt = active ? ColorRGBA(255, 255, 255) : pal.textPrimary;
+                ColorRGBA sub = pressed ? ColorRGBA(240, 246, 250)
+                                        : (locked ? pal.badgeSuccess() : pal.textSecondary);
+                float titleY = r.y + (r.h >= 70.0f ? 16.0f : 9.0f);
+                float subY   = r.y + (r.h >= 70.0f ? 44.0f : 31.0f);
+                drawTextCenteredFit(textBuf_, cx, titleY, 0.50f, 0.62f, r.w - 10.0f, txt, label);
+                drawTextCenteredFit(textBuf_, cx, subY, 0.50f, 0.30f, r.w - 8.0f, sub,
+                                    pressed ? "HELD" : (locked ? "LOCKED" : subtitle));
+            };
+
+            drawCompactPad(stream_deck::kO3dsZL, "ZL", "LT Trigger", streamTouchZL_, streamLockZL_);
+            drawCompactPad(stream_deck::kO3dsL3, "L3", "Left Click", streamTouchL3_, streamLockL3_);
+            drawCompactPad(stream_deck::kO3dsZR, "ZR", "RT Trigger", streamTouchZR_, streamLockZR_);
+            drawCompactPad(stream_deck::kO3dsR3, "R3", "Right Click", streamTouchR3_, streamLockR3_);
+
+            // Center stylus Right Stick (R-STICK) analog circular pad
+            {
+                const TouchRect& r = stream_deck::kO3dsRStick;
+                ColorRGBA bg = streamTouchRStick_ ? pal.romm600 : pal.cardSurface();
+                ColorRGBA border = streamTouchRStick_ ? pal.romm200 : pal.cardBorder();
+                drawPanel(r, bg, border, streamTouchRStick_);
+
+                const float cx = r.x + r.w * 0.5f;
+                const float cy = r.y + r.h * 0.5f;
+                const float ringR = 50.0f;
+                ColorRGBA ringCol = streamTouchRStick_ ? pal.romm200 : pal.romm400;
+                ColorRGBA wellCol = pal.isLight ? pal.nightLo : pal.ink;
+                C2D_DrawCircleSolid(cx, cy, 0.38f, ringR, ringCol.toC2D());
+                C2D_DrawCircleSolid(cx, cy, 0.40f, ringR - 2.0f, wellCol.toC2D());
+                // Subtle crosshair guides
+                ColorRGBA crossCol = pal.cardBorder();
+                C2D_DrawRectSolid(cx - (ringR - 8.0f), cy - 0.5f, 0.42f, (ringR - 8.0f) * 2.0f, 1.0f, crossCol.toC2D());
+                C2D_DrawRectSolid(cx - 0.5f, cy - (ringR - 8.0f), 0.42f, 1.0f, (ringR - 8.0f) * 2.0f, crossCol.toC2D());
+
+                float nubX = cx + (static_cast<float>(streamTouchRStickX_) / 140.0f) * (ringR - 14.0f);
+                float nubY = cy - (static_cast<float>(streamTouchRStickY_) / 140.0f) * (ringR - 14.0f);
+                ColorRGBA nubRing = streamTouchRStick_ ? ColorRGBA(255, 255, 255) : pal.romm300;
+                ColorRGBA nubFill = streamTouchRStick_ ? pal.romm500 : pal.cardSurface();
+                C2D_DrawCircleSolid(nubX, nubY, 0.45f, 14.0f, nubRing.toC2D());
+                C2D_DrawCircleSolid(nubX, nubY, 0.47f, 11.5f, nubFill.toC2D());
+                drawTextCenteredFit(textBuf_, cx, r.y + 4.0f, 0.50f, 0.30f, r.w - 8.0f,
+                                    streamTouchRStick_ ? ColorRGBA(255, 255, 255) : idleAccent, "R-STICK");
+            }
+
+            // Bottom Lock Row: ZL LK | L3 LK | UNLOCK | R3 LK | ZR LK
+            auto drawLockBtn = [&](const TouchRect& r, const char* lbl, bool locked) {
+                ColorRGBA bg = locked ? pal.badgeSuccess() : pal.cardSurface();
+                ColorRGBA bd = locked ? ColorRGBA(255, 255, 255) : pal.cardBorder();
+                drawPanel(r, bg, bd, locked);
+                drawTextCenteredInRect(textBuf_, r, 0.50f, 0.33f, 4.0f,
+                                       locked ? ColorRGBA(255, 255, 255) : pal.textSecondary, lbl);
+            };
+            drawLockBtn(stream_deck::kO3dsLockZL, streamLockZL_ ? "ZL:ON" : "ZL LK", streamLockZL_);
+            drawLockBtn(stream_deck::kO3dsLockL3, streamLockL3_ ? "L3:ON" : "L3 LK", streamLockL3_);
+            drawLockBtn(stream_deck::kO3dsLockR3, streamLockR3_ ? "R3:ON" : "R3 LK", streamLockR3_);
+            drawLockBtn(stream_deck::kO3dsLockZR, streamLockZR_ ? "ZR:ON" : "ZR LK", streamLockZR_);
+
+            const bool anyLock = streamLockZL_ || streamLockZR_ || streamLockL3_ || streamLockR3_;
+            if (anyLock) {
+                drawPanel(stream_deck::kO3dsUnlock, pal.badgeWarning(), ColorRGBA(255, 255, 255), true);
+                drawTextCenteredInRect(textBuf_, stream_deck::kO3dsUnlock, 0.50f, 0.32f, 3.0f,
+                                       ColorRGBA(255, 255, 255), "UNLOCK");
+            } else {
+                drawPanel(stream_deck::kO3dsUnlock, pal.cardSurface(), pal.cardBorder());
+                float ucx = stream_deck::kO3dsUnlock.x + stream_deck::kO3dsUnlock.w * 0.5f;
+                drawTextCenteredFit(textBuf_, ucx, stream_deck::kO3dsUnlock.y + 4.0f, 0.50f, 0.26f,
+                                    stream_deck::kO3dsUnlock.w - 4.0f, pal.textSecondary, "L+R+ST");
+                drawTextCenteredFit(textBuf_, ucx, stream_deck::kO3dsUnlock.y + 16.0f, 0.50f, 0.26f,
+                                    stream_deck::kO3dsUnlock.w - 4.0f, idleAccent, "Pause");
+            }
+            return;
+        }
+
+        // New 3DS / New 2DS XL Tactile Stick-Click Touch Deck: L3 | L3+R3 (single-touch bridge) | R3
         const bool bothTouch = streamTouchL3_ && streamTouchR3_;
 
         auto drawStickPad = [&](const TouchRect& r, const char* label, const char* subtitle,
@@ -1591,17 +1678,16 @@ void RommApp3DS::renderBottomStreaming() {
         return;
     }
 
-    static const char* kBitrateLabels[6] = {"0.75 Mbps", "1.0 Mbps", "1.25 Mbps", "1.5 Mbps", "1.75 Mbps", "2.0 Mbps"};
-    static const char* kResLabels[4]     = {"640x368 (16:9 Sharp)", "720x416 (16:9 Ultra)", "640x480 (4:3 Classic)", "480x272 (16:9 Smooth)"};
-
+    const bool n3ds = telemetry_.isNew3ds;
     drawText(10, 4, 0.5f, 0.42f, pal.romm200, "Stream Pause  (L/R or D-Pad: Adjust)");
     std::string items[9] = {
         "Resume Stream",
         "Live Save State  < Slot " + std::to_string(streamStateSlot_) + " >",
         "Load Save State  < Slot " + std::to_string(streamStateSlot_) + " >",
-        std::string("Bitrate:  < ") + kBitrateLabels[streamBitrateIdx_] + " >",
-        std::string("Resolution:  < ") + kResLabels[streamResIdx_] + " >",
-        std::string("Target FPS:  < ") + (streamTargetFps_ == 30 ? "30 FPS" : "60 FPS") + " >",
+        std::string("Bitrate:  < ") + stream_presets::bitrateLabel(n3ds, streamBitrateIdx_) + " >",
+        std::string("Resolution:  < ") + stream_presets::resLabel(n3ds, streamResIdx_) + " >",
+        std::string("Target FPS:  ") +
+            (n3ds ? (streamTargetFps_ == 30 ? "< 30 FPS >" : "< 60 FPS >") : "30 FPS (Old 3DS cap)"),
         "Controls Remap (Per-Button)  >",
         "Save & Exit Stream",
         "Exit Without Saving"

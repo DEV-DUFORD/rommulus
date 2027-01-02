@@ -80,6 +80,11 @@ bool RommApp3DS::init() {
 
     telemetry_ = Platform3DS::getTelemetry();
     texCache_.setMaxTextures(telemetry_.isNew3ds ? 48 : 12);
+    if (!telemetry_.isNew3ds) {
+        streamBitrateIdx_ = 3; // 550 kbps default/max for Old 3DS/2DS
+        streamResIdx_ = 0;     // 400x240 native top screen
+        streamTargetFps_ = 30; // Locked 30 FPS cap on Old 3DS/2DS
+    }
     logBoot("5:settings_ok");
 
     if (!settings_.serverOrigin.empty()) {
@@ -113,6 +118,11 @@ void RommApp3DS::onAptHook(APT_HookType hook) {
             if (screen_ == AppScreen::Streaming && stream_.isActive()) {
                 streamTouchL3_ = false;
                 streamTouchR3_ = false;
+                streamTouchZL_ = false;
+                streamTouchZR_ = false;
+                streamTouchRStick_ = false;
+                streamTouchRStickX_ = 0;
+                streamTouchRStickY_ = 0;
                 stream_.releaseAllInputs();
             }
             Platform3DS::setBottomBacklight(true);
@@ -341,7 +351,7 @@ void RommApp3DS::attemptAutoLogin() {
 
 bool RommApp3DS::isPlatformPlayable(const std::string& slug) const {
     return (CoreManifest::classifySystem(slug) != SystemKind::Unsupported) ||
-           (telemetry_.isNew3ds && streamingConfig_.isPlatformStreamable(slug));
+           streamingConfig_.isPlatformStreamable(slug);
 }
 
 void RommApp3DS::filterVisibleRoms(std::vector<LibraryRom>& roms) const {
@@ -356,12 +366,9 @@ void RommApp3DS::filterVisibleRoms(std::vector<LibraryRom>& roms) const {
 
 void RommApp3DS::loadInitialLibrary() {
     runWithSpinner("RomMulus 3DS", "Loading library...", 0.65f, settings_.serverOrigin, [&]() {
-        // Streaming is New 3DS/2DS only — skip extra HTTPS round-trip on Old 3DS/2DS!
-        if (telemetry_.isNew3ds) {
-            auto scfg = api_.fetchStreamingConfig();
-            if (scfg.success) {
-                streamingConfig_ = std::move(scfg.value);
-            }
+        auto scfg = api_.fetchStreamingConfig();
+        if (scfg.success) {
+            streamingConfig_ = std::move(scfg.value);
         }
 
         auto plats = api_.fetchPlatforms();
@@ -2124,10 +2131,6 @@ void RommApp3DS::finishEmulationAndExit(bool syncSave) {
 }
 
 void RommApp3DS::launchRemoteStream() {
-    if (!telemetry_.isNew3ds) {
-        showToast("Game Streaming requires New 3DS / New 2DS XL", 260);
-        return;
-    }
     const auto* container = streamingConfig_.containerForPlatform(detail_.platformSlug);
     if (!container) {
         showToast("Streaming not configured on RomM for " + detail_.platformDisplayName, 220);
@@ -2181,12 +2184,16 @@ void RommApp3DS::launchRemoteStream() {
     }
 
     std::string roomUrl = streaming::resolveRoomUrl(settings_.serverOrigin, roomHost);
-    // Free cached cover-art GPU textures so linear heap has maximum contiguous space for New 3DS mvdstd!
+    // Free cached cover-art GPU textures so linear heap has maximum contiguous space for H.264 / Y2R!
     texCache_.clearGpuCache();
 
-    static const int kBitrates[6] = {750, 1000, 1250, 1500, 1750, 2000};
-    static const int kResW[4]     = {640, 720, 640, 480};
-    static const int kResH[4]     = {368, 416, 480, 272};
+    const int brCount = stream_presets::bitrateCount(telemetry_.isNew3ds);
+    if (streamBitrateIdx_ < 0 || streamBitrateIdx_ >= brCount) {
+        streamBitrateIdx_ = 3;
+    }
+    if (streamResIdx_ < 0 || streamResIdx_ >= 4) {
+        streamResIdx_ = 0;
+    }
 
     StreamLaunchParams lp;
     lp.romId = detail_.id;
@@ -2201,10 +2208,10 @@ void RommApp3DS::launchRemoteStream() {
     lp.bearerToken = settings_.bearerToken;
     lp.supportsLiveStates = container->supportsLiveStates;
     lp.maxSlots = std::max(1, container->capabilities.maxSlots);
-    lp.width = kResW[streamResIdx_];
-    lp.height = kResH[streamResIdx_];
-    lp.bitrateKbps = kBitrates[streamBitrateIdx_];
-    lp.targetFps = streamTargetFps_;
+    lp.width = stream_presets::resW(telemetry_.isNew3ds, streamResIdx_);
+    lp.height = stream_presets::resH(telemetry_.isNew3ds, streamResIdx_);
+    lp.bitrateKbps = stream_presets::bitrateKbps(telemetry_.isNew3ds, streamBitrateIdx_);
+    lp.targetFps = telemetry_.isNew3ds ? streamTargetFps_ : 30;
     lp.isNew3ds = telemetry_.isNew3ds;
     lp.allowInsecureTls = settings_.allowInsecureTls;
 
@@ -2238,14 +2245,27 @@ void RommApp3DS::launchRemoteStream() {
     streamTouchR3_ = false;
     streamLockL3_ = false;
     streamLockR3_ = false;
+    streamTouchZL_ = false;
+    streamTouchZR_ = false;
+    streamLockZL_ = false;
+    streamLockZR_ = false;
+    streamTouchRStick_ = false;
+    streamTouchRStickX_ = 0;
+    streamTouchRStickY_ = 0;
     streamBottomDirty_ = true;
     streamPauseSel_ = 0;
     streamStateSlot_ = 1;
-    setTopScreenWideMode(true); // 800x240 native physical pixels = 2x sharper text while streaming!
+    if (telemetry_.isNew3ds) {
+        setTopScreenWideMode(true); // 800x240 native physical pixels = 2x sharper text on New 3DS!
+    } else {
+        gfxSet3D(false); // Old 3DS/2DS stays in crisp 400x240 2D mode (Old 2DS lacks Wide Mode)
+    }
     screen_ = AppScreen::Streaming;
     if (!Platform3DS::hasDspFirmware() && !dspHintShown_) {
         dspHintShown_ = true;
         showToast("No DSP audio: Rosalina (L+Down+Sel) -> Misc -> Dump DSP", 360);
+    } else if (stream_.usingSoftwareH264()) {
+        showToast(stream_.usingHardwareY2r() ? "Streaming 400x240 (PVAVC + Y2R)" : "Streaming (PVAVC SW)");
     } else {
         showToast(stream_.usingHardwareH264() ? "Streaming 800x240 Wide (H.264 HW)" : "Streaming (JPEG Fallback)");
     }
@@ -2256,10 +2276,21 @@ void RommApp3DS::finishStreamingAndExit(bool saveAndExit) {
     streamTouchR3_ = false;
     streamLockL3_ = false;
     streamLockR3_ = false;
+    streamTouchZL_ = false;
+    streamTouchZR_ = false;
+    streamLockZL_ = false;
+    streamLockZR_ = false;
+    streamTouchRStick_ = false;
+    streamTouchRStickX_ = 0;
+    streamTouchRStickY_ = 0;
     streamWaitForTouchRelease_ = false;
     streamBottomDirty_ = false;
     Platform3DS::setBottomBacklight(true);
-    setTopScreenWideMode(false); // Restore stereoscopic 3D Top Screen for 3D game boxes!
+    if (topWideMode_) {
+        setTopScreenWideMode(false); // Restore stereoscopic 3D Top Screen for 3D game boxes!
+    } else {
+        gfxSet3D(Platform3DS::has3dScreen() && settings_.video.enableStereo3dUi);
+    }
     StreamLaunchParams p = stream_.params();
     stream_.stop();
     texCache_.setPaused(false);
@@ -2393,17 +2424,33 @@ void RommApp3DS::run() {
                 useNonBlockingRender = false;
                 stream_.tickHeartbeat(api_);
                 if (!stream_.isActive()) {
+                    std::string why = stream_.disconnectReason();
                     finishStreamingAndExit(false);
+                    if (!why.empty()) {
+                        showToast("Stream ended: " + why, 600);
+                    }
                 } else if (!streamPaused_ && modal_ == ActiveModal::None) {
                     if (streamWaitForNeutralInput_) {
                         if ((kHeld & ~KEY_TOUCH) == 0) {
                             streamWaitForNeutralInput_ = false;
                         }
                     } else {
+                        StreamButtonMapping sm = activeStreamMapping();
                         uint32_t extraButtonsMask = 0;
                         if (streamTouchL3_ || streamLockL3_) extraButtonsMask |= (1u << 10);
                         if (streamTouchR3_ || streamLockR3_) extraButtonsMask |= (1u << 11);
-                        stream_.pushInput(kHeld, cpad, cstick, activeStreamMapping(), extraButtonsMask);
+                        if ((streamTouchZL_ || streamLockZL_) && sm.mapZL >= 0 && sm.mapZL < 16) {
+                            extraButtonsMask |= (1u << sm.mapZL);
+                        }
+                        if ((streamTouchZR_ || streamLockZR_) && sm.mapZR >= 0 && sm.mapZR < 16) {
+                            extraButtonsMask |= (1u << sm.mapZR);
+                        }
+                        circlePosition effectiveCstick = cstick;
+                        if (!telemetry_.isNew3ds && streamTouchRStick_) {
+                            effectiveCstick.dx = streamTouchRStickX_;
+                            effectiveCstick.dy = streamTouchRStickY_;
+                        }
+                        stream_.pushInput(kHeld, cpad, effectiveCstick, sm, extraButtonsMask);
                     }
                 }
             }
@@ -3325,6 +3372,13 @@ void RommApp3DS::handleStreamingInput(
         streamTouchR3_ = false;
         streamLockL3_ = false;
         streamLockR3_ = false;
+        streamTouchZL_ = false;
+        streamTouchZR_ = false;
+        streamLockZL_ = false;
+        streamLockZR_ = false;
+        streamTouchRStick_ = false;
+        streamTouchRStickX_ = 0;
+        streamTouchRStickY_ = 0;
         streamBottomDirty_ = true;
         stream_.releaseAllInputs();
         Platform3DS::setBottomBacklight(true);
@@ -3336,9 +3390,14 @@ void RommApp3DS::handleStreamingInput(
             return;
         }
         if (Platform3DS::isBottomDimmed()) {
-            if (streamTouchL3_ || streamTouchR3_) {
+            if (streamTouchL3_ || streamTouchR3_ || streamTouchZL_ || streamTouchZR_ || streamTouchRStick_) {
                 streamTouchL3_ = false;
                 streamTouchR3_ = false;
+                streamTouchZL_ = false;
+                streamTouchZR_ = false;
+                streamTouchRStick_ = false;
+                streamTouchRStickX_ = 0;
+                streamTouchRStickY_ = 0;
             }
             if (tap) {
                 Platform3DS::setBottomBacklight(true);
@@ -3361,10 +3420,94 @@ void RommApp3DS::handleStreamingInput(
             } else if (stream_deck::kDim.contains(tx, ty)) {
                 streamTouchL3_ = false;
                 streamTouchR3_ = false;
+                streamTouchZL_ = false;
+                streamTouchZR_ = false;
+                streamTouchRStick_ = false;
+                streamTouchRStickX_ = 0;
+                streamTouchRStickY_ = 0;
                 streamBottomDirty_ = true;
                 Platform3DS::setBottomBacklight(false);
                 return;
-            } else if (stream_deck::kLockL3.contains(tx, ty)) {
+            }
+        }
+
+        if (!telemetry_.isNew3ds) {
+            // Old 3DS / Old 2DS companion deck: ZL/ZR triggers + L3/R3 + stylus Right Stick + lock latches
+            if (tap) {
+                if (stream_deck::kO3dsLockZL.contains(tx, ty)) {
+                    streamLockZL_ = !streamLockZL_;
+                    streamBottomDirty_ = true;
+                    return;
+                } else if (stream_deck::kO3dsLockL3.contains(tx, ty)) {
+                    streamLockL3_ = !streamLockL3_;
+                    streamBottomDirty_ = true;
+                    return;
+                } else if (stream_deck::kO3dsLockR3.contains(tx, ty)) {
+                    streamLockR3_ = !streamLockR3_;
+                    streamBottomDirty_ = true;
+                    return;
+                } else if (stream_deck::kO3dsLockZR.contains(tx, ty)) {
+                    streamLockZR_ = !streamLockZR_;
+                    streamBottomDirty_ = true;
+                    return;
+                } else if ((streamLockZL_ || streamLockZR_ || streamLockL3_ || streamLockR3_) &&
+                           stream_deck::kO3dsUnlock.contains(tx, ty)) {
+                    streamLockZL_ = false;
+                    streamLockZR_ = false;
+                    streamLockL3_ = false;
+                    streamLockR3_ = false;
+                    streamBottomDirty_ = true;
+                    return;
+                }
+            }
+
+            bool nextZL = false, nextZR = false, nextL3 = false, nextR3 = false;
+            bool nextRStick = false;
+            s16 nextRX = 0, nextRY = 0;
+            if (touchHeld) {
+                if (stream_deck::kO3dsZL.contains(tx, ty)) {
+                    nextZL = true;
+                } else if (stream_deck::kO3dsZR.contains(tx, ty)) {
+                    nextZR = true;
+                } else if (stream_deck::kO3dsL3.contains(tx, ty)) {
+                    nextL3 = true;
+                } else if (stream_deck::kO3dsR3.contains(tx, ty)) {
+                    nextR3 = true;
+                } else if (stream_deck::kO3dsRStick.contains(tx, ty)) {
+                    nextRStick = true;
+                    const float cx = stream_deck::kO3dsRStick.x + stream_deck::kO3dsRStick.w * 0.5f;
+                    const float cy = stream_deck::kO3dsRStick.y + stream_deck::kO3dsRStick.h * 0.5f;
+                    const float radius = 52.0f;
+                    float dx = (tx - cx) / radius;
+                    float dy = (cy - ty) / radius; // +up matches C-Stick convention
+                    float mag = std::sqrt(dx * dx + dy * dy);
+                    if (mag > 1.0f) {
+                        dx /= mag;
+                        dy /= mag;
+                    }
+                    nextRX = static_cast<s16>(std::clamp(dx * 140.0f, -140.0f, 140.0f));
+                    nextRY = static_cast<s16>(std::clamp(dy * 140.0f, -140.0f, 140.0f));
+                }
+            }
+            bool stickMoved = (nextRStick != streamTouchRStick_) ||
+                              (std::abs(nextRX - streamTouchRStickX_) >= 6) ||
+                              (std::abs(nextRY - streamTouchRStickY_) >= 6);
+            if (nextZL != streamTouchZL_ || nextZR != streamTouchZR_ ||
+                nextL3 != streamTouchL3_ || nextR3 != streamTouchR3_ || stickMoved) {
+                streamTouchZL_ = nextZL;
+                streamTouchZR_ = nextZR;
+                streamTouchL3_ = nextL3;
+                streamTouchR3_ = nextR3;
+                streamTouchRStick_ = nextRStick;
+                streamTouchRStickX_ = nextRX;
+                streamTouchRStickY_ = nextRY;
+                streamBottomDirty_ = true;
+            }
+            return;
+        }
+
+        if (tap) {
+            if (stream_deck::kLockL3.contains(tx, ty)) {
                 streamLockL3_ = !streamLockL3_;
                 streamBottomDirty_ = true;
                 return;
@@ -3417,9 +3560,16 @@ void RommApp3DS::handleStreamingInput(
     if (kDown & KEY_DUP)   streamPauseSel_ = (streamPauseSel_ + kItems - 1) % kItems;
     if (kDown & KEY_DDOWN) streamPauseSel_ = (streamPauseSel_ + 1) % kItems;
 
-    static const int kBitrates[6] = {750, 1000, 1250, 1500, 1750, 2000};
-    static const int kResW[4]     = {640, 720, 640, 480};
-    static const int kResH[4]     = {368, 416, 480, 272};
+    const bool n3ds = telemetry_.isNew3ds;
+    const int brCount = stream_presets::bitrateCount(n3ds);
+    auto applyCurrentQuality = [&]() {
+        stream_.updateQuality(
+            stream_presets::resW(n3ds, streamResIdx_),
+            stream_presets::resH(n3ds, streamResIdx_),
+            stream_presets::bitrateKbps(n3ds, streamBitrateIdx_),
+            streamTargetFps_
+        );
+    };
 
     // Allow D-Pad Left/Right AND L/R shoulder buttons to step settings backwards & forwards!
     int stepDir = 0;
@@ -3432,20 +3582,24 @@ void RommApp3DS::handleStreamingInput(
             streamStateSlot_ = ((streamStateSlot_ - 1 + stepDir + maxSlots) % maxSlots) + 1;
             return;
         } else if (streamPauseSel_ == 3) {
-            streamBitrateIdx_ = (streamBitrateIdx_ + stepDir + 6) % 6;
-            stream_.updateQuality(kResW[streamResIdx_], kResH[streamResIdx_], kBitrates[streamBitrateIdx_], streamTargetFps_);
-            char bmsg[32];
-            std::snprintf(bmsg, sizeof(bmsg), "Bitrate: %.2f Mbps", kBitrates[streamBitrateIdx_] / 1000.0f);
-            showToast(bmsg);
+            streamBitrateIdx_ = (streamBitrateIdx_ + stepDir + brCount) % brCount;
+            applyCurrentQuality();
+            showToast(std::string("Bitrate: ") + stream_presets::bitrateLabel(n3ds, streamBitrateIdx_));
             return;
         } else if (streamPauseSel_ == 4) {
             streamResIdx_ = (streamResIdx_ + stepDir + 4) % 4;
-            stream_.updateQuality(kResW[streamResIdx_], kResH[streamResIdx_], kBitrates[streamBitrateIdx_], streamTargetFps_);
-            showToast("Res: " + std::to_string(kResW[streamResIdx_]) + "x" + std::to_string(kResH[streamResIdx_]));
+            applyCurrentQuality();
+            showToast("Res: " + std::to_string(stream_presets::resW(n3ds, streamResIdx_)) +
+                      "x" + std::to_string(stream_presets::resH(n3ds, streamResIdx_)));
             return;
         } else if (streamPauseSel_ == 5) {
+            if (!n3ds) {
+                streamTargetFps_ = 30;
+                showToast("Old 3DS/2DS is capped at 30 FPS");
+                return;
+            }
             streamTargetFps_ = (streamTargetFps_ == 60) ? 30 : 60;
-            stream_.updateQuality(kResW[streamResIdx_], kResH[streamResIdx_], kBitrates[streamBitrateIdx_], streamTargetFps_);
+            applyCurrentQuality();
             showToast(streamTargetFps_ == 30 ? "Target: 30 FPS (2x sharper/frame)" : "Target: 60 FPS");
             return;
         }
@@ -3479,22 +3633,24 @@ void RommApp3DS::handleStreamingInput(
             }
             break;
         case 3:
-            streamBitrateIdx_ = (streamBitrateIdx_ + 1) % 6;
-            stream_.updateQuality(kResW[streamResIdx_], kResH[streamResIdx_], kBitrates[streamBitrateIdx_], streamTargetFps_);
-            {
-                char bmsg[32];
-                std::snprintf(bmsg, sizeof(bmsg), "Bitrate: %.2f Mbps", kBitrates[streamBitrateIdx_] / 1000.0f);
-                showToast(bmsg);
-            }
+            streamBitrateIdx_ = (streamBitrateIdx_ + 1) % brCount;
+            applyCurrentQuality();
+            showToast(std::string("Bitrate: ") + stream_presets::bitrateLabel(n3ds, streamBitrateIdx_));
             break;
         case 4:
             streamResIdx_ = (streamResIdx_ + 1) % 4;
-            stream_.updateQuality(kResW[streamResIdx_], kResH[streamResIdx_], kBitrates[streamBitrateIdx_], streamTargetFps_);
-            showToast("Res: " + std::to_string(kResW[streamResIdx_]) + "x" + std::to_string(kResH[streamResIdx_]));
+            applyCurrentQuality();
+            showToast("Res: " + std::to_string(stream_presets::resW(n3ds, streamResIdx_)) +
+                      "x" + std::to_string(stream_presets::resH(n3ds, streamResIdx_)));
             break;
         case 5:
+            if (!n3ds) {
+                streamTargetFps_ = 30;
+                showToast("Old 3DS/2DS is capped at 30 FPS");
+                break;
+            }
             streamTargetFps_ = (streamTargetFps_ == 60) ? 30 : 60;
-            stream_.updateQuality(kResW[streamResIdx_], kResH[streamResIdx_], kBitrates[streamBitrateIdx_], streamTargetFps_);
+            applyCurrentQuality();
             showToast(streamTargetFps_ == 30 ? "Target: 30 FPS (2x sharper/frame)" : "Target: 60 FPS");
             break;
         case 6:

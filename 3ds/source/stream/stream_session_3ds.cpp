@@ -1,11 +1,24 @@
 #include "stream_session_3ds.hpp"
+#include "../platform/platform_3ds.hpp"
 #include "romm3ds/http_client.hpp"
 #include <algorithm>
 #include <cmath>
 #include <csetjmp>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <jpeglib.h>
+
+namespace {
+char gPvavcDiag[160] = {};
+}
+
+extern "C" void log_printf(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(gPvavcDiag, sizeof(gPvavcDiag), fmt, args);
+    va_end(args);
+}
 
 namespace romm3ds {
 
@@ -36,6 +49,11 @@ inline uint16_t rgb888ToRgb565(uint8_t r, uint8_t g, uint8_t b) {
 StreamSession3DS::StreamSession3DS() {
     LightLock_Init(&frameLock_);
     LightLock_Init(&statusLock_);
+    LightLock_Init(&swTexLock_);
+    LightLock_Init(&swQueueLock_);
+    LightLock_Init(&swAudioQueueLock_);
+    LightEvent_Init(&swVideoEvent_, RESET_ONESHOT);
+    LightEvent_Init(&swAudioEvent_, RESET_ONESHOT);
 }
 
 StreamSession3DS::~StreamSession3DS() {
@@ -49,7 +67,36 @@ std::string StreamSession3DS::statusLine() const {
     return copy;
 }
 
+std::string StreamSession3DS::disconnectReason() const {
+    LightLock_Lock(&statusLock_);
+    std::string copy = disconnectReason_;
+    LightLock_Unlock(&statusLock_);
+    return copy;
+}
+
 void StreamSession3DS::ensureVideoTexture() {
+    if (swMode_) {
+        if (swTexReady_) return;
+        for (int i = 0; i < 3; ++i) {
+            if (!C3D_TexInit(&swTex_[i], kSwTexW, kSwTexH, GPU_RGB565)) {
+                releaseVideoTexture();
+                return;
+            }
+            C3D_TexSetFilter(&swTex_[i], GPU_LINEAR, GPU_LINEAR);
+            C3D_TexSetWrap(&swTex_[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+            std::memset(swTex_[i].data, 0, kSwTexW * kSwTexH * sizeof(uint16_t));
+            GSPGPU_FlushDataCache(swTex_[i].data, kSwTexW * kSwTexH * sizeof(uint16_t));
+            swTexFrameW_[i] = 0;
+            swTexFrameH_[i] = 0;
+        }
+        swLatestTex_ = -1;
+        swReadingTex_ = -1;
+        videoImg_.tex = &swTex_[0];
+        videoImg_.subtex = &subTex_;
+        swTexReady_ = true;
+        texReady_ = true;
+        return;
+    }
     if (texReady_) return;
     if (!C3D_TexInit(&videoTex_, kTexW, kTexH, GPU_RGB565)) return;
     C3D_TexSetFilter(&videoTex_, GPU_LINEAR, GPU_LINEAR);
@@ -62,10 +109,193 @@ void StreamSession3DS::ensureVideoTexture() {
 }
 
 void StreamSession3DS::releaseVideoTexture() {
+    if (swTexReady_) {
+        for (int i = 0; i < 3; ++i) {
+            if (swTex_[i].data) C3D_TexDelete(&swTex_[i]);
+            swTexFrameW_[i] = 0;
+            swTexFrameH_[i] = 0;
+        }
+        swTexReady_ = false;
+        swLatestTex_ = -1;
+        swReadingTex_ = -1;
+    }
     if (texReady_) {
-        C3D_TexDelete(&videoTex_);
+        if (videoTex_.data) C3D_TexDelete(&videoTex_);
         texReady_ = false;
     }
+}
+
+bool StreamSession3DS::initSwVideo() {
+    shutdownSwVideo();
+    gPvavcDiag[0] = '\0';
+
+    // Initialize limited-range BT.601 LUTs for CPU fallback (only used if y2r:u is unavailable)
+    constexpr int kOff = 320;
+    for (int i = 0; i < 1024; ++i) {
+        int v = (i < kOff) ? 0 : (i >= kOff + 256 ? 255 : i - kOff);
+        swClamp5_[i] = static_cast<uint8_t>(v >> 3);
+        swClamp6_[i] = static_cast<uint8_t>(v >> 2);
+    }
+
+    if (R_SUCCEEDED(y2rInit())) {
+        Y2RU_SetTransferEndInterrupt(true);
+        if (R_SUCCEEDED(Y2RU_GetTransferEndEvent(&y2rEvent_))) {
+            y2rReady_ = true;
+        } else {
+            y2rExit();
+        }
+    }
+
+    VdecOptions opts{};
+    opts.kind = VDEC_PVAVC;
+    swDecoder_ = vdec_backend_pvavc.open(&opts);
+    if (!swDecoder_) {
+        shutdownSwVideo();
+        return false;
+    }
+
+    swSps_.clear();
+    swPps_.clear();
+    swAuSlices_.clear();
+    swAuIsIdr_ = false;
+    swWaitingForIdr_ = true;
+    swSpsW_ = 0;
+    swSpsH_ = 0;
+    swDecodedW_ = 0;
+    swDecodedH_ = 0;
+    lastSwPliMs_ = 0;
+    lastSwResizeRetryMs_ = 0;
+    lastSwPadRefreshMs_ = 0;
+    for (int i = 0; i < 4; ++i) lastSwAxisMs_[i] = 0;
+    swDecodeErrors_ = 0;
+    swSkippedDisplays_ = 0;
+    streamTooLarge_ = false;
+    oversizedW_ = 0;
+    oversizedH_ = 0;
+    return true;
+}
+
+void StreamSession3DS::shutdownSwVideo() {
+    LightLock_Lock(&swQueueLock_);
+    swAuQueue_.clear();
+    LightLock_Unlock(&swQueueLock_);
+    LightLock_Lock(&swAudioQueueLock_);
+    swAudioQueue_.clear();
+    LightLock_Unlock(&swAudioQueueLock_);
+
+    if (swDecoder_) {
+        vdec_backend_pvavc.close(swDecoder_);
+        swDecoder_ = nullptr;
+    }
+    if (y2rReady_) {
+        svcCloseHandle(y2rEvent_);
+        y2rEvent_ = 0;
+        y2rExit();
+        y2rReady_ = false;
+    }
+    swSps_.clear();
+    swPps_.clear();
+    swAuSlices_.clear();
+    swAuIsIdr_ = false;
+    swWaitingForIdr_ = true;
+    swSpsW_ = 0;
+    swSpsH_ = 0;
+    swDecodedW_ = 0;
+    swDecodedH_ = 0;
+}
+
+bool StreamSession3DS::convertSwY2r(const VdecPicture& pic, C3D_Tex& dstTex) {
+    if (!y2rReady_ || (pic.width & 7) || (pic.height & 7) ||
+        pic.width > static_cast<int>(kSwTexW) || pic.height > static_cast<int>(kSwTexH)) {
+        return false;
+    }
+    const int w = pic.width;
+    const int h = pic.height;
+
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, reinterpret_cast<u32>(pic.y),
+                             static_cast<u32>(pic.y_stride * h));
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, reinterpret_cast<u32>(pic.u),
+                             static_cast<u32>(pic.uv_stride * (h / 2)));
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, reinterpret_cast<u32>(pic.v),
+                             static_cast<u32>(pic.uv_stride * (h / 2)));
+
+    Y2RU_SetSendingY(pic.y, static_cast<u32>(w * h),
+                     static_cast<s16>(w), static_cast<s16>(pic.y_stride - w));
+    Y2RU_SetSendingU(pic.u, static_cast<u32>((w / 2) * (h / 2)),
+                     static_cast<s16>(w / 2), static_cast<s16>(pic.uv_stride - (w / 2)));
+    Y2RU_SetSendingV(pic.v, static_cast<u32>((w / 2) * (h / 2)),
+                     static_cast<s16>(w / 2), static_cast<s16>(pic.uv_stride - (w / 2)));
+
+    Y2RU_ConversionParams params{};
+    params.input_format = INPUT_YUV420_INDIV_8;
+    params.output_format = OUTPUT_RGB_16_565;
+    params.rotation = ROTATION_NONE;
+    params.block_alignment = BLOCK_8_BY_8;
+    params.input_line_width = static_cast<s16>(w);
+    params.input_lines = static_cast<s16>(h);
+    params.standard_coefficient = COEFFICIENT_ITU_R_BT_601_SCALING;
+    params.alpha = 0xFF;
+    Y2RU_SetConversionParams(&params);
+
+    const s16 unit = static_cast<s16>(w * 8 * 2);
+    const s16 gap = static_cast<s16>((static_cast<int>(kSwTexW) - w) * 8 * 2);
+    Y2RU_SetReceiving(dstTex.data, static_cast<u32>(w * h * 2), unit, gap);
+
+    svcClearEvent(y2rEvent_);
+    Y2RU_StartConversion();
+    Result rc = svcWaitSynchronization(y2rEvent_, 100 * 1000000LL);
+    if (R_FAILED(rc) || rc == static_cast<Result>(0x09401BFE)) {
+        Y2RU_StopConversion();
+        return false;
+    }
+    return true;
+}
+
+bool StreamSession3DS::convertSwCpu(const VdecPicture& pic, C3D_Tex& dstTex) {
+    const unsigned w = std::min<unsigned>(static_cast<unsigned>(pic.width), kSwTexW);
+    const unsigned h = std::min<unsigned>(static_cast<unsigned>(pic.height), kSwTexH);
+    const unsigned tilesX = w >> 3;
+    const unsigned tilesY = h >> 3;
+    const unsigned strideTiles = kSwTexW >> 3;
+    auto* dstBase = static_cast<uint16_t*>(dstTex.data);
+
+    auto yuv565 = [&](int y, int r, int g, int b) -> uint16_t {
+        constexpr int kOff = 320;
+        int luma = 298 * (y - 16) + 128 + kOff * 256;
+        return static_cast<uint16_t>(
+            (static_cast<uint16_t>(swClamp5_[(luma + r) >> 8]) << 11) |
+            (static_cast<uint16_t>(swClamp6_[(luma + g) >> 8]) << 5) |
+            static_cast<uint16_t>(swClamp5_[(luma + b) >> 8])
+        );
+    };
+
+    for (unsigned ty = 0; ty < tilesY; ++ty) {
+        const unsigned baseY = ty << 3;
+        for (unsigned tx = 0; tx < tilesX; ++tx) {
+            const unsigned baseX = tx << 3;
+            uint16_t* tileDst = dstBase + (ty * strideTiles + tx) * 64;
+            for (unsigned q = 0; q < 16; ++q) {
+                const unsigned qx = (q & 1) | ((q & 4) >> 1);
+                const unsigned qy = ((q & 2) >> 1) | ((q & 8) >> 2);
+                const unsigned x = baseX + (qx << 1);
+                const unsigned y = baseY + (qy << 1);
+                const int cb = static_cast<int>(pic.u[(y >> 1) * pic.uv_stride + (x >> 1)]) - 128;
+                const int cr = static_cast<int>(pic.v[(y >> 1) * pic.uv_stride + (x >> 1)]) - 128;
+                const int r = 409 * cr;
+                const int g = -100 * cb - 208 * cr;
+                const int b = 516 * cb;
+                const uint8_t* row0 = pic.y + y * pic.y_stride + x;
+                const uint8_t* row1 = row0 + pic.y_stride;
+                uint16_t* out = tileDst + (q << 2);
+                out[0] = yuv565(row0[0], r, g, b);
+                out[1] = yuv565(row0[1], r, g, b);
+                out[2] = yuv565(row1[0], r, g, b);
+                out[3] = yuv565(row1[1], r, g, b);
+            }
+        }
+    }
+    GSPGPU_FlushDataCache(dstTex.data, tilesY * strideTiles * 64 * sizeof(uint16_t));
+    return true;
 }
 
 bool StreamSession3DS::initMvdDecoder(int /*width*/, int /*height*/) {
@@ -148,8 +378,12 @@ void StreamSession3DS::shutdownMvdDecoder() {
 
 bool StreamSession3DS::initAudio() {
     shutdownAudio();
+    audioRate_ = swMode_ ? kSwAudioRate : 48000;
+    audioChannels_ = swMode_ ? 1 : 2;
+    audioMaxSamples_ = swMode_ ? kSwOpusMaxSamples : kOpusFrameSamples;
+
     int err = 0;
-    opus_ = opus_decoder_create(48000, 2, &err);
+    opus_ = opus_decoder_create(audioRate_, audioChannels_, &err);
     if (!opus_ || err != OPUS_OK) {
         opus_ = nullptr;
         return false;
@@ -164,23 +398,24 @@ bool StreamSession3DS::initAudio() {
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(0);
     ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
-    ndspChnSetRate(0, 48000.0f);
-    ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+    ndspChnSetRate(0, static_cast<float>(audioRate_));
+    ndspChnSetFormat(0, audioChannels_ == 1 ? NDSP_FORMAT_MONO_PCM16 : NDSP_FORMAT_STEREO_PCM16);
     float mix[12] = {1.0f, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     ndspChnSetMix(0, mix);
 
-    audioLinear_ = static_cast<int16_t*>(linearAlloc(kAudioBufs * kOpusFrameSamples * 2 * sizeof(int16_t)));
+    size_t totalSamples = static_cast<size_t>(kAudioBufs) * audioMaxSamples_ * static_cast<size_t>(audioChannels_);
+    audioLinear_ = static_cast<int16_t*>(linearAlloc(totalSamples * sizeof(int16_t)));
     if (!audioLinear_) {
         ndspExit();
         opus_decoder_destroy(opus_);
         opus_ = nullptr;
         return false;
     }
-    std::memset(audioLinear_, 0, kAudioBufs * kOpusFrameSamples * 2 * sizeof(int16_t));
+    std::memset(audioLinear_, 0, totalSamples * sizeof(int16_t));
     for (int i = 0; i < kAudioBufs; ++i) {
         std::memset(&waveBufs_[i], 0, sizeof(ndspWaveBuf));
-        waveBufs_[i].data_vaddr = audioLinear_ + i * kOpusFrameSamples * 2;
-        waveBufs_[i].nsamples = kOpusFrameSamples;
+        waveBufs_[i].data_vaddr = audioLinear_ + static_cast<size_t>(i) * audioMaxSamples_ * static_cast<size_t>(audioChannels_);
+        waveBufs_[i].nsamples = static_cast<u32>(audioMaxSamples_);
         waveBufs_[i].status = NDSP_WBUF_DONE;
     }
     audioSlot_ = 0;
@@ -207,11 +442,19 @@ void StreamSession3DS::shutdownAudio() {
 
 bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& params, std::string& errorOut, const StreamProgressFn& progress) {
     stop();
-    if (mediaThread_ || heartbeatThread_) {
+    if (mediaThread_ || swVideoThread_ || swAudioThread_ || heartbeatThread_) {
         errorOut = "Previous stream session still shutting down";
         return false;
     }
     params_ = params;
+    swMode_ = !params_.isNew3ds;
+    if (swMode_) {
+        params_.targetFps = 30;
+        params_.bitrateKbps = std::clamp(params_.bitrateKbps, 150, 550);
+    }
+    LightLock_Lock(&statusLock_);
+    disconnectReason_.clear();
+    LightLock_Unlock(&statusLock_);
 
     auto logStream = [](const std::string& line) {
         FILE* f = std::fopen("sdmc:/3ds/rommulus/stream.log", "a");
@@ -282,7 +525,8 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
             useWebRtc_ = true;
             if (!rtc_.connect(params_.roomUrl, wsCtx_, params_.cookieHeader, params_.bearerToken,
                               params_.width, params_.height, params_.bitrateKbps, params_.targetFps,
-                              errorOut, progress, params_.isJoiner, params_.allowInsecureTls)) {
+                              errorOut, progress, params_.isJoiner, params_.allowInsecureTls,
+                              swMode_, swMode_ ? kSwAudioRate : 0, swMode_ ? kSwAudioBitrate : 0)) {
                 logStream("rtc connect failed: " + errorOut);
                 stop();
                 return false;
@@ -297,7 +541,8 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
         logStream("ws connected!");
     }
 
-    if (progress && !progress("Initializing H.264 & Opus...", 0.97f, params_.isNew3ds ? "New 3DS MVD HW" : "JPEG fallback")) {
+    if (progress && !progress("Initializing H.264 & Opus...", 0.97f,
+                              params_.isNew3ds ? "New 3DS MVD HW" : "Old 3DS PVAVC + Y2R")) {
         stop();
         errorOut = "Cancelled";
         return false;
@@ -309,10 +554,16 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
         errorOut = "Failed allocating 3DS streaming texture";
         return false;
     }
-    bool mvdOk = initMvdDecoder(params_.width, params_.height);
+    bool decOk = swMode_ ? initSwVideo() : initMvdDecoder(params_.width, params_.height);
+    if (swMode_ && !decOk) {
+        stop();
+        errorOut = "Failed initializing Old 3DS H.264 decoder";
+        return false;
+    }
     bool audOk = initAudio();
     logStream(std::string("mode=") + (useWebRtc_ ? "WebRTC" : "WebSockets") +
-              " mvd=" + (mvdOk ? "OK" : "FALLBACK") + " opus=" + (audOk ? "OK" : "OFF"));
+              (swMode_ ? (y2rReady_ ? " sw=PVAVC+Y2R" : " sw=PVAVC+CPU") : (decOk ? " mvd=OK" : " mvd=FALLBACK")) +
+              " opus=" + (audOk ? "OK" : "OFF"));
 
     if (!useWebRtc_) {
         ws_.sendText("_pad,1");
@@ -321,7 +572,9 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
             params_.height,
             params_.targetFps,
             params_.bitrateKbps,
-            true
+            true,
+            swMode_,
+            swMode_ ? kSwAudioBitrate : 0
         ));
         ws_.sendText(streaming::buildResizeCommand(params_.width, params_.height));
         ws_.sendText("START_VIDEO");
@@ -342,20 +595,49 @@ bool StreamSession3DS::start(RommApiClient& api, const StreamLaunchParams& param
     active_ = true;
 
     LightLock_Lock(&statusLock_);
-    statusText_ = useWebRtc_
-        ? (mvdReady_ ? "WebRTC (H.264 HW)" : "WebRTC (No MVD)")
-        : (mvdReady_ ? "Streaming (H.264 HW)" : "Streaming (JPEG)");
+    if (swMode_) {
+        statusText_ = useWebRtc_
+            ? (y2rReady_ ? "WebRTC (SW+Y2R)" : "WebRTC (SW+CPU)")
+            : (y2rReady_ ? "Stream (SW+Y2R)" : "Stream (SW+CPU)");
+    } else {
+        statusText_ = useWebRtc_
+            ? (mvdReady_ ? "WebRTC (H.264 HW)" : "WebRTC (No MVD)")
+            : (mvdReady_ ? "Streaming (H.264 HW)" : "Streaming (JPEG)");
+    }
     LightLock_Unlock(&statusLock_);
 
     s32 prio = 0;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    // On New 3DS, run mediaThread_ on dedicated Core 2 (zero contention with Core 0 PICA200 rendering!);
-    // fall back to Core -2 at higher priority (prio - 1) if Core 2 isn't available.
-    mediaThread_ = params_.isNew3ds
-        ? threadCreate(mediaThreadMain, this, 96 * 1024, std::max<s32>(0x18, prio - 1), 2, false)
-        : nullptr;
-    if (!mediaThread_) {
-        mediaThread_ = threadCreate(mediaThreadMain, this, 96 * 1024, std::max<s32>(0x18, prio - 1), -2, false);
+    if (params_.isNew3ds) {
+        // On New 3DS, run mediaThread_ on dedicated Core 2 (zero contention with Core 0 PICA200 rendering!)
+        mediaThread_ = threadCreate(mediaThreadMain, this, 96 * 1024, std::max<s32>(0x18, prio - 1), 2, false);
+        if (!mediaThread_) {
+            mediaThread_ = threadCreate(mediaThreadMain, this, 96 * 1024, std::max<s32>(0x18, prio - 1), -2, false);
+        }
+    } else {
+        // Old 3DS / 2DS:
+        //   1. mediaThread_ on Core 0 at equal priority (prio) with cooperative yield: sole owner of
+        //      udpFd_, DTLS, SCTP, SRTP — never starves 60 Hz main() input polling even at 60 FPS!
+        //   2. swVideoThread_ on Core 0 at lower priority (prio + 1): PVAVC decode + y2r:u HW DMA
+        //      (automatically preempted by both main() input and mediaThread_ UDP/TX!)
+        //   3. swAudioThread_ on Core 1 (30% slice, fallback Core 0 prio + 1): 24kHz mono Opus -> ndsp (~9% CPU!)
+        LightEvent_Clear(&swVideoEvent_);
+        LightEvent_Clear(&swAudioEvent_);
+        mediaThread_ = threadCreate(mediaThreadMain, this, 64 * 1024, prio, -2, false);
+        swVideoThread_ = threadCreate(swVideoThreadMain, this, 64 * 1024, prio + 1, -2, false);
+        if (audioReady_) {
+            swAudioThread_ = Platform3DS::hasCore1Offload()
+                ? threadCreate(swAudioThreadMain, this, 48 * 1024, prio, 1, false)
+                : nullptr;
+            if (!swAudioThread_) {
+                swAudioThread_ = threadCreate(swAudioThreadMain, this, 48 * 1024, prio + 1, -2, false);
+            }
+        }
+        if (!swVideoThread_) {
+            errorOut = "Failed starting Old 3DS video decoder thread";
+            stop();
+            return false;
+        }
     }
     if (!mediaThread_) {
         errorOut = "Failed starting stream media thread";
@@ -395,7 +677,10 @@ void StreamSession3DS::heartbeatThreadMain(void* arg) {
 }
 
 bool StreamSession3DS::sendControlText(const std::string& text) {
-    if (useWebRtc_) return rtc_.sendDataChannelText(text);
+    if (useWebRtc_) {
+        if (swMode_) return rtc_.enqueueControlText(text);
+        return rtc_.sendDataChannelText(text);
+    }
     return ws_.sendText(text);
 }
 
@@ -406,8 +691,10 @@ void StreamSession3DS::stop() {
     }
     stopRequested_ = true;
     hbHttp_.requestAbort();
+    LightEvent_Signal(&swVideoEvent_);
+    LightEvent_Signal(&swAudioEvent_);
 
-    // Join Core 2 mediaThread_ BEFORE closing rtc_/ws_ so mbedtls SSL/SCTP/UDP state is never freed while in use!
+    // Join worker threads BEFORE closing rtc_/ws_/pvavc/y2r/opus so state is never freed while in use!
     bool mediaJoined = true;
     if (mediaThread_) {
         if (R_SUCCEEDED(threadJoin(mediaThread_, 10000000000ULL))) {
@@ -419,6 +706,24 @@ void StreamSession3DS::stop() {
                 std::fprintf(lf, "[stream] WARN: mediaThread_ join timed out; deferring teardown to avoid UAF\n");
                 std::fclose(lf);
             }
+        }
+    }
+    if (swVideoThread_) {
+        LightEvent_Signal(&swVideoEvent_);
+        if (R_SUCCEEDED(threadJoin(swVideoThread_, 10000000000ULL))) {
+            threadFree(swVideoThread_);
+            swVideoThread_ = nullptr;
+        } else {
+            mediaJoined = false;
+        }
+    }
+    if (swAudioThread_) {
+        LightEvent_Signal(&swAudioEvent_);
+        if (R_SUCCEEDED(threadJoin(swAudioThread_, 10000000000ULL))) {
+            threadFree(swAudioThread_);
+            swAudioThread_ = nullptr;
+        } else {
+            mediaJoined = false;
         }
     }
     if (heartbeatThread_) {
@@ -445,7 +750,9 @@ void StreamSession3DS::stop() {
     auHasSlice_ = false;
     shutdownAudio();
     shutdownMvdDecoder();
+    shutdownSwVideo();
     releaseVideoTexture();
+    swMode_ = false;
     for (int i = 0; i < 3; ++i) {
         sharedFrames_[i].clear();
         sharedFrames_[i].shrink_to_fit();
@@ -460,17 +767,33 @@ void StreamSession3DS::stop() {
 }
 
 void StreamSession3DS::updateQuality(int width, int height, int bitrateKbps, int targetFps) {
-    params_.width = std::clamp(width, 240, 800);
-    params_.height = std::clamp(height, 160, 480);
-    params_.bitrateKbps = bitrateKbps;
-    params_.targetFps = (targetFps <= 30) ? 30 : 60;
+    params_.width = std::clamp(width, 160, 800);
+    params_.height = std::clamp(height, 120, 480);
+    params_.bitrateKbps = swMode_ ? std::clamp(bitrateKbps, 150, 550) : bitrateKbps;
+    params_.targetFps = swMode_ ? 30 : ((targetFps <= 30) ? 30 : 60);
+    const int audioBps = swMode_ ? kSwAudioBitrate : 0;
+    if (FILE* lf = std::fopen("sdmc:/3ds/rommulus/stream.log", "a")) {
+        std::fprintf(lf, "[stream] updateQuality %dx%d %dkbps %dfps sw=%d\n",
+                     params_.width, params_.height, params_.bitrateKbps, params_.targetFps, swMode_ ? 1 : 0);
+        std::fclose(lf);
+    }
     if (useWebRtc_) {
         rtc_.setTargetQuality(params_.width, params_.height, params_.bitrateKbps, params_.targetFps);
-        rtc_.sendDataChannelText(streaming::buildSettingsCommand(params_.width, params_.height, params_.targetFps, params_.bitrateKbps, true));
-        rtc_.sendDataChannelText(streaming::buildResizeCommand(params_.width, params_.height));
-        rtc_.sendPliKeyframeRequest();
+        std::string settingsCmd = streaming::buildSettingsCommand(
+            params_.width, params_.height, params_.targetFps, params_.bitrateKbps, true, swMode_, audioBps);
+        std::string resizeCmd = streaming::buildResizeCommand(params_.width, params_.height);
+        if (swMode_) {
+            rtc_.enqueueControlText(std::move(settingsCmd));
+            rtc_.enqueueControlText(std::move(resizeCmd));
+            rtc_.enqueuePliKeyframeRequest();
+        } else {
+            rtc_.sendDataChannelText(settingsCmd);
+            rtc_.sendDataChannelText(resizeCmd);
+            rtc_.sendPliKeyframeRequest();
+        }
     } else if (ws_.isConnected()) {
-        ws_.sendText(streaming::buildSettingsCommand(params_.width, params_.height, params_.targetFps, params_.bitrateKbps, true));
+        ws_.sendText(streaming::buildSettingsCommand(
+            params_.width, params_.height, params_.targetFps, params_.bitrateKbps, true, swMode_, audioBps));
         ws_.sendText(streaming::buildResizeCommand(params_.width, params_.height));
         ws_.sendText("REQUEST_KEYFRAME");
     }
@@ -478,7 +801,8 @@ void StreamSession3DS::updateQuality(int width, int height, int bitrateKbps, int
 
 void StreamSession3DS::requestKeyframe() {
     if (useWebRtc_) {
-        rtc_.sendPliKeyframeRequest();
+        if (swMode_) rtc_.enqueuePliKeyframeRequest();
+        else rtc_.sendPliKeyframeRequest();
     } else if (ws_.isConnected()) {
         ws_.sendText("REQUEST_KEYFRAME");
     }
@@ -557,6 +881,7 @@ void StreamSession3DS::pushInput(u32 keysHeld, const circlePosition& cpad, const
         normAxis(-cstick.dy, 140.0f)
     };
 
+    u64 now = osGetTime();
     bool anyHeld = false;
     for (int i = 0; i < 16; ++i) {
         if (btns[i] > 0.5f) anyHeld = true;
@@ -566,14 +891,40 @@ void StreamSession3DS::pushInput(u32 keysHeld, const circlePosition& cpad, const
         }
     }
     for (int i = 0; i < 4; ++i) {
-        if (std::fabs(axes[i]) > 0.08f) anyHeld = true;
-        if (std::fabs(axes[i] - prevAxes_[i]) > 0.02f) {
-            prevAxes_[i] = axes[i];
-            sendControlText(streaming::buildGamepadAxisCommand(0, i, axes[i]));
+        float val = axes[i];
+        if (swMode_) {
+            // Quantize analog stick to 0.05 steps (deadzone 0.10) and pace gradual movement to ~30 Hz
+            // (return-to-center & sharp snaps >= 0.25 go out immediately) so 60 FPS Wi-Fi stays snappy!
+            if (std::fabs(val) < 0.10f) {
+                val = 0.0f;
+            } else {
+                val = std::round(val * 20.0f) * 0.05f;
+            }
+            if (std::fabs(val) > 0.08f) anyHeld = true;
+            float diff = std::fabs(val - prevAxes_[i]);
+            bool immediate = (val == 0.0f && prevAxes_[i] != 0.0f) || (diff >= 0.25f);
+            if ((immediate && diff > 0.01f) || (diff >= 0.05f && (now - lastSwAxisMs_[i]) >= 33ULL)) {
+                prevAxes_[i] = val;
+                lastSwAxisMs_[i] = now;
+                sendControlText(streaming::buildGamepadAxisCommand(0, i, val));
+            }
+        } else {
+            if (std::fabs(val) > 0.08f) anyHeld = true;
+            if (std::fabs(val - prevAxes_[i]) > 0.02f) {
+                prevAxes_[i] = val;
+                sendControlText(streaming::buildGamepadAxisCommand(0, i, val));
+            }
         }
     }
-
-    u64 now = osGetTime();
+    if (swMode_ && anyHeld && (now - lastSwPadRefreshMs_) >= 150ULL) {
+        // Reassert held buttons periodically on unordered DataChannel so a lost UDP packet never drops input.
+        lastSwPadRefreshMs_ = now;
+        for (int i = 0; i < 16; ++i) {
+            if (btns[i] > 0.5f) {
+                sendControlText(streaming::buildGamepadButtonCommand(0, i, 1.0f));
+            }
+        }
+    }
     u64 hbInterval = anyHeld ? 100ULL : 2000ULL;
     if ((now - lastPadHeartbeatMs_) >= hbInterval) {
         lastPadHeartbeatMs_ = now;
@@ -848,9 +1199,331 @@ void StreamSession3DS::handleRawH264Nalus(const std::vector<std::vector<uint8_t>
     }
 }
 
+void StreamSession3DS::handleSwH264Nalus(const std::vector<std::vector<uint8_t>>& nalus, bool triggerRender, bool packetLoss) {
+    const u64 now = osGetTime();
+    auto requestSwKeyframe = [&]() {
+        if (now - lastSwPliMs_ >= 1000) {
+            lastSwPliMs_ = now;
+            requestKeyframe();
+        }
+    };
+    auto retrySwSettings = [&]() {
+        if (!params_.isJoiner && (now - lastSwResizeRetryMs_) >= 1500) {
+            lastSwResizeRetryMs_ = now;
+            sendControlText(streaming::buildSettingsCommand(
+                params_.width, params_.height, params_.targetFps, params_.bitrateKbps,
+                true, true, kSwAudioBitrate));
+            sendControlText(streaming::buildResizeCommand(params_.width, params_.height));
+            requestSwKeyframe();
+        } else {
+            requestSwKeyframe();
+        }
+    };
+
+    if (packetLoss) {
+        ++lossCount_;
+        swWaitingForIdr_ = true;
+        swAuSlices_.clear();
+        swAuIsIdr_ = false;
+        requestSwKeyframe();
+    }
+
+    for (const auto& nalu : nalus) {
+        if (nalu.size() < 4) continue;
+        const uint8_t nalType = nalu[3] & 0x1Fu;
+
+        if (nalType == 7) { // SPS
+            int spsW = 0, spsH = 0;
+            const uint8_t profile = (nalu.size() >= 5) ? nalu[4] : 0;
+            if (nalu.size() > 1024 || !webrtc::parseH264SpsDimensions(nalu.data(), nalu.size(), spsW, spsH)) {
+                requestSwKeyframe();
+                continue;
+            }
+            if (profile != 66) {
+                spsProfileIdc_ = profile;
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), "Need Baseline (got prof %u)", static_cast<unsigned>(profile));
+                LightLock_Lock(&statusLock_);
+                statusText_ = msg;
+                LightLock_Unlock(&statusLock_);
+                retrySwSettings();
+                continue;
+            }
+            if (spsW <= 0 || spsH <= 0 || spsW > kSwMaxW || spsH > kSwMaxH) {
+                if (params_.isJoiner) {
+                    streamTooLarge_ = true;
+                    oversizedW_ = spsW;
+                    oversizedH_ = spsH;
+                }
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), "Wait %dx%d (got %dx%d)", params_.width, params_.height, spsW, spsH);
+                LightLock_Lock(&statusLock_);
+                statusText_ = msg;
+                LightLock_Unlock(&statusLock_);
+                retrySwSettings();
+                continue;
+            }
+            if (nalu != swSps_) {
+                swSps_ = nalu;
+                swPps_.clear();
+                swAuSlices_.clear();
+                swAuIsIdr_ = false;
+                swWaitingForIdr_ = true;
+            }
+            swSpsW_ = spsW;
+            swSpsH_ = spsH;
+            spsProfileIdc_ = profile;
+            streamTooLarge_ = false;
+        } else if (nalType == 8) { // PPS
+            if (!swSps_.empty() && nalu.size() <= 1024) {
+                swPps_ = nalu;
+            }
+        } else if (nalType == 1 || nalType == 5) { // Non-IDR or IDR slice
+            if (swSps_.empty() || swPps_.empty()) continue;
+            if (swAuSlices_.size() + nalu.size() + 1 > 128 * 1024) {
+                swWaitingForIdr_ = true;
+                swAuSlices_.clear();
+                swAuIsIdr_ = false;
+                requestSwKeyframe();
+                continue;
+            }
+            if (nalType == 5) {
+                swAuIsIdr_ = true;
+                ++idrCount_;
+            }
+            // PVAVC requires 4-byte 00 00 00 01 Annex-B start codes (depacketizer emits 3-byte 00 00 01)
+            swAuSlices_.push_back(0x00);
+            swAuSlices_.insert(swAuSlices_.end(), nalu.begin(), nalu.end());
+        }
+    }
+
+    if (!triggerRender) return;
+    if (swAuSlices_.empty() || swSps_.empty() || swPps_.empty() || (swWaitingForIdr_ && !swAuIsIdr_)) {
+        swAuSlices_.clear();
+        swAuIsIdr_ = false;
+        if (swWaitingForIdr_) requestSwKeyframe();
+        return;
+    }
+
+    SwQueuedAu item;
+    item.isIdr = swAuIsIdr_;
+    item.width = swSpsW_;
+    item.height = swSpsH_;
+    size_t reserveBytes = swAuSlices_.size() + 64 + (item.isIdr ? (swSps_.size() + swPps_.size() + 2) : 0);
+    item.data.reserve(reserveBytes);
+    if (item.isIdr) {
+        item.data.push_back(0x00);
+        item.data.insert(item.data.end(), swSps_.begin(), swSps_.end());
+        item.data.push_back(0x00);
+        item.data.insert(item.data.end(), swPps_.begin(), swPps_.end());
+    }
+    item.data.insert(item.data.end(), swAuSlices_.begin(), swAuSlices_.end());
+    item.rawSize = item.data.size();
+    item.data.resize(item.rawSize + 64, 0); // Trailing zero pad for PVAVC word reads
+
+    swAuSlices_.clear();
+    swAuIsIdr_ = false;
+    swWaitingForIdr_ = false;
+
+    bool wantCatchupPli = false;
+    bool overflowed = false;
+    LightLock_Lock(&swQueueLock_);
+    if (item.isIdr) {
+        // Fresh IDR starts an independent reference chain; discard any older queued backlog!
+        swAuQueue_.clear();
+        swAuQueue_.push_back(std::move(item));
+    } else if (swAuQueue_.size() >= kMaxSwQueue) {
+        // Hard safety cap: only reset if the decoder is truly stuck well behind.
+        swAuQueue_.clear();
+        overflowed = true;
+    } else {
+        swAuQueue_.push_back(std::move(item));
+        // Never discard a live P-frame reference chain on the promise of a PLI response:
+        // request a background keyframe when >= 4 frames are queued and let swVideoThread_ catch up!
+        if (swAuQueue_.size() >= 4) {
+            wantCatchupPli = true;
+        }
+    }
+    LightLock_Unlock(&swQueueLock_);
+    LightEvent_Signal(&swVideoEvent_);
+
+    if (overflowed) {
+        swWaitingForIdr_ = true;
+        requestSwKeyframe();
+    } else if (wantCatchupPli) {
+        requestSwKeyframe();
+    }
+}
+
+void StreamSession3DS::swVideoThreadMain(void* arg) {
+    auto* self = static_cast<StreamSession3DS*>(arg);
+    bool skippedPrev = false;
+
+    while (!self->stopRequested_) {
+        SwQueuedAu au;
+        bool hasAu = false;
+        size_t remainingAfterPop = 0;
+
+        LightLock_Lock(&self->swQueueLock_);
+        if (!self->swAuQueue_.empty()) {
+            // Jump straight to the newest complete IDR already queued (zero wasted P-frame decodes!)
+            size_t latestIdrIdx = 0;
+            bool foundIdr = false;
+            for (size_t i = 0; i < self->swAuQueue_.size(); ++i) {
+                if (self->swAuQueue_[i].isIdr) {
+                    latestIdrIdx = i;
+                    foundIdr = true;
+                }
+            }
+            if (foundIdr && latestIdrIdx > 0) {
+                self->swSkippedDisplays_ += static_cast<uint32_t>(latestIdrIdx);
+                for (size_t i = 0; i < latestIdrIdx; ++i) self->swAuQueue_.pop_front();
+            }
+            au = std::move(self->swAuQueue_.front());
+            self->swAuQueue_.pop_front();
+            remainingAfterPop = self->swAuQueue_.size();
+            hasAu = true;
+        }
+        LightLock_Unlock(&self->swQueueLock_);
+
+        if (!hasAu) {
+            LightEvent_WaitTimeout(&self->swVideoEvent_, 20000000LL);
+            continue;
+        }
+
+        // Cleanly reopen PVAVC whenever stream dimensions change so DPB allocations never stale-alias
+        if (self->swDecoder_ && au.isIdr &&
+            self->swDecodedW_ != 0 &&
+            (au.width != self->swDecodedW_ || au.height != self->swDecodedH_)) {
+            vdec_backend_pvavc.close(self->swDecoder_);
+            self->swDecoder_ = nullptr;
+            if (FILE* lf = std::fopen("sdmc:/3ds/rommulus/stream.log", "a")) {
+                std::fprintf(lf, "[sw] reopen pvavc for resize %dx%d -> %dx%d\n",
+                             self->swDecodedW_, self->swDecodedH_, au.width, au.height);
+                std::fclose(lf);
+            }
+        }
+        if (!self->swDecoder_) {
+            VdecOptions opts{};
+            opts.kind = VDEC_PVAVC;
+            self->swDecoder_ = vdec_backend_pvavc.open(&opts);
+        }
+
+        VdecPicture pic{};
+        bool decoded = self->swDecoder_ &&
+                       vdec_backend_pvavc.decode(self->swDecoder_, au.data.data(), au.rawSize, 0, au.isIdr, &pic) == 1 &&
+                       pic.width > 0 && pic.height > 0 &&
+                       pic.width <= static_cast<int>(kSwTexW) && pic.height <= static_cast<int>(kSwTexH);
+        if (!decoded) {
+            ++self->swDecodeErrors_;
+            if (FILE* lf = std::fopen("sdmc:/3ds/rommulus/stream.log", "a")) {
+                std::fprintf(lf, "[sw] pvavc decode fail #%lu (%dx%d idr=%d diag=%s)\n",
+                             static_cast<unsigned long>(self->swDecodeErrors_),
+                             au.width, au.height, au.isIdr ? 1 : 0, gPvavcDiag);
+                std::fclose(lf);
+            }
+            if (self->swDecoder_) {
+                vdec_backend_pvavc.close(self->swDecoder_);
+                self->swDecoder_ = nullptr;
+            }
+            LightLock_Lock(&self->swQueueLock_);
+            self->swAuQueue_.clear();
+            LightLock_Unlock(&self->swQueueLock_);
+            self->swWaitingForIdr_ = true;
+            self->requestKeyframe();
+            skippedPrev = false;
+            continue;
+        }
+
+        self->swDecodedW_ = pic.width;
+        self->swDecodedH_ = pic.height;
+
+        // If newer frames are already queued, keep decoding P-frames for reference continuity
+        // but skip Y2R conversion on alternate catch-up frames (saves ~4-6.5 ms/frame)!
+        bool skipDisplay = (remainingAfterPop >= 1) && !skippedPrev && (self->framesDecoded_ > 0);
+        skippedPrev = skipDisplay;
+        if (skipDisplay) {
+            ++self->swSkippedDisplays_;
+            continue;
+        }
+
+        // Pick a free texture slot not currently latest or being drawn by Core 0 PICA200
+        LightLock_Lock(&self->swTexLock_);
+        int writeSlot = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (i != self->swLatestTex_ && i != self->swReadingTex_) {
+                writeSlot = i;
+                break;
+            }
+        }
+        LightLock_Unlock(&self->swTexLock_);
+
+        bool converted = self->convertSwY2r(pic, self->swTex_[writeSlot]);
+        if (!converted) {
+            converted = self->convertSwCpu(pic, self->swTex_[writeSlot]);
+        }
+        if (converted) {
+            LightLock_Lock(&self->swTexLock_);
+            self->swTexFrameW_[writeSlot] = static_cast<unsigned>(pic.width);
+            self->swTexFrameH_[writeSlot] = static_cast<unsigned>(pic.height);
+            self->swLatestTex_ = writeSlot;
+            LightLock_Unlock(&self->swTexLock_);
+
+            ++self->framesDecoded_;
+            ++self->fpsWindowFrames_;
+
+            u64 now = osGetTime();
+            if (now - self->fpsWindowStartMs_ >= 1000) {
+                self->fps_ = static_cast<float>(self->fpsWindowFrames_) * 1000.0f /
+                             static_cast<float>(now - self->fpsWindowStartMs_);
+                self->fpsWindowFrames_ = 0;
+                self->fpsWindowStartMs_ = now;
+            }
+            if (self->framesDecoded_ == 1 || (self->framesDecoded_ % 30) == 0) {
+                char st[64];
+                std::snprintf(st, sizeof(st), "%s %dx%d %s I=%lu D=%lu",
+                              self->useWebRtc_ ? "SW" : "WS", pic.width, pic.height,
+                              self->y2rReady_ ? "Y2R" : "CPU",
+                              static_cast<unsigned long>(self->idrCount_),
+                              static_cast<unsigned long>(self->lossCount_));
+                LightLock_Lock(&self->statusLock_);
+                self->statusText_ = st;
+                LightLock_Unlock(&self->statusLock_);
+            }
+        }
+    }
+}
+
+void StreamSession3DS::swAudioThreadMain(void* arg) {
+    auto* self = static_cast<StreamSession3DS*>(arg);
+    while (!self->stopRequested_) {
+        SwQueuedAudio pkt;
+        bool hasPkt = false;
+        LightLock_Lock(&self->swAudioQueueLock_);
+        if (!self->swAudioQueue_.empty()) {
+            pkt = std::move(self->swAudioQueue_.front());
+            self->swAudioQueue_.pop_front();
+            hasPkt = true;
+        }
+        LightLock_Unlock(&self->swAudioQueueLock_);
+
+        if (!hasPkt) {
+            LightEvent_WaitTimeout(&self->swAudioEvent_, 20000000LL);
+            continue;
+        }
+        // Discard stale audio older than 120 ms rather than decoding backlog
+        if ((osGetTime() - pkt.arrivedMs) > 120ULL) continue;
+        self->handleRawOpusPacket(pkt.data.data(), pkt.data.size());
+    }
+}
+
 void StreamSession3DS::handleH264Frame(const SelkiesVideoPacket& pkt) {
     auto nalus = streaming::splitAnnexBNalUnitsForMvd(pkt.payload, pkt.payloadSize);
-    handleRawH264Nalus(nalus, true);
+    if (swMode_) {
+        handleSwH264Nalus(nalus, true);
+    } else {
+        handleRawH264Nalus(nalus, true);
+    }
 }
 
 void StreamSession3DS::handleJpegFrame(const SelkiesVideoPacket& pkt) {
@@ -923,11 +1596,11 @@ void StreamSession3DS::handleRawOpusPacket(const uint8_t* opusPtr, size_t opusLe
         return;
     }
 
-    int16_t* dst = audioLinear_ + audioSlot_ * kOpusFrameSamples * 2;
-    int decoded = opus_decode(opus_, opusPtr, static_cast<opus_int32>(opusLen), dst, static_cast<int>(kOpusFrameSamples), 0);
+    int16_t* dst = audioLinear_ + static_cast<size_t>(audioSlot_) * audioMaxSamples_ * static_cast<size_t>(audioChannels_);
+    int decoded = opus_decode(opus_, opusPtr, static_cast<opus_int32>(opusLen), dst, static_cast<int>(audioMaxSamples_), 0);
     if (decoded <= 0) return;
 
-    DSP_FlushDataCache(dst, static_cast<size_t>(decoded) * 2 * sizeof(int16_t));
+    DSP_FlushDataCache(dst, static_cast<size_t>(decoded) * static_cast<size_t>(audioChannels_) * sizeof(int16_t));
     wb.data_vaddr = dst;
     wb.nsamples = static_cast<u32>(decoded);
     wb.looping = false;
@@ -946,22 +1619,58 @@ void StreamSession3DS::mediaThreadMain(void* arg) {
     auto* self = static_cast<StreamSession3DS*>(arg);
 
     if (self->useWebRtc_) {
+        const int pollMs = self->swMode_ ? 2 : 15;
         while (!self->stopRequested_ && self->rtc_.isConnected()) {
             bool ok = self->rtc_.pump(
-                15,
+                pollMs,
                 [self](const std::vector<std::vector<uint8_t>>& nalus, bool marker, bool loss) {
-                    self->handleRawH264Nalus(nalus, marker, loss);
+                    if (self->swMode_) {
+                        self->handleSwH264Nalus(nalus, marker, loss);
+                    } else {
+                        self->handleRawH264Nalus(nalus, marker, loss);
+                    }
                 },
                 [self](const uint8_t* data, size_t len) {
-                    self->handleRawOpusPacket(data, len);
+                    if (self->swMode_ && self->swAudioThread_) {
+                        if (!data || len == 0 || len > 1024) return;
+                        SwQueuedAudio pkt;
+                        pkt.data.assign(data, data + len);
+                        pkt.arrivedMs = osGetTime();
+                        LightLock_Lock(&self->swAudioQueueLock_);
+                        if (self->swAudioQueue_.size() >= kMaxSwAudioQueue) {
+                            self->swAudioQueue_.pop_front();
+                        }
+                        self->swAudioQueue_.push_back(std::move(pkt));
+                        LightLock_Unlock(&self->swAudioQueueLock_);
+                        LightEvent_Signal(&self->swAudioEvent_);
+                    } else {
+                        self->handleRawOpusPacket(data, len);
+                    }
                 }
             );
             if (!ok) break;
-            u64 now = osGetTime();
-            if (now - self->fpsWindowStartMs_ >= 1000) {
-                self->fps_ = static_cast<float>(self->fpsWindowFrames_) * 1000.0f / static_cast<float>(now - self->fpsWindowStartMs_);
-                self->fpsWindowFrames_ = 0;
-                self->fpsWindowStartMs_ = now;
+            if (self->swMode_) {
+                // Cooperative yield so equal-priority Core 0 main() input loop never waits on a busy socket!
+                svcSleepThread(0);
+            } else {
+                u64 now = osGetTime();
+                if (now - self->fpsWindowStartMs_ >= 1000) {
+                    self->fps_ = static_cast<float>(self->fpsWindowFrames_) * 1000.0f / static_cast<float>(now - self->fpsWindowStartMs_);
+                    self->fpsWindowFrames_ = 0;
+                    self->fpsWindowStartMs_ = now;
+                }
+            }
+        }
+        if (!self->stopRequested_) {
+            std::string reason = self->rtc_.lastDisconnectReason();
+            if (reason.empty()) reason = "WebRTC disconnected";
+            LightLock_Lock(&self->statusLock_);
+            self->disconnectReason_ = reason;
+            self->statusText_ = reason;
+            LightLock_Unlock(&self->statusLock_);
+            if (FILE* lf = std::fopen("sdmc:/3ds/rommulus/stream.log", "a")) {
+                std::fprintf(lf, "[stream] mediaThread exit: %s\n", reason.c_str());
+                std::fclose(lf);
             }
         }
         self->active_ = false;
@@ -1009,6 +1718,55 @@ void StreamSession3DS::mediaThreadMain(void* arg) {
 }
 
 void StreamSession3DS::renderTopScreen(bool stretchFull) {
+    if (swMode_) {
+        if (!swTexReady_) return;
+
+        // Pure non-blocking draw of the latest Y2R-converted texture produced by swVideoThread_!
+        // Core 0 main thread NEVER blocks on H.264 decode or Y2R DMA, keeping controls & UI at 60 Hz!
+        int drawSlot = -1;
+        unsigned drawW = 0, drawH = 0;
+        LightLock_Lock(&swTexLock_);
+        if (swLatestTex_ >= 0 && swTexFrameW_[swLatestTex_] > 0 && swTexFrameH_[swLatestTex_] > 0) {
+            drawSlot = swLatestTex_;
+            swReadingTex_ = drawSlot;
+            drawW = swTexFrameW_[drawSlot];
+            drawH = swTexFrameH_[drawSlot];
+        }
+        LightLock_Unlock(&swTexLock_);
+
+        if (drawSlot < 0 || drawW == 0 || drawH == 0) return;
+
+        const float screenW = 400.0f;
+        const float screenH = 240.0f;
+        float outW = screenW;
+        float outH = screenH;
+        if (!stretchFull) {
+            float aspect = static_cast<float>(drawW) / static_cast<float>(drawH);
+            outH = screenH;
+            outW = outH * aspect;
+            if (outW > screenW) {
+                outW = screenW;
+                outH = outW / aspect;
+            }
+        }
+        float x = (screenW - outW) * 0.5f;
+        float y = (screenH - outH) * 0.5f;
+
+        subTex_.width = static_cast<u16>(drawW);
+        subTex_.height = static_cast<u16>(drawH);
+        subTex_.left = 0.0f;
+        subTex_.top = 1.0f;
+        subTex_.right = static_cast<float>(drawW) / static_cast<float>(kSwTexW);
+        subTex_.bottom = 1.0f - (static_cast<float>(drawH) / static_cast<float>(kSwTexH));
+        videoImg_.tex = &swTex_[drawSlot];
+        videoImg_.subtex = &subTex_;
+
+        C2D_DrawImageAt(videoImg_, x, y, 0.5f, nullptr,
+                        outW / static_cast<float>(drawW),
+                        outH / static_cast<float>(drawH));
+        return;
+    }
+
     if (!texReady_ || !videoTex_.data) return;
 
     int claimSlot = -1;

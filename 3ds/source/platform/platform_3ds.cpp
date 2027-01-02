@@ -28,6 +28,7 @@ bool gHas3dScreen = true;
 bool gSocInitialized = false;
 u32* gSocBuffer = nullptr;
 bool gIsNew3ds = false;
+bool gCore1Enabled = false;
 Handle gAcReconnectEvent = 0;
 u64 gLastAcReconnectMs = 0;
 
@@ -444,10 +445,13 @@ bool installLocalNcsdViaAm(
 } // namespace
 
 bool Platform3DS::initServices() {
-    // Enable 804MHz + L2 cache on New 3DS / New 2DS XL!
+    // Enable 804MHz + L2 cache on New 3DS / New 2DS XL; on Old 3DS / 2DS request 30% of Core 1
+    // (supported via MaxCpu: 0x9E in rommulus.rsf) for parallel WebRTC SRTP + Opus decoding.
     APT_CheckNew3DS(&gIsNew3ds);
     if (gIsNew3ds) {
         osSetSpeedupEnable(true);
+    } else {
+        gCore1Enabled = R_SUCCEEDED(APT_SetAppCpuTimeLimit(30));
     }
 
     romfsInit();
@@ -568,6 +572,10 @@ bool Platform3DS::isBottomDimmed() {
 
 bool Platform3DS::isOld2ds() {
     return gIsOld2ds;
+}
+
+bool Platform3DS::hasCore1Offload() {
+    return gCore1Enabled;
 }
 
 bool Platform3DS::has3dScreen() {

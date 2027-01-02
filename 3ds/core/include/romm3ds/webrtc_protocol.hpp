@@ -53,10 +53,12 @@ struct ParsedSdpOffer {
     uint32_t audioSsrc = 0;
     int sctpPort = 5000;
     std::string firstMid;
+    bool videoOffersNack = false;
 };
 
 bool parseIceCandidateLine(const std::string& line, IceCandidate& out);
 bool parseSdpOffer(const std::string& sdp, ParsedSdpOffer& out);
+void configureMonoAudioFmtp(ParsedSdpOffer& offer, int maxPlaybackRateHz, int maxAverageBitrateBps);
 
 std::string buildSdpAnswer(
     const ParsedSdpOffer& offer,
@@ -174,8 +176,9 @@ private:
     std::vector<SsrcState> ssrcStates_;
 };
 
-// Minimal RTCP builders (RFC 4585 PLI for instant IDR keyframe + RFC 3550 RR)
+// Minimal RTCP builders (RFC 4585 PLI & Generic NACK + RFC 3550 RR)
 std::vector<uint8_t> buildRtcpPli(uint32_t senderSsrc, uint32_t mediaSsrc);
+std::vector<uint8_t> buildRtcpNack(uint32_t senderSsrc, uint32_t mediaSsrc, uint16_t pid, uint16_t blp);
 std::vector<uint8_t> buildRtcpReceiverReport(uint32_t senderSsrc, uint32_t mediaSsrc, uint32_t extHighestSeq);
 
 // ---- RFC 6184 H.264 RTP Depacketizer (outputs 3-byte 00 00 01 Annex-B NALUs for New 3DS mvdstd!) ----

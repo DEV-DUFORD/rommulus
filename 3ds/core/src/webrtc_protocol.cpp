@@ -326,6 +326,7 @@ bool parseSdpOffer(const std::string& sdp, ParsedSdpOffer& out) {
     SdpMediaSection* curMedia = nullptr;
     std::vector<std::pair<int, std::string>> curFmtps;
     std::vector<int> curH264Pts;
+    std::vector<int> curNackPts; // -1 represents wildcard '*'
 
     auto finalizeCurMedia = [&]() {
         if (!curMedia) return;
@@ -356,6 +357,12 @@ bool parseSdpOffer(const std::string& sdp, ParsedSdpOffer& out) {
             if (out.videoH264Pt < 0) {
                 out.videoH264Pt = chosen;
                 out.videoSsrc = curMedia->ssrc;
+                for (int npt : curNackPts) {
+                    if (npt == -1 || npt == chosen) {
+                        out.videoOffersNack = true;
+                        break;
+                    }
+                }
             }
         } else if (curMedia->type == "audio" && curMedia->preferredPt >= 0) {
             for (const auto& f : curFmtps) {
@@ -370,6 +377,7 @@ bool parseSdpOffer(const std::string& sdp, ParsedSdpOffer& out) {
         }
         curFmtps.clear();
         curH264Pts.clear();
+        curNackPts.clear();
     };
 
     while (std::getline(iss, rawLine)) {
@@ -441,6 +449,20 @@ bool parseSdpOffer(const std::string& sdp, ParsedSdpOffer& out) {
                     curFmtps.emplace_back(pt, rest.substr(sp + 1));
                 } catch (...) {}
             }
+        } else if (line.rfind("a=rtcp-fb:", 0) == 0) {
+            std::string rest = line.substr(10);
+            size_t sp = rest.find(' ');
+            if (sp != std::string::npos) {
+                std::string ptTok = rest.substr(0, sp);
+                std::string fb = toLowerStr(trimCrLf(rest.substr(sp + 1)));
+                if (fb == "nack") {
+                    if (ptTok == "*") {
+                        curNackPts.push_back(-1);
+                    } else {
+                        try { curNackPts.push_back(std::stoi(ptTok)); } catch (...) {}
+                    }
+                }
+            }
         } else if (line.rfind("a=ssrc:", 0) == 0 && curMedia->ssrc == 0) {
             std::string rest = line.substr(7);
             size_t sp = rest.find(' ');
@@ -460,6 +482,14 @@ bool parseSdpOffer(const std::string& sdp, ParsedSdpOffer& out) {
 
     out.valid = !out.remoteUfrag.empty() && !out.remotePwd.empty() && !out.media.empty();
     return out.valid;
+}
+
+void configureMonoAudioFmtp(ParsedSdpOffer& offer, int maxPlaybackRateHz, int maxAverageBitrateBps) {
+    for (auto& m : offer.media) {
+        if (m.type != "audio" || m.preferredPt < 0) continue;
+        m.fmtpLine = "stereo=0;maxplaybackrate=" + std::to_string(maxPlaybackRateHz) +
+                     ";maxaveragebitrate=" + std::to_string(maxAverageBitrateBps);
+    }
 }
 
 std::string buildSdpAnswer(
@@ -1042,6 +1072,19 @@ std::vector<uint8_t> buildRtcpPli(uint32_t senderSsrc, uint32_t mediaSsrc) {
     writeBe16(pkt.data() + 2, 2);
     writeBe32(pkt.data() + 4, senderSsrc);
     writeBe32(pkt.data() + 8, mediaSsrc);
+    return pkt;
+}
+
+std::vector<uint8_t> buildRtcpNack(uint32_t senderSsrc, uint32_t mediaSsrc, uint16_t pid, uint16_t blp) {
+    // RFC 4585 §6.2.1: V=2, P=0, FMT=1, PT=205, length=3 (16 bytes total)
+    std::vector<uint8_t> pkt(16, 0);
+    pkt[0] = 0x81u;
+    pkt[1] = 205u;
+    writeBe16(pkt.data() + 2, 3);
+    writeBe32(pkt.data() + 4, senderSsrc);
+    writeBe32(pkt.data() + 8, mediaSsrc);
+    writeBe16(pkt.data() + 12, pid);
+    writeBe16(pkt.data() + 14, blp);
     return pkt;
 }
 

@@ -50,6 +50,7 @@ public:
     static bool isOld2ds();
     static bool has3dScreen();
     static bool hasDspFirmware();
+    static bool hasCore1Offload();
 
     // Native 3DS Software Keyboard (returns true if user confirmed input)
     static bool showKeyboard(

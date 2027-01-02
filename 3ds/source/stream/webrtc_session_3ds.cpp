@@ -85,6 +85,7 @@ WebRtcTransport3DS::WebRtcTransport3DS() : udpBuf_(8192) {
     LightLock_Init(&dtlsWriteLock_);
     LightLock_Init(&sctpLock_);
     LightLock_Init(&rtcpSendLock_);
+    LightLock_Init(&txQueueLock_);
 }
 
 WebRtcTransport3DS::~WebRtcTransport3DS() {
@@ -577,8 +578,11 @@ bool WebRtcTransport3DS::runDtlsHandshake(std::string& errorOut, const WebRtcPro
         srtpRecv_.init(srtpKeyBlock_ + 16, srtpKeyBlock_ + 46);
     }
 
-    // Switch DTLS BIO to non-blocking reads for main UDP pump
+    // Switch DTLS BIO to non-blocking reads for main UDP pump and disarm the handshake read_timeout
+    // so pausing >3s without incoming DTLS/SCTP traffic never triggers MBEDTLS_ERR_SSL_TIMEOUT (-0x6800)!
     mbedtls_ssl_set_bio(&ssl_, this, dtlsBioSend, dtlsBioRecv, nullptr);
+    mbedtls_ssl_conf_read_timeout(&conf_, 0);
+    dtlsTimerSet(&gDtlsTimer, 0, 0);
     dtlsReady_ = true;
     logRtc("DTLS-SRTP ready! peer=" + ipv4ToString(peerAddr_.sin_addr.s_addr) + ":" + std::to_string(ntohs(peerAddr_.sin_port)));
     return true;
@@ -596,14 +600,21 @@ bool WebRtcTransport3DS::connect(
     std::string& errorOut,
     const WebRtcProgressFn& progress,
     bool isJoiner,
-    bool allowInsecureTls
+    bool allowInsecureTls,
+    bool softwareBaseline,
+    int audioMaxRateHz,
+    int audioBitrateBps
 ) {
     close();
+    lastDisconnectReason_.clear();
     targetW_ = width;
     targetH_ = height;
     targetBitrateKbps_ = bitrateKbps;
     targetFps_ = (targetFps <= 30) ? 30 : 60;
     isJoiner_ = isJoiner;
+    softwareBaseline_ = softwareBaseline;
+    audioMaxRateHz_ = audioMaxRateHz;
+    audioBitrateBps_ = audioBitrateBps;
     // RFC 8445 §6.1.1: SDP answerer starts as ICE CONTROLLED with a random 64-bit tie-breaker
     iceControlling_ = false;
     hasLastStunTxId_ = false;
@@ -624,7 +635,9 @@ bool WebRtcTransport3DS::connect(
     for (int i = 0; i < kReorderSlots; ++i) reorderBuf_[i].occupied = false;
     hasNextVideoSeq_ = false;
     gapStartedMs_ = 0;
+    nackSentForGap_ = false;
     videoDropCount_ = 0;
+    nackSentCount_ = 0;
     sctp_.reset(5000, 5000);
     sentSctpInit_ = false;
     sentInitialSettings_ = false;
@@ -691,6 +704,10 @@ bool WebRtcTransport3DS::connect(
     }
 
     sctp_.reset(static_cast<uint16_t>(offer_.sctpPort), static_cast<uint16_t>(offer_.sctpPort));
+
+    if (audioMaxRateHz_ > 0 && audioBitrateBps_ > 0) {
+        webrtc::configureMonoAudioFmtp(offer_, audioMaxRateHz_, audioBitrateBps_);
+    }
 
     // Send SDP Answer + our host UDP candidate
     std::string ansSdp = webrtc::buildSdpAnswer(
@@ -810,6 +827,10 @@ void WebRtcTransport3DS::close() {
         udpFd_ = -1;
     }
     dtlsRxQueue_.clear();
+    LightLock_Lock(&txQueueLock_);
+    pendingTxTexts_.clear();
+    pendingPli_ = false;
+    LightLock_Unlock(&txQueueLock_);
     remoteCandidates_.clear();
     hasPeerAddr_ = false;
     iceNominated_ = false;
@@ -826,6 +847,53 @@ void WebRtcTransport3DS::sendDtlsPacket(const std::vector<uint8_t>& pkt) {
         mbedtls_ssl_write(&ssl_, pkt.data(), pkt.size());
     }
     LightLock_Unlock(&dtlsWriteLock_);
+}
+
+bool WebRtcTransport3DS::enqueueControlText(std::string text) {
+    if (!dtlsReady_ || text.empty()) return false;
+    LightLock_Lock(&txQueueLock_);
+    // Coalesce unsent gamepad axis/button/heartbeat commands so stale stick positions never pile up!
+    if (text.rfind("js,a,", 0) == 0 || text.rfind("js,b,", 0) == 0) {
+        // Prefix through the 4th comma: e.g. "js,a,0,0," or "js,b,0,12,"
+        size_t pos = 0;
+        int commas = 0;
+        for (; pos < text.size() && commas < 4; ++pos) {
+            if (text[pos] == ',') ++commas;
+        }
+        if (commas == 4) {
+            for (auto& existing : pendingTxTexts_) {
+                if (existing.size() >= pos && existing.compare(0, pos, text, 0, pos) == 0) {
+                    existing = std::move(text);
+                    LightLock_Unlock(&txQueueLock_);
+                    return true;
+                }
+            }
+        }
+    } else if (text.rfind("js,hb,", 0) == 0) {
+        for (const auto& existing : pendingTxTexts_) {
+            if (existing == text) {
+                LightLock_Unlock(&txQueueLock_);
+                return true;
+            }
+        }
+    }
+    if (pendingTxTexts_.size() >= 64) {
+        pendingTxTexts_.pop_front();
+    }
+    pendingTxTexts_.push_back(std::move(text));
+    LightLock_Unlock(&txQueueLock_);
+    return true;
+}
+
+void WebRtcTransport3DS::enqueuePliKeyframeRequest() {
+    if (!dtlsReady_) return;
+    LightLock_Lock(&txQueueLock_);
+    pendingPli_ = true;
+    LightLock_Unlock(&txQueueLock_);
+}
+
+std::string WebRtcTransport3DS::lastDisconnectReason() const {
+    return lastDisconnectReason_;
 }
 
 bool WebRtcTransport3DS::sendDataChannelText(const std::string& text) {
@@ -857,6 +925,20 @@ void WebRtcTransport3DS::sendPliKeyframeRequest() {
     lastPliMs_ = osGetTime();
 }
 
+void WebRtcTransport3DS::sendNackRequest(uint16_t pid, uint16_t blp) {
+    if (!dtlsReady_ || !hasPeerAddr_ || offer_.videoSsrc == 0) return;
+    LightLock_Lock(&rtcpSendLock_);
+    if (srtpSend_.isReady()) {
+        auto nack = webrtc::buildRtcpNack(localRtcpSsrc_, offer_.videoSsrc, pid, blp);
+        auto srtcp = srtpSend_.protectRtcp(nack.data(), nack.size());
+        if (!srtcp.empty()) {
+            sendUdpTo(srtcp.data(), srtcp.size(), peerAddr_);
+            ++nackSentCount_;
+        }
+    }
+    LightLock_Unlock(&rtcpSendLock_);
+}
+
 void WebRtcTransport3DS::pumpDtlsApplicationData() {
     if (!dtlsReady_) return;
     uint8_t plain[4096];
@@ -868,10 +950,18 @@ void WebRtcTransport3DS::pumpDtlsApplicationData() {
         if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
             break;
         }
+        if (n == MBEDTLS_ERR_SSL_TIMEOUT) {
+            dtlsTimerSet(&gDtlsTimer, 0, 0);
+            continue;
+        }
         if (n <= 0) {
             // Peer sent close_notify (0 / MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) or fatal DTLS error
             dtlsReady_ = false;
-            logRtc("DTLS closed/fatal read rc=" + std::to_string(n));
+            char hex[32];
+            if (n < 0) std::snprintf(hex, sizeof(hex), "-0x%04X", -n);
+            else std::snprintf(hex, sizeof(hex), "0 (EOF)");
+            lastDisconnectReason_ = std::string("DTLS closed (") + hex + ")";
+            logRtc("DTLS closed/fatal read rc=" + std::to_string(n) + " (" + hex + ")");
             break;
         }
 
@@ -896,7 +986,8 @@ void WebRtcTransport3DS::pumpDtlsApplicationData() {
             logRtc("WebRTC DataChannel OPEN (stream=" + std::to_string(chanStreamId) + ")");
             if (!isJoiner_) {
                 sendDataChannelText(streaming::buildSettingsCommand(
-                    targetW_, targetH_, targetFps_, targetBitrateKbps_, true
+                    targetW_, targetH_, targetFps_, targetBitrateKbps_, true,
+                    softwareBaseline_, audioBitrateBps_
                 ));
                 sendDataChannelText(streaming::buildResizeCommand(targetW_, targetH_));
             }
@@ -907,6 +998,28 @@ void WebRtcTransport3DS::pumpDtlsApplicationData() {
 
 bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalus, const WebRtcOpusFn& onOpusAudio) {
     if (udpFd_ < 0 || !dtlsReady_) return false;
+
+    // On Old 3DS/2DS (softwareBaseline_), drain queued control messages & PLIs strictly on this
+    // thread so Core 0 never touches udpFd_ or mbedtls_ssl_context concurrently!
+    auto drainPendingTx = [&]() {
+        if (!softwareBaseline_) return;
+        std::deque<std::string> txBatch;
+        bool wantPli = false;
+        LightLock_Lock(&txQueueLock_);
+        if (!pendingTxTexts_.empty()) txBatch.swap(pendingTxTexts_);
+        if (pendingPli_) {
+            wantPli = true;
+            pendingPli_ = false;
+        }
+        LightLock_Unlock(&txQueueLock_);
+        for (const auto& cmd : txBatch) {
+            sendDataChannelText(cmd);
+        }
+        if (wantPli) {
+            sendPliKeyframeRequest();
+        }
+    };
+    drainPendingTx();
 
     u64 nowMs = osGetTime();
     // Periodic ICE keepalive (every 3s), RTCP RR (every 1s), and reliable SCTP INIT retransmit until DataChannel opens!
@@ -942,7 +1055,8 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
         sentFollowupSettings_ = true;
         if (!isJoiner_) {
             sendDataChannelText(streaming::buildSettingsCommand(
-                targetW_, targetH_, targetFps_, targetBitrateKbps_, true
+                targetW_, targetH_, targetFps_, targetBitrateKbps_, true,
+                softwareBaseline_, audioBitrateBps_
             ));
             sendDataChannelText(streaming::buildResizeCommand(targetW_, targetH_));
         }
@@ -987,10 +1101,47 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
             }
         }
         gapStartedMs_ = earliest;
+        nackSentForGap_ = false;
+    };
+
+    auto maybeSendGapNack = [&]() {
+        // Strictly Old 3DS software path only — keep New 3DS WebRTC behavior untouched!
+        if (!softwareBaseline_ || !offer_.videoOffersNack || gapStartedMs_ == 0 || nackSentForGap_) return;
+        int highestDelta = 0;
+        for (int i = 0; i < kReorderSlots; ++i) {
+            if (!reorderBuf_[i].occupied) continue;
+            int16_t d = static_cast<int16_t>(reorderBuf_[i].seq - nextVideoSeq_);
+            if (d > highestDelta && d < kReorderSlots) highestDelta = d;
+        }
+        if (highestDelta <= 0) return;
+        uint16_t blp = 0;
+        for (int d = 1; d < highestDelta && d <= 16; ++d) {
+            uint16_t seq = static_cast<uint16_t>(nextVideoSeq_ + d);
+            const auto& slot = reorderBuf_[seq & (kReorderSlots - 1)];
+            if (!slot.occupied || slot.seq != seq) {
+                blp |= static_cast<uint16_t>(1u << (d - 1));
+            }
+        }
+        nackSentForGap_ = true;
+        sendNackRequest(nextVideoSeq_, blp);
+    };
+
+    auto flushSoftwareAu = [&](bool mark, bool loss) {
+        if (softwareBaseline_ && onVideoNalus && (mark || loss)) {
+            if (!batchNalus.empty() || loss) {
+                onVideoNalus(batchNalus, mark, loss);
+                batchNalus.clear();
+                batchMarker = false;
+                batchLoss = false;
+            }
+        }
     };
 
     if (pret > 0) {
-        for (int burst = 0; burst < 128; ++burst) {
+        const int maxBurst = softwareBaseline_ ? 24 : 128;
+        const u64 burstStartMs = softwareBaseline_ ? osGetTime() : 0;
+        for (int burst = 0; burst < maxBurst; ++burst) {
+            if (softwareBaseline_ && burst > 0 && (osGetTime() - burstStartMs) >= 4) break;
             sockaddr_in from{};
             socklen_t flen = sizeof(from);
             ssize_t n = ::recvfrom(udpFd_, udpBuf_.data(), udpBuf_.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &flen);
@@ -1032,6 +1183,7 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
                         h264Dep_.pushRtpPayload(p, plen, s, batchNalus);
                         if (mark) batchMarker = true;
                         if (loss) batchLoss = true;
+                        flushSoftwareAu(mark, loss);
                     };
 
                     if (!hasNextVideoSeq_) {
@@ -1059,6 +1211,7 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
                             slot.arrivedMs = osGetTime();
                             slot.payload.assign(payload, payload + info.payloadLen);
                             if (gapStartedMs_ == 0) gapStartedMs_ = slot.arrivedMs;
+                            maybeSendGapNack();
                         } else if (delta >= kReorderSlots) {
                             for (int i = 0; i < kReorderSlots; ++i) reorderBuf_[i].occupied = false;
                             h264Dep_.reset();
@@ -1079,8 +1232,10 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
     }
 
     // On LAN, real packet reordering resolves in <5ms; waiting 60ms caused visible multi-frame stalls!
+    // For Old 3DS software Baseline with Generic NACK, allow 28ms so Wi-Fi retransmissions arrive cleanly.
     // Run this check even when poll() timed out (pret == 0) so tail-of-frame losses never stall!
-    if (gapStartedMs_ != 0 && (osGetTime() - gapStartedMs_) >= 18) {
+    const u64 gapLimitMs = (softwareBaseline_ && offer_.videoOffersNack) ? 28ULL : 18ULL;
+    if (gapStartedMs_ != 0 && (osGetTime() - gapStartedMs_) >= gapLimitMs) {
         ++videoDropCount_;
         h264Dep_.reset();
         if (osGetTime() - lastPliMs_ >= 1200) sendPliKeyframeRequest();
@@ -1095,6 +1250,11 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
                 bestSeq = reorderBuf_[i].seq;
             }
         }
+        if (softwareBaseline_) {
+            // Notify loss of the preceding broken frame BEFORE draining buffered packets,
+            // so a clean new IDR starting at bestSeq isn't discarded as part of the loss!
+            flushSoftwareAu(false, true);
+        }
         if (bestDelta < 9999) {
             nextVideoSeq_ = bestSeq;
             while (reorderBuf_[nextVideoSeq_ & (kReorderSlots - 1)].occupied &&
@@ -1103,6 +1263,9 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
                 slot.occupied = false;
                 h264Dep_.pushRtpPayload(slot.payload.data(), slot.payload.size(), slot.seq, batchNalus);
                 if (slot.marker) batchMarker = true;
+                if (softwareBaseline_) {
+                    flushSoftwareAu(slot.marker, false);
+                }
                 nextVideoSeq_ = static_cast<uint16_t>(nextVideoSeq_ + 1);
             }
         }
@@ -1114,6 +1277,7 @@ bool WebRtcTransport3DS::pump(int timeoutMs, const WebRtcH264NaluFn& onVideoNalu
         onVideoNalus(batchNalus, batchMarker, batchLoss);
     }
 
+    drainPendingTx();
     return true;
 }
 
