@@ -76,3 +76,14 @@ cmake -G Ninja -S 3ds/core -B 3ds/build/host-tests
 cmake --build 3ds/build/host-tests
 ctest --test-dir 3ds/build/host-tests --output-on-failure
 ```
+
+### Standalone Old 3DS / 2DS H.264 Streaming Benchmark
+
+To measure software H.264 (`pvavc`), `y2r:u` vs. CPU RGB conversion, Opus, and real SRTP + Opus Core 0 vs. Core 1 performance offline on Old 3DS/2DS hardware (no RomM server or Wi-Fi required):
+
+```bash
+make -C 3ds/benchmark -j"$(nproc)"
+./3ds/scripts/push-cia.py <3DS_IP> 3ds/dist/RomMulusBench.cia
+```
+
+Requires `devkitARM` + `bannertool` / `makerom`, host `libopus`, and either `ffmpeg` (with `libx264`) or `gst-launch-1.0` (with `x264enc` + `avdec_h264`). Launch **RomMulus Bench** from HOME Menu; results append to `sdmc:/RomMulus3DSBench.csv`.

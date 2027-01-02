@@ -116,7 +116,7 @@ Beyond the main cross-platform app (iOS, iPadOS, Apple TV, Android, macOS, Windo
   <tr>
     <td align="center">
       <a href="3ds/README.md"><img src="docs/images/nintendo-3ds.webp" alt="Nintendo 3DS and 2DS Native Port — Stereoscopic 3D Carousel, Direct 3DS/DS Install, and Dual-Screen Pause Menu" /></a><br />
-      <strong><a href="3ds/README.md">Nintendo 3DS &amp; 2DS Native Port</a> (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, New 3DS hardware WebRTC streaming, and dual-screen gameplay pause deck
+      <strong><a href="3ds/README.md">Nintendo 3DS &amp; 2DS Native Port</a> (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, native WebRTC H.264 streaming (New 3DS `mvd` + Old 3DS/2DS `pvavc` + `y2r:u`), and dual-screen gameplay pause deck
     </td>
   </tr>
   <tr>
@@ -191,11 +191,14 @@ Beyond the main cross-platform app (iOS, iPadOS, Apple TV, Android, macOS, Windo
   games directly to your 3DS HOME Menu with automatic `ARCHIVE_USER_SAVEDATA` cloud save sync
   (including opt-in Azahar `.saves.zip` compatibility), and install &amp; one-shot direct-boot
   Nintendo DS ROMs via **TWiLight Menu++ / `nds-bootstrap`** with automatic `.sav` cloud sync.
-- **13 Built-in ARM11 Cores + New 3DS Remote Streaming**: Plays classic handheld and 8/16-bit
-  consoles natively at full speed on both Old 2DS/3DS (`gpSP` ARM JIT &amp; `Snes9x 2002`) and New
-  3DS/2DS XL (with optional `mGBA` / `Snes9x` toggles), plus hardware-accelerated `mvd:STD` H.264
-  WebRTC container streaming on New 3DS / New 2DS XL. See [`3ds/README.md`](3ds/README.md) for full
-  details.
+- **13 Built-in ARM11 Cores + Native WebRTC Streaming (All 3DS &amp; 2DS Models)**: Plays classic
+  handheld and 8/16-bit consoles natively at full speed on both Old 2DS/3DS (`gpSP` ARM JIT &amp;
+  `Snes9x 2002`) and New 3DS/2DS XL (with optional `mGBA` / `Snes9x` toggles), plus native Selkies
+  H.264 WebRTC container streaming across every model — `mvd:STD` hardware H.264 + `800×240` Wide
+  Mode up to 60 FPS on New 3DS/2DS XL, and OpenCORE AVC (`pvavc`) + `y2r:u` hardware
+  YUV420→RGB565 DMA + Core 1 mono Opus at up to `400×240` / 30 FPS (with a `ZL`/`ZR` + `L3`/`R3` +
+  stylus `R-STICK` companion deck) on Old 3DS / Old 2DS. See [`3ds/README.md`](3ds/README.md) for
+  full details.
 
 ### Nintendo DSi &amp; DSi XL Native Port (Preview)
 - **Built for DSi Hardware &amp; WPA2 Wi-Fi**: Built in C++17 with **BlocksDS** (`dswifi` TWL WPA2
@@ -277,18 +280,18 @@ each with its own `VENDORING.md` and license record in
 | Game Boy Advance | mGBA *(gpSP on 3DS, GBARunner2/3 on DSi, TempGBA4PSP on PSP)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | NES / Famicom | FCEUmm *(nesDS on DSi, QuickNES on PSP)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Super Nintendo (SNES) | Snes9x *(Snes9x 2002 on 3DS, SNEmulDS on DSi, Snes9x 2005 on PSP)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Nintendo 64 | Mupen64Plus-Next *(DaedalusX64 on PSP)* | Stream | Stream *(N3DS)* | Stream *(Exp.)* | ✅ *(+ Stream)* | ✅ | ✅ |
+| Nintendo 64 | Mupen64Plus-Next *(DaedalusX64 on PSP)* | Stream | Stream | Stream *(Exp.)* | ✅ *(+ Stream)* | ✅ | ✅ |
 | Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX *(S8DS / jEnesisDSPlus on DSi, PicoDrive on PSP)* | ✅ | ✅ | ✅ *(excl. Sega CD)* | ✅ *(+ 32X)* | ✅ | ✅ |
-| PlayStation | PCSX-ReARMed *(Native POPS on PSP)* | Stream | Stream *(N3DS)* | Stream *(Exp.)* | ✅ Native *(POPS)* | ✅ | ✅ |
+| PlayStation | PCSX-ReARMed *(Native POPS on PSP)* | Stream | Stream | Stream *(Exp.)* | ✅ Native *(POPS)* | ✅ | ✅ |
 | TurboGrafx-16 / PC Engine | Beetle PCE Fast *(NitroGrafx on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Neo Geo Pocket / Color | Beetle NeoPop *(NGPDS on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | WonderSwan / Color | Beetle WonderSwan *(NitroSwan on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Nintendo DS | TWiLight Menu++ (`nds-bootstrap`) | Stream | Install + Sync | Install + Sync | Stream | Stream | Stream |
 | Nintendo 3DS | Native HOME Menu (`AM` + Save Sync) | Stream | Install + Sync | Stream *(Exp.)* | Stream | Stream | Stream |
-| PlayStation Portable (PSP) | Native CFW (`ARK-4 Inferno` + Save Sync) | Stream | Stream *(N3DS)* | Stream *(Exp.)* | Install + Sync | Stream | Stream |
-| GameCube | Dolphin | Stream | Stream *(N3DS)* | Stream *(Exp.)* | Stream | Stream | ✅ *(Native + Stream)* |
-| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream *(N3DS)* | Stream *(Exp.)* | Stream | Stream | ✅ *(Native + Stream)* |
-| **Wii, Dreamcast &amp; more** | **RomM Container Streaming** | **Stream** | **Stream *(N3DS)*** | **Stream *(Exp.)*** | **Stream** | **Stream** | **Stream** |
+| PlayStation Portable (PSP) | Native CFW (`ARK-4 Inferno` + Save Sync) | Stream | Stream | Stream *(Exp.)* | Install + Sync | Stream | Stream |
+| GameCube | Dolphin | Stream | Stream | Stream *(Exp.)* | Stream | Stream | ✅ *(Native + Stream)* |
+| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream | Stream *(Exp.)* | Stream | Stream | ✅ *(Native + Stream)* |
+| **Wii, Dreamcast &amp; more** | **RomM Container Streaming** | **Stream** | **Stream** | **Stream *(Exp.)*** | **Stream** | **Stream** | **Stream** |
 
 > [!TIP]
 > Any system configured for remote container streaming on your RomM 5.1+ / 5.4+ server can be
@@ -517,7 +520,7 @@ Several vendored cores carry their own copyleft or non-commercial terms; see the
 | Path | Description |
 | :--- | :--- |
 | [`app/`](app) | Android application (Compose + Leanback), including Android remote streaming and native libretro host |
-| [`3ds/`](3ds) | Native Nintendo 3DS / 2DS (`ARM11`) C++17 client with stereoscopic 3D boxes, 13 vendored libretro cores, direct 3DS/DS installation, and New 3DS hardware WebRTC streaming |
+| [`3ds/`](3ds) | Native Nintendo 3DS / 2DS (`ARM11`) C++17 client with stereoscopic 3D boxes, 13 vendored libretro cores, direct 3DS/DS installation, and WebRTC H.264 streaming across New &amp; Old 3DS/2DS |
 | [`dsi/`](dsi) | Native Nintendo DSi / DSi XL (`ARM9`, BlocksDS) C++17 client with WPA2 Wi-Fi, `nds-bootstrap` DS support, 16 bundled third-party DS/DSi emulators, paged `.7z`/`.zip` extraction, and SD Bundle packager |
 | [`ios/`](ios) | Universal iPhone &amp; iPad (`iOS 16+`), Apple TV (`tvOS 17+`), and Apple Watch (`watchOS 10+`) SwiftUI apps, shared `RomMulusCore` &amp; `RomMulusWatchProtocol` Swift Packages, C++17 libretro bridge, native tvOS Metal WebRTC streaming, and `.ipa` build/packaging scripts |
 | [`desktop/`](desktop) | macOS (`arm64`), Windows &amp; Linux x86_64 desktop application (Compose for Desktop), including desktop remote streaming, Keychain/DPAPI/Secret Service storage, and Steam Deck support |
