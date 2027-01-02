@@ -558,7 +558,13 @@ void RommAppDSi::runStreamSession() {
         Heartbeat heartbeat(sessions, claim.value);
         auto player = std::make_unique<Player>(settings_.streamAudioEnabled);
         auto& transport = player->transport;
-        if (!transport.connect(room, context.value, settings_, http_.sessionCookie(), progress)) return transport.error;
+        bool heartbeatOk = true;
+        auto connecting = [&](const char* message, float amount) {
+            if (heartbeatOk) heartbeatOk = heartbeat.update(nowMs());
+            return heartbeatOk && progress(message, amount);
+        };
+        if (!transport.connect(room, context.value, settings_, http_.sessionCookie(), connecting))
+            return heartbeatOk ? transport.error : "Stream heartbeat failed";
         if (!player->startVideo()) return "Cannot start video worker";
         if (cothread_set_priority(0, 1) != 0) return "Cannot prioritize stream input";
 

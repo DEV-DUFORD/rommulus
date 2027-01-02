@@ -174,6 +174,15 @@ Audio quality may dip until the queue clears; full decoding resumes after
 local decoding without changing the server's stream. Allow two updates before
 comparing the counters.
 
+If **Connecting to Selkies** times out after 15 seconds, the DSi retries the
+WebSocket handshake once for up to 30 seconds on the same game session.
+Press `B` to cancel. A `Selkies` timeout indicates the last connection stage
+(DNS/connect, TCP, TLS, or WS upgrade). For `WS upgrade`, check that the
+reverse proxy forwards WebSocket upgrades to the room's
+`stream/api/webrtc/signaling/` endpoint. These steps precede UDP negotiation;
+`No direct WebRTC UDP path` means signaling succeeded but ICE could not
+establish a direct path.
+
 If setup reports `DTLS timeout`, note the entire message. `C`/`S` identifies
 the DSi's DTLS client/server role. `+` means ICE nominated a path; `-` means
 the client used a reachable path while waiting for nomination. `TX` and `RX`

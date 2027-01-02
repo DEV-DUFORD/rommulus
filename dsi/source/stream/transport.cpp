@@ -26,6 +26,47 @@ uint64_t nowMs() {
     return systemCounterGetTicks() * 1000 / (BUS_CLOCK / 64);
 }
 
+static std::string openSignaling(CURL* ws, const Progress& progress) {
+    struct Attempt {
+        const Progress& progress;
+        const char* message;
+    } attempt{progress, "Connecting to Selkies"};
+    auto tick = +[](void* data, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+        auto& current = *static_cast<Attempt*>(data);
+        return current.progress(current.message, 0.55f) ? 0 : 1;
+    };
+    curl_easy_setopt(ws, CURLOPT_XFERINFOFUNCTION, tick);
+    curl_easy_setopt(ws, CURLOPT_XFERINFODATA, &attempt);
+    curl_easy_setopt(ws, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(ws, CURLOPT_TIMEOUT, 15L);
+    auto result = curl_easy_perform(ws);
+    // Only retry the upgrade, before sending HELLO or allocating another session.
+    if (result == CURLE_OPERATION_TIMEDOUT) {
+        attempt.message = "Retrying Selkies";
+        curl_easy_setopt(ws, CURLOPT_TIMEOUT, 30L);
+        result = curl_easy_perform(ws);
+    }
+    curl_easy_setopt(ws, CURLOPT_NOPROGRESS, 1L);
+    curl_easy_setopt(ws, CURLOPT_XFERINFODATA, nullptr);
+    curl_easy_setopt(ws, CURLOPT_XFERINFOFUNCTION, nullptr);
+    if (result == CURLE_OK) return {};
+    if (result == CURLE_ABORTED_BY_CALLBACK) return "Stream cancelled";
+    long status = 0;
+    curl_easy_getinfo(ws, CURLINFO_RESPONSE_CODE, &status);
+    if (status >= 300) return "Selkies HTTP " + std::to_string(status);
+    if (result == CURLE_OPERATION_TIMEDOUT) {
+        curl_off_t resolved = 0, connected = 0, ready = 0;
+        curl_easy_getinfo(ws, CURLINFO_NAMELOOKUP_TIME_T, &resolved);
+        curl_easy_getinfo(ws, CURLINFO_CONNECT_TIME_T, &connected);
+        curl_easy_getinfo(ws, CURLINFO_PRETRANSFER_TIME_T, &ready);
+        if (ready) return "Selkies WS upgrade timeout";
+        if (connected) return "Selkies TLS timeout";
+        if (resolved) return "Selkies TCP timeout";
+        return "Selkies DNS/connect timeout";
+    }
+    return "Selkies: " + std::string(curl_easy_strerror(result));
+}
+
 static std::string fingerprint(const mbedtls_x509_crt& cert) {
     auto hash = Sha256Hasher::hash(cert.raw.p, cert.raw.len);
     std::string result;
@@ -200,10 +241,10 @@ struct Transport::Impl {
         curl_easy_setopt(ws, CURLOPT_SSL_VERIFYPEER, settings.allowInsecureTls ? 0L : 1L);
         curl_easy_setopt(ws, CURLOPT_SSL_VERIFYHOST, settings.allowInsecureTls ? 0L : 2L);
         curl_easy_setopt(ws, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
-        curl_easy_setopt(ws, CURLOPT_TIMEOUT, 15L);
+        curl_easy_setopt(ws, CURLOPT_IPRESOLVE, static_cast<long>(CURL_IPRESOLVE_V4));
         curl_easy_setopt(ws, CURLOPT_CONNECT_ONLY, 2L);
-        auto result = curl_easy_perform(ws);
-        if (result != CURLE_OK) return fail("WebRTC signaling: " + std::to_string(result));
+        auto error = openSignaling(ws, progress);
+        if (!error.empty()) return fail(error);
         Json hello = {{"client_type", "controller"}, {"client_slot", 1}, {"client_strict_viewer", false},
                       {"client_token", ctx.userToken}, {"display_id", "primary"}, {"display_position", "right"},
                       {"page_size", {Width, Height}}};
