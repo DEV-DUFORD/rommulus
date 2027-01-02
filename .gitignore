@@ -59,6 +59,12 @@ ios/Packages/RomMulusCore/.swiftpm/
 dsi/build/
 dsi/bootloader/build/
 dsi/dist/
+
+# PlayStation Portable build & packaged deliverables (rebuild via `./psp/scripts/build-psp.sh`)
+psp/build/
+psp/return_prx/build/
+psp/pops_launcher/build/
+psp/dist/
 __pycache__/
 *.pyc
 

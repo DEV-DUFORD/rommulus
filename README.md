@@ -5,7 +5,7 @@
 <h1 align="center">RomMulus</h1>
 
 <p align="center">
-  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Nintendo 3DS &amp; 2DS, Nintendo DSi, Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
+  <strong>Play &amp; stream your self-hosted <a href="https://github.com/rommapp/romm">RomM</a> library on iPhone, iPad, Apple TV, Nintendo 3DS &amp; 2DS, Nintendo DSi, PlayStation Portable (PSP), Android TV, Android phones &amp; tablets, macOS, Windows, Linux, and Steam Deck.</strong>
 </p>
 
 <p align="center">
@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="#screenshots">Screenshots</a> ·
+  <a href="#ports">Ports</a> ·
   <a href="#features">Features</a> ·
   <a href="#supported-systems">Supported Systems</a> ·
   <a href="#installation">Installation</a> ·
@@ -43,26 +44,31 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
 > **Nintendo 3DS &amp; 2DS** (modded Old 3DS, Old 2DS, New 3DS, and New 2DS XL via a single
 > universal `.cia` / `.3dsx`), **Nintendo DSi &amp; DSi XL** (modded DSi via BlocksDS native
 > `.nds` + SD Emulator Bundle with WPA2 Wi-Fi, `nds-bootstrap`, and 16 bundled third-party retro
-> emulators), ARM-based **Android TV** devices and **Android
+> emulators), **PlayStation Portable (PSP)** (modded PSP-1000/2000/3000/Go via `pspdev` native
+> `EBOOT.PBP` + Memory Stick Bundle with ARK-4 Inferno PSP/CHD launch, on-device single- &amp;
+> multi-disc PS1 POPS conversion, Media Engine H.264 WebRTC streaming, and retro cores), ARM-based
+> **Android TV** devices and **Android
 > phones/tablets/foldables** (`armeabi-v7a` and `arm64-v8a`), **macOS Apple Silicon (`arm64`)**
 > (self-contained `.dmg` / `RomMulus.app`), **Windows x86_64** (self-contained installer `.exe` and
 > portable `.zip`), and **Linux x86_64 / Steam Deck** (Desktop Mode and Steam Game Mode via a
 > self-contained AppImage). See [`ios/README.md`](ios/README.md) for Apple platform details,
 > [`3ds/README.md`](3ds/README.md) for Nintendo 3DS/2DS details, [`dsi/README.md`](dsi/README.md)
-> for Nintendo DSi/DSi XL details, and
+> for Nintendo DSi/DSi XL details, [`psp/README.md`](psp/README.md) for PlayStation Portable
+> details, and
 > [`packaging/docs/linux-support.md`](packaging/docs/linux-support.md) for Linux distribution and GPU
 > notes.
 
 > [!IMPORTANT]
-> **Apple (`iPhone`, `iPad`, `Apple TV`, `Apple Watch`), Nintendo 3DS / 2DS, and Nintendo DSi
-> builds are currently in Preview**:
+> **Apple (`iPhone`, `iPad`, `Apple TV`, `Apple Watch`), Nintendo 3DS / 2DS, Nintendo DSi, and
+> PlayStation Portable (PSP) builds are currently in Preview**:
 > Because these platforms run on brand-new native codebases (Swift/Metal for Apple, C++17 /
-> PICA200 `citro3d` for Nintendo 3DS, and C++17 / BlocksDS for Nintendo DSi), preview builds are
-> published under the
+> PICA200 `citro3d` for Nintendo 3DS, C++17 / BlocksDS for Nintendo DSi, and C++17 / `pspdev` for
+> PlayStation Portable), preview builds are published under the
 > [**`v0.5.2-beta-4` beta pre-release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4)
 > rather than `Latest` while we gather testing feedback ahead of graduating them out of preview in
-> `v0.6.0`. Please grab the Apple `.ipa`, Nintendo 3DS `.cia` / `.3dsx`, and Nintendo DSi `.nds` /
-> SD Bundle `.zip` artifacts from that beta release and report any issues you hit!
+> `v0.6.0`. Please grab the Apple `.ipa`, Nintendo 3DS `.cia` / `.3dsx`, Nintendo DSi `.nds` /
+> SD Bundle `.zip`, and PSP standalone / Memory Stick Bundle `.zip` artifacts from that beta
+> release and report any issues you hit!
 
 ## Screenshots
 
@@ -93,18 +99,6 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
       <strong>Apple Watch Companion Controller</strong> — Optional standalone Bluetooth LE remote controller for iPhone &amp; iPad with 90° strap-grip layouts, Floating D-Pad, and live Player 1–4 port selection
     </td>
   </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/images/nintendo-3ds.webp" alt="Nintendo 3DS and 2DS Native Port — Stereoscopic 3D Carousel, Direct 3DS/DS Install, and Dual-Screen Pause Menu" /><br />
-      <strong>Nintendo 3DS &amp; 2DS Native Port (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, and dual-screen gameplay pause deck
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/images/nintendo-dsi.webp" alt="Nintendo DSi and DSi XL Native Port — Dual-Screen Library, First-Class DS nds-bootstrap Launch, and 16 Bundled Third-Party Retro Emulators" /><br />
-      <strong>Nintendo DSi &amp; DSi XL Native Port (Preview)</strong> — Native WPA2 Wi-Fi, debounced 2D cover showcase, first-class <code>nds-bootstrap</code> DS support, 16 bundled third-party retro emulators, and automatic <code>.srm</code> cloud save sync
-    </td>
-  </tr>
 </table>
 
 <details>
@@ -113,6 +107,31 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
     <img src="docs/images/game-grid.webp" alt="Nintendo 64 Full-Art Game Grid" width="90%" />
   </p>
 </details>
+
+## Ports
+
+Beyond the main cross-platform app (iOS, iPadOS, Apple TV, Android, macOS, Windows, Linux &amp; Steam Deck), RomMulus includes dedicated native C++ ports built from the ground up for classic handheld consoles:
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="3ds/README.md"><img src="docs/images/nintendo-3ds.webp" alt="Nintendo 3DS and 2DS Native Port — Stereoscopic 3D Carousel, Direct 3DS/DS Install, and Dual-Screen Pause Menu" /></a><br />
+      <strong><a href="3ds/README.md">Nintendo 3DS &amp; 2DS Native Port</a> (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, New 3DS hardware WebRTC streaming, and dual-screen gameplay pause deck
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="dsi/README.md"><img src="docs/images/nintendo-dsi.webp" alt="Nintendo DSi and DSi XL Native Port — Dual-Screen Library, First-Class DS nds-bootstrap Launch, and 16 Bundled Third-Party Retro Emulators" /></a><br />
+      <strong><a href="dsi/README.md">Nintendo DSi &amp; DSi XL Native Port</a> (Preview)</strong> — Native WPA2 Wi-Fi, debounced 2D cover showcase, first-class <code>nds-bootstrap</code> DS support, 16 bundled third-party retro emulators, and automatic <code>.srm</code> cloud save sync
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="psp/README.md"><img src="docs/images/playstation-portable.webp" alt="PlayStation Portable Native Port — Home Library & Cover Showcase, Native Play, Stream & Cloud Saves, and Chord-Based Controls Remapper" /></a><br />
+      <strong><a href="psp/README.md">PlayStation Portable (PSP) Native Port</a> (Preview)</strong> — Native <code>sceGu</code> UI, ARK-4 Inferno PSP/CHD launch, on-device single- &amp; multi-disc PS1 POPS conversion, Media Engine H.264 WebRTC streaming with <code>SELECT</code>-chord controls remapping, and 17 retro emulators &amp; cores
+    </td>
+  </tr>
+</table>
 
 ## Features
 
@@ -206,6 +225,19 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
   ARM7/ARM9 `nds-bootloader` chainloader + return `bootstub` and `pending_sync.json` post-session
   return save syncing. See [`dsi/README.md`](dsi/README.md) for full details.
 
+### PlayStation Portable (PSP) Native Port (Preview)
+- **Native PSP &amp; Hardware PS1 (POPS) Support**: Built in C++17 with **pspdev** (`sceGu`,
+  `libcurl`, `mbedTLS 2.28` DTLS-SRTP, `libopus`, `libwebp`, `libchdr`) and **ARK-4** CFW. Launches
+  PSP `.iso`/`.cso` (plus on-device `.chd` → `.iso` conversion) via ARK-4 Inferno with directory
+  `SAVEDATA` cloud sync and `rommulus_return.prx` auto-return syncing, and converts single-disc and
+  **multi-disc** (`PSTITLEIMG000000`, up to 5 discs with **HOME → Switch Discs**) PS1 games on-device
+  into native Sony POPS `EBOOT.PBP` packages with `SCEVMC0.VMP` cloud save sync and custom XMB artwork.
+- **Media Engine H.264 WebRTC Streaming + Retro Emulators**: Single PSP build shipping
+  `rommulus_avc.prx` beside `EBOOT.PBP` for hardware H.264 WebRTC streaming (with WebSocket JPEG
+  fallback, Opus audio, Pause Menu, and 18-action `SELECT`-chord Xbox controller remapping), plus
+  Memory Stick Bundle integration for `TempGBA4PSP-mod`, `PicoDrive`, `DaedalusX64`, and 14 curated
+  RetroArch PSP libretro cores. See [`psp/README.md`](psp/README.md) for full details.
+
 ### Cloud Saves, Controllers &amp; Library Browsing
 - **RomM 5.4+ Save Slots, Stream States &amp; Sync**: Durable, retryable save and autosave sync
   back to your RomM server with RomM 5.4+ **Save Slots** (`All`, `autosave`, server slots,
@@ -236,35 +268,38 @@ each with its own `VENDORING.md` and license record in
 (and Linux enablement details in
 [`docs/linux-support-manifest.md`](docs/linux-support-manifest.md)):
 
-| System | Vendored Core | iOS, iPadOS &amp; Apple TV (`arm64`) | Nintendo 3DS / 2DS (`ARM11`) | Android (`armeabi-v7a`, `arm64-v8a`) &amp; macOS (`arm64`) | Windows &amp; Linux x86_64 / Steam Deck |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| Atari 2600 | Stella | ✅ | ✅ | ✅ | ✅ |
-| Atari 7800 | ProSystem | ✅ | ✅ | ✅ | ✅ |
-| Atari Lynx | Handy | ✅ | ✅ | ✅ | ✅ |
-| Game Boy / Game Boy Color | Gambatte | ✅ | ✅ | ✅ | ✅ |
-| Game Boy Advance | mGBA *(+ gpSP on 3DS)* | ✅ | ✅ | ✅ | ✅ |
-| NES / Famicom | FCEUmm | ✅ | ✅ | ✅ | ✅ |
-| Super Nintendo (SNES) | Snes9x *(+ Snes9x 2002 on 3DS)* | ✅ | ✅ | ✅ | ✅ |
-| Nintendo 64 | Mupen64Plus-Next | Stream | Stream *(N3DS)* | ✅ | ✅ |
-| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX | ✅ | ✅ | ✅ | ✅ |
-| PlayStation | PCSX-ReARMed | Stream | Stream *(N3DS)* | ✅ | ✅ |
-| TurboGrafx-16 / PC Engine | Beetle PCE Fast | ✅ | ✅ | ✅ | ✅ |
-| Neo Geo Pocket / Color | Beetle NeoPop | ✅ | ✅ | ✅ | ✅ |
-| WonderSwan / Color | Beetle WonderSwan | ✅ | ✅ | ✅ | ✅ |
-| Nintendo DS | TWiLight Menu++ (`nds-bootstrap`) | Stream | Install + Sync | Stream | Stream |
-| Nintendo 3DS | Native HOME Menu (`AM` + Save Sync) | Stream | Install + Sync | Stream | Stream |
-| GameCube | Dolphin | Stream | Stream *(N3DS)* | Stream | ✅ (Native + Stream) |
-| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream *(N3DS)* | Stream | ✅ (Native + Stream) |
-| **Wii, Dreamcast, PSP &amp; more** | **RomM Container Streaming** | **Stream** | **Stream *(N3DS)*** | **Stream** | **Stream** |
+| System | Core / Runtime | iOS, iPadOS &amp; Apple TV (`arm64`) | Nintendo 3DS / 2DS (`ARM11`) | Nintendo DSi / DSi XL (`ARM9`) | PlayStation Portable (`MIPS`) | Android (`armeabi-v7a`, `arm64-v8a`) &amp; macOS (`arm64`) | Windows &amp; Linux x86_64 / Steam Deck |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Atari 2600 | Stella *(StellaDS on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Atari 7800 | ProSystem *(A7800DS on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Atari Lynx | Handy | ✅ | ✅ | Stream *(Exp.)* | ✅ | ✅ | ✅ |
+| Game Boy / Game Boy Color | Gambatte *(GameYob DS on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Game Boy Advance | mGBA *(gpSP on 3DS, GBARunner2/3 on DSi, TempGBA4PSP on PSP)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| NES / Famicom | FCEUmm *(nesDS on DSi, QuickNES on PSP)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Super Nintendo (SNES) | Snes9x *(Snes9x 2002 on 3DS, SNEmulDS on DSi, Snes9x 2005 on PSP)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Nintendo 64 | Mupen64Plus-Next *(DaedalusX64 on PSP)* | Stream | Stream *(N3DS)* | Stream *(Exp.)* | ✅ *(+ Stream)* | ✅ | ✅ |
+| Master System / Game Gear / Genesis / Mega Drive / Sega CD | Genesis Plus GX *(S8DS / jEnesisDSPlus on DSi, PicoDrive on PSP)* | ✅ | ✅ | ✅ *(excl. Sega CD)* | ✅ *(+ 32X)* | ✅ | ✅ |
+| PlayStation | PCSX-ReARMed *(Native POPS on PSP)* | Stream | Stream *(N3DS)* | Stream *(Exp.)* | ✅ Native *(POPS)* | ✅ | ✅ |
+| TurboGrafx-16 / PC Engine | Beetle PCE Fast *(NitroGrafx on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Neo Geo Pocket / Color | Beetle NeoPop *(NGPDS on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| WonderSwan / Color | Beetle WonderSwan *(NitroSwan on DSi)* | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Nintendo DS | TWiLight Menu++ (`nds-bootstrap`) | Stream | Install + Sync | Install + Sync | Stream | Stream | Stream |
+| Nintendo 3DS | Native HOME Menu (`AM` + Save Sync) | Stream | Install + Sync | Stream *(Exp.)* | Stream | Stream | Stream |
+| PlayStation Portable (PSP) | Native CFW (`ARK-4 Inferno` + Save Sync) | Stream | Stream *(N3DS)* | Stream *(Exp.)* | Install + Sync | Stream | Stream |
+| GameCube | Dolphin | Stream | Stream *(N3DS)* | Stream *(Exp.)* | Stream | Stream | ✅ *(Native + Stream)* |
+| PlayStation 2 *(requires user-supplied PS2 BIOS)* | LRPS2 | Stream | Stream *(N3DS)* | Stream *(Exp.)* | Stream | Stream | ✅ *(Native + Stream)* |
+| **Wii, Dreamcast &amp; more** | **RomM Container Streaming** | **Stream** | **Stream *(N3DS)*** | **Stream *(Exp.)*** | **Stream** | **Stream** | **Stream** |
 
 > [!TIP]
 > Any system configured for remote container streaming on your RomM 5.1+ / 5.4+ server can be
 > streamed directly inside RomMulus — enable **Show streamable games** in Settings to browse and
-> launch streamable titles alongside your native library. For the **Nintendo DSi / DSi XL**
-> platform matrix (native DS via `nds-bootstrap` plus 16 bundled third-party DS/DSi emulators
-> covering GBA, GB/GBC, NES/FDS, SNES, Genesis/Mega Drive, SMS/Game Gear/SG-1000, TG-16/PC Engine,
-> WonderSwan/Color, Neo Geo Pocket/Color, Atari 2600/5200/7800, ColecoVision, Intellivision, and
-> Pokémon Mini), see [`dsi/README.md`](dsi/README.md).
+> launch streamable titles alongside your native library. **Nintendo DSi / DSi XL** also bundles
+> third-party emulators for **Atari 5200**, **ColecoVision**, **Intellivision**, **SG-1000**, and
+> **Pokémon Mini** plus experimental `192×144` Selkies WebRTC streaming (see
+> [`dsi/README.md`](dsi/README.md)). **PlayStation Portable (PSP)** also supports **Sega 32X** via
+> PicoDrive, single- &amp; multi-disc **PS1 POPS** (`PSTITLEIMG000000`), on-device **PSP CHD →
+> ISO** conversion, and hardware **Media Engine H.264** WebRTC streaming (see
+> [`psp/README.md`](psp/README.md)).
 
 ## Installation
 
@@ -307,6 +342,13 @@ Pre-built binaries are published on
   official **Universal-Updater UniStore**
   ([`dsi/meta/rommulus.unistore`](dsi/meta/rommulus.unistore)) also serves both `.cia`/`.3dsx` and
   `.nds` releases; see [`dsi/README.md`](dsi/README.md) for setup and Unlaunch notes.
+- **PlayStation Portable (Modded PSP-1000 / 2000 / 3000 / Go, ARK-4 6.61 Recommended — *Preview*)**:
+  Download `rommulus-0.5.2-psp-ms-bundle.zip` (recommended — extracts `EBOOT.PBP`,
+  `rommulus_avc.prx`, `rommulus_return.prx`, `pops_data.psp`, `cacert.pem`, and bundled retro
+  emulators directly to `ms0:/` or `ef0:/`) or `rommulus-0.5.2-psp-standalone.zip` (to upgrade an
+  existing `PSP/GAME/RomMulus/` folder) from the
+  [**`v0.5.2-beta-4` beta release**](https://github.com/DEV-DUFORD/rommulus/releases/tag/v0.5.2-beta-4);
+  see [`psp/README.md`](psp/README.md) for full details.
 - **Android TV, Phones &amp; Tablets**: Install from
   [Google Play](https://play.google.com/store/apps/details?id=com.devduford.tv.rommulus) or sideload
   `rommulus-X.Y.Z-arm.apk` from [GitHub Releases](https://github.com/DEV-DUFORD/rommulus/releases).
@@ -378,6 +420,13 @@ as `--tag`, `--install-dir`, `--no-restart`, `--gui`, and `--no-gui`.
   `dsi/dist/RomMulus.nds` and `dsi/dist/RomMulus-DSi-SD-Bundle.zip` (see
   [`dsi/README.md`](dsi/README.md) and
   [`.github/workflows/dsi-arm9.yml`](.github/workflows/dsi-arm9.yml)).
+- **PlayStation Portable (`MIPS`)**: On Linux x86_64/aarch64, bootstrap `pspdev` + DTLS-SRTP
+  `mbedtls` + ARK-4 headers via `./psp/scripts/setup-psp-toolchain.sh`, then run
+  `./psp/scripts/build-psp.sh` and `python3 ./psp/scripts/package-ms-bundle.py` to run the
+  `psp/core` host unit tests and build `psp/dist/EBOOT.PBP`, `rommulus_avc.prx`,
+  `rommulus_return.prx`, `pops_data.psp`, and `psp/dist/RomMulus-PSP-MS-Bundle.zip` (see
+  [`psp/README.md`](psp/README.md) and
+  [`.github/workflows/psp-mips.yml`](.github/workflows/psp-mips.yml)).
 - **Android**: `./gradlew assembleRelease` (NDK r27.2.12479018, CMake 3.22.1; the libretro cores
   build as pinned shared libraries for `armeabi-v7a` and `arm64-v8a`).
 - **macOS Apple Silicon desktop**: Build static SDL3, `rommulus_player`, `RomMulus` launcher, and

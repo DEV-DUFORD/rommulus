@@ -1,0 +1,92 @@
+name: PlayStation Portable (MIPS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'psp/**'
+      - 'third_party/nlohmann/**'
+      - 'third_party/stb/**'
+      - 'third_party/libretro/**'
+      - '.github/workflows/psp-mips.yml'
+  pull_request:
+    paths:
+      - 'psp/**'
+      - 'third_party/nlohmann/**'
+      - 'third_party/stb/**'
+      - 'third_party/libretro/**'
+      - '.github/workflows/psp-mips.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Artifact version override (defaults to versionName from app/build.gradle.kts)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: psp-mips-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-psp:
+    name: Build & test PlayStation Portable (MIPS)
+    runs-on: ${{ fromJSON((github.actor == 'DEV-DUFORD' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","Linux","X64","rommulus-trusted-linux"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ make patch bzip2 zlib1g-dev python3 curl unzip ca-certificates
+
+      - name: Set up pspdev toolchain (GCC + ARK-4 SDK + DTLS-SRTP mbedTLS/libcurl)
+        env:
+          PSPDEV: /opt/pspdev
+        run: |
+          set -euo pipefail
+          chmod +x psp/scripts/setup-psp-toolchain.sh psp/scripts/build-psp.sh
+          flock -w 600 /tmp/rommulus-ci-pspdev.lock bash -euo pipefail -c '
+            sudo mkdir -p /opt/pspdev
+            sudo chown -R "$(id -un):$(id -gn)" /opt/pspdev
+            ./psp/scripts/setup-psp-toolchain.sh
+          '
+
+      - name: Run PSP core host unit tests & build RomMulus PSP
+        env:
+          PSPDEV: /opt/pspdev
+          APP_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          ./psp/scripts/build-psp.sh
+          python3 ./psp/scripts/package-ms-bundle.py
+          (
+            cd psp/dist
+            sha256sum EBOOT.PBP rommulus_avc.prx rommulus_return.prx pops_data.psp > RomMulus-PSP-files.sha256
+            sha256sum RomMulus-PSP-MS-Bundle.zip > RomMulus-PSP-MS-Bundle.zip.sha256
+          )
+
+      - name: Upload PlayStation Portable artifacts (EBOOT, PRXs & MS Bundle)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rommulus-psp
+          path: |
+            psp/dist/EBOOT.PBP
+            psp/dist/rommulus_avc.prx
+            psp/dist/rommulus_return.prx
+            psp/dist/pops_data.psp
+            psp/dist/RomMulus-PSP-files.sha256
+            psp/dist/RomMulus-PSP-MS-Bundle.zip
+            psp/dist/RomMulus-PSP-MS-Bundle.zip.sha256
+          if-no-files-found: error
+          retention-days: 14

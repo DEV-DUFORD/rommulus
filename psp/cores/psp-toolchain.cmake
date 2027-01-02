@@ -1,0 +1,23 @@
+# CMake toolchain file for PlayStation Portable (pspdev Allegrex MIPS)
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR mips)
+
+if(NOT DEFINED PSPDEV)
+    if(DEFINED ENV{PSPDEV})
+        set(PSPDEV "$ENV{PSPDEV}")
+    else()
+        set(PSPDEV "$ENV{HOME}/pspdev")
+    endif()
+endif()
+
+set(CMAKE_C_COMPILER   "${PSPDEV}/bin/psp-gcc")
+set(CMAKE_CXX_COMPILER "${PSPDEV}/bin/psp-g++")
+set(CMAKE_ASM_COMPILER "${PSPDEV}/bin/psp-gcc")
+set(CMAKE_AR           "${PSPDEV}/bin/psp-ar" CACHE FILEPATH "psp-ar")
+set(CMAKE_RANLIB       "${PSPDEV}/bin/psp-ranlib" CACHE FILEPATH "psp-ranlib")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+
+set(PSP_COMMON_FLAGS "-G0 -D__PSP__ -DPSP -D_PSP_FW_VERSION=660 -I${PSPDEV}/psp/include -I${PSPDEV}/psp/sdk/include")
+set(CMAKE_C_FLAGS_INIT   "${PSP_COMMON_FLAGS}")
+set(CMAKE_CXX_FLAGS_INIT "${PSP_COMMON_FLAGS} -fno-exceptions -fno-rtti")
+set(CMAKE_ASM_FLAGS_INIT "${PSP_COMMON_FLAGS}")

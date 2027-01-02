@@ -1052,6 +1052,72 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  playstation-portable:
+    name: Build PlayStation Portable release
+    needs: prepare
+    environment: release-signing
+    runs-on: [self-hosted, Linux, X64, rommulus-trusted-linux]
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+
+    steps:
+      - name: Check out release revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get update
+          flock -w 300 /tmp/rommulus-ci-apt.lock sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ make patch bzip2 zlib1g-dev python3 curl unzip zip ca-certificates
+
+      - name: Set up pspdev toolchain
+        env:
+          PSPDEV: /opt/pspdev
+        run: |
+          set -euo pipefail
+          chmod +x psp/scripts/setup-psp-toolchain.sh psp/scripts/build-psp.sh
+          flock -w 600 /tmp/rommulus-ci-pspdev.lock bash -euo pipefail -c '
+            sudo mkdir -p /opt/pspdev
+            sudo chown -R "$(id -un):$(id -gn)" /opt/pspdev
+            ./psp/scripts/setup-psp-toolchain.sh
+          '
+
+      - name: Build PlayStation Portable EBOOT and Memory Stick Bundle release artifacts
+        env:
+          PSPDEV: /opt/pspdev
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./psp/scripts/build-psp.sh
+          python3 ./psp/scripts/package-ms-bundle.py
+          mkdir -p dist
+          cp psp/dist/RomMulus-PSP-MS-Bundle.zip "dist/rommulus-${VERSION}-psp-ms-bundle.zip"
+          (
+            cd psp/dist
+            zip -9 -j "../../dist/rommulus-${VERSION}-psp-standalone.zip" \
+              EBOOT.PBP rommulus_avc.prx rommulus_return.prx pops_data.psp
+          )
+          (cd dist && sha256sum "rommulus-${VERSION}-psp-standalone.zip" > "rommulus-${VERSION}-psp-standalone.zip.sha256")
+          (cd dist && sha256sum "rommulus-${VERSION}-psp-ms-bundle.zip" > "rommulus-${VERSION}-psp-ms-bundle.zip.sha256")
+
+      - name: Upload PlayStation Portable release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playstation-portable-release
+          path: |
+            dist/*-psp-standalone.zip
+            dist/*-psp-standalone.zip.sha256
+            dist/*-psp-ms-bundle.zip
+            dist/*-psp-ms-bundle.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   publish:
     name: Publish release
     needs:
@@ -1065,6 +1131,7 @@ jobs:
       - watchos-arm64
       - nintendo-3ds
       - nintendo-dsi
+      - playstation-portable
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -1172,7 +1239,11 @@ jobs:
           dsi_nds_sha="$dsi_nds.sha256"
           dsi_bundle="release-artifacts/rommulus-$VERSION-dsi-sd-bundle.zip"
           dsi_bundle_sha="$dsi_bundle.sha256"
-          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha" "$ds3_cia" "$ds3_cia_sha" "$ds3_3dsx" "$ds3_3dsx_sha" "$dsi_nds" "$dsi_nds_sha" "$dsi_bundle" "$dsi_bundle_sha"; do
+          psp_standalone="release-artifacts/rommulus-$VERSION-psp-standalone.zip"
+          psp_standalone_sha="$psp_standalone.sha256"
+          psp_bundle="release-artifacts/rommulus-$VERSION-psp-ms-bundle.zip"
+          psp_bundle_sha="$psp_bundle.sha256"
+          for f in "$apk" "$aab" "$appimage" "$checksum" "$win_setup" "$win_setup_sha" "$win_zip" "$win_zip_sha" "$mac_dmg" "$mac_dmg_sha" "$ios_ipa" "$ios_ipa_sha" "$tvos_ipa" "$tvos_ipa_sha" "$watchos_ipa" "$watchos_ipa_sha" "$ds3_cia" "$ds3_cia_sha" "$ds3_3dsx" "$ds3_3dsx_sha" "$dsi_nds" "$dsi_nds_sha" "$dsi_bundle" "$dsi_bundle_sha" "$psp_standalone" "$psp_standalone_sha" "$psp_bundle" "$psp_bundle_sha"; do
             [ -f "$f" ] || { echo "::error::Missing release artifact: $f"; exit 1; }
           done
           release_args=()
@@ -1204,6 +1275,10 @@ jobs:
             "$dsi_nds_sha" \
             "$dsi_bundle" \
             "$dsi_bundle_sha" \
+            "$psp_standalone" \
+            "$psp_standalone_sha" \
+            "$psp_bundle" \
+            "$psp_bundle_sha" \
             --title "RomMulus $TAG" \
             --generate-notes \
             --verify-tag \
