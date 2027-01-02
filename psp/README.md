@@ -1,5 +1,9 @@
 # RomMulus for PlayStation Portable (PSP)
 
+<p align="center">
+  <img src="../docs/images/playstation-portable.webp" alt="RomMulus for PlayStation Portable — Home Library & Cover Showcase, Native Play, Stream & Cloud Saves, and Chord-Based Controls Remapper" width="100%" />
+</p>
+
 Native PlayStation Portable (PSP-1000 / 2000 / 3000 / PSP Go) client for [RomM](https://github.com/rommapp/romm) built in C++17 with **pspdev** (`pspsdk`, hardware `sceGu` 2D rendering, `libcurl`, `mbedTLS 2.28` with DTLS-SRTP, `libopus`, `libjpeg`, `libwebp`, `libchdr`, `zlib`) and **ARK-4** CFW integration.
 
 ## Highlights

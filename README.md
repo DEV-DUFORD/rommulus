@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="#screenshots">Screenshots</a> ·
+  <a href="#ports">Ports</a> ·
   <a href="#features">Features</a> ·
   <a href="#supported-systems">Supported Systems</a> ·
   <a href="#installation">Installation</a> ·
@@ -98,18 +99,6 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
       <strong>Apple Watch Companion Controller</strong> — Optional standalone Bluetooth LE remote controller for iPhone &amp; iPad with 90° strap-grip layouts, Floating D-Pad, and live Player 1–4 port selection
     </td>
   </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/images/nintendo-3ds.webp" alt="Nintendo 3DS and 2DS Native Port — Stereoscopic 3D Carousel, Direct 3DS/DS Install, and Dual-Screen Pause Menu" /><br />
-      <strong>Nintendo 3DS &amp; 2DS Native Port (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, and dual-screen gameplay pause deck
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/images/nintendo-dsi.webp" alt="Nintendo DSi and DSi XL Native Port — Dual-Screen Library, First-Class DS nds-bootstrap Launch, and 16 Bundled Third-Party Retro Emulators" /><br />
-      <strong>Nintendo DSi &amp; DSi XL Native Port (Preview)</strong> — Native WPA2 Wi-Fi, debounced 2D cover showcase, first-class <code>nds-bootstrap</code> DS support, 16 bundled third-party retro emulators, and automatic <code>.srm</code> cloud save sync
-    </td>
-  </tr>
 </table>
 
 <details>
@@ -118,6 +107,31 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
     <img src="docs/images/game-grid.webp" alt="Nintendo 64 Full-Art Game Grid" width="90%" />
   </p>
 </details>
+
+## Ports
+
+Beyond the main cross-platform app (iOS, iPadOS, Apple TV, Android, macOS, Windows, Linux &amp; Steam Deck), RomMulus includes dedicated native C++ ports built from the ground up for classic handheld consoles:
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="3ds/README.md"><img src="docs/images/nintendo-3ds.webp" alt="Nintendo 3DS and 2DS Native Port — Stereoscopic 3D Carousel, Direct 3DS/DS Install, and Dual-Screen Pause Menu" /></a><br />
+      <strong><a href="3ds/README.md">Nintendo 3DS &amp; 2DS Native Port</a> (Preview)</strong> — Stereoscopic 3D box art, direct 3DS/DS installation &amp; cloud save sync, 13 built-in ARM11 cores, New 3DS hardware WebRTC streaming, and dual-screen gameplay pause deck
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="dsi/README.md"><img src="docs/images/nintendo-dsi.webp" alt="Nintendo DSi and DSi XL Native Port — Dual-Screen Library, First-Class DS nds-bootstrap Launch, and 16 Bundled Third-Party Retro Emulators" /></a><br />
+      <strong><a href="dsi/README.md">Nintendo DSi &amp; DSi XL Native Port</a> (Preview)</strong> — Native WPA2 Wi-Fi, debounced 2D cover showcase, first-class <code>nds-bootstrap</code> DS support, 16 bundled third-party retro emulators, and automatic <code>.srm</code> cloud save sync
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="psp/README.md"><img src="docs/images/playstation-portable.webp" alt="PlayStation Portable Native Port — Home Library & Cover Showcase, Native Play, Stream & Cloud Saves, and Chord-Based Controls Remapper" /></a><br />
+      <strong><a href="psp/README.md">PlayStation Portable (PSP) Native Port</a> (Preview)</strong> — Native <code>sceGu</code> UI, ARK-4 Inferno PSP/CHD launch, on-device single- &amp; multi-disc PS1 POPS conversion, Media Engine H.264 WebRTC streaming with <code>SELECT</code>-chord controls remapping, and 17 retro emulators &amp; cores
+    </td>
+  </tr>
+</table>
 
 ## Features
 
