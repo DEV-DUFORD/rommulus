@@ -20,6 +20,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 #include <zlib.h>
 #include <stb/stb_image.h>
