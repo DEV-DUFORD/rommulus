@@ -30,6 +30,8 @@ target_compile_definitions(rommdsi_7z PUBLIC _7ZIP_ST)
 target_compile_options(rommdsi_7z PRIVATE -O2 -Wno-unused-parameter -Wno-sign-compare)
 
 add_library(rommdsi_core STATIC
+    src/stream.cpp
+    src/stream_controls.cpp
     src/romm_theme.cpp
     src/romm_url.cpp
     src/crypto_utils.cpp
@@ -44,6 +46,19 @@ add_library(rommdsi_core STATIC
     src/archive_extract.cpp
     src/qr_code.cpp
 )
+
+set(STREAM_CORE "${ROMM_REPO_ROOT}/3ds/core")
+add_library(dsi_protocol STATIC
+    "${STREAM_CORE}/src/streaming_protocol.cpp"
+    "${STREAM_CORE}/src/webrtc_protocol.cpp"
+    "${STREAM_CORE}/src/romm_url.cpp"
+    "${STREAM_CORE}/src/crypto_utils.cpp"
+    "${STREAM_CORE}/src/core_manifest.cpp"
+)
+target_compile_definitions(dsi_protocol PRIVATE JSON_NOEXCEPTION)
+target_compile_options(dsi_protocol PRIVATE -include cstdint)
+target_include_directories(dsi_protocol PUBLIC "${STREAM_CORE}/include" PRIVATE "${ROMM_REPO_ROOT}/third_party")
+target_link_libraries(rommdsi_core PUBLIC dsi_protocol)
 
 target_include_directories(rommdsi_core PUBLIC
     "${CMAKE_CURRENT_LIST_DIR}/include"

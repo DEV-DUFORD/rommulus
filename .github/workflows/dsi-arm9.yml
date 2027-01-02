@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - 'dsi/**'
+      - '3ds/core/**'
       - 'third_party/nlohmann/**'
       - 'third_party/stb/**'
       - '.github/workflows/dsi-arm9.yml'
   pull_request:
     paths:
       - 'dsi/**'
+      - '3ds/core/**'
       - 'third_party/nlohmann/**'
       - 'third_party/stb/**'
       - '.github/workflows/dsi-arm9.yml'

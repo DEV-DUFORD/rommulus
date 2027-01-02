@@ -282,10 +282,14 @@ struct AppSettings {
     bool isAdmin = false;
     bool allowInsecureTls = false;
     bool autoSyncSaves = true;
+    bool showStreamableGames = true;     // Show platforms/games playable via WebRTC streaming
     bool showUnsupportedSystems = false; // Default to playable DSi/DS/retro systems for a crisp library
     bool ndsBoostCpu = true;             // 133 MHz TWL CPU boost in nds-bootstrap
     bool ndsBoostVram = true;            // TWL VRAM boost in nds-bootstrap
     bool preferPicoDriveForMd = false;   // jEnesisDSPlus has full speed & audio; PicoDriveTWL is optional for >7.5 MB ROMs
+    int streamHudMode = 0;               // 0 = Off, 1 = Mini, 2 = Full Debug
+    int streamTouchDeck = 0;             // 0 = Standard, 1 = Aim (Right Stick), 2 = Minimal
+    bool streamAudioEnabled = true;      // Remembers stream audio preference (24 FPS audio / 30 FPS muted)
     std::string romsRootDir = "sd:/roms";
     std::string ndsRomsDir = "sd:/roms/nds";
     std::string ndsSavesDir = "sd:/roms/nds/saves";

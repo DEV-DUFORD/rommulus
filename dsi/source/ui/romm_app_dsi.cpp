@@ -1,4 +1,5 @@
 #include "romm_app_dsi.hpp"
+#include "../stream/transport.hpp"
 #include "rommdsi/archive_extract.hpp"
 #include "rommdsi/rom_match.hpp"
 #include "rommdsi/romm_url.hpp"
@@ -203,6 +204,12 @@ void RommAppDSi::handlePendingReturnSync() {
 void RommAppDSi::loadInitialLibrary() {
     drawProgressOverlayFrame("RomMulus DSi", "Loading RomM library...", 0.85f, settings_.serverOrigin);
 
+    streamConfig_ = {};
+    if (isDSiMode()) {
+        auto config = stream::Sessions(http_, settings_.serverOrigin).config();
+        if (config.success) streamConfig_ = std::move(config.value);
+        else showToast("Streaming unavailable: " + config.errorMessage);
+    }
     auto plats = api_.fetchPlatforms();
     if (plats.success) {
         platforms_.clear();
@@ -509,14 +516,19 @@ void RommAppDSi::refreshBiosList() {
 
 bool RommAppDSi::isPlatformVisible(const std::string& slug) const {
     if (settings_.showUnsupportedSystems) return true;
-    return EmulatorRegistry::isPlayablePlatform(slug);
+    return EmulatorRegistry::isPlayablePlatform(slug) ||
+           (settings_.showStreamableGames && streamConfig_.isPlatformStreamable(slug));
+}
+
+bool RommAppDSi::canStreamDetail() const {
+    return detail_.id > 0 && telemetry_.wifiConnected && streamConfig_.isPlatformStreamable(detail_.platformSlug);
 }
 
 void RommAppDSi::filterVisibleRoms(std::vector<LibraryRom>& roms) const {
     if (settings_.showUnsupportedSystems) return;
     roms.erase(
         std::remove_if(roms.begin(), roms.end(), [&](const LibraryRom& r) {
-            return !EmulatorRegistry::isPlayablePlatform(r.platformSlug);
+            return !isPlatformVisible(r.platformSlug);
         }),
         roms.end()
     );
@@ -660,6 +672,7 @@ void RommAppDSi::performPasswordLogin() {
 }
 
 void RommAppDSi::performLogout() {
+    streamConfig_ = {};
     settings_.username.clear();
     settings_.bearerToken.clear();
     settings_.sessionCookie.clear();
@@ -1104,7 +1117,7 @@ void RommAppDSi::handleInput(uint32_t kDown, uint32_t kHeld, int tx, int ty, boo
     }
 
     if (modal_ != ActiveModal::None) {
-        handleModalInput(kDown, tx, ty, tap);
+        handleModalInput(kDown, kHeld, tx, ty, tap);
         return;
     }
 
@@ -1367,7 +1380,7 @@ void RommAppDSi::handleLibraryInput(uint32_t kDown, int tx, int ty, bool tap) {
             break;
         }
         case MainTab::Settings: {
-            constexpr int kSettingsCount = 11;
+            constexpr int kSettingsCount = 13;
             settingsSel_ = std::clamp(settingsSel_, 0, kSettingsCount - 1);
             settingsScroll_ = std::clamp(settingsScroll_, 0, std::max(0, kSettingsCount - kVisibleListRows));
             if (kDown & KEY_DOWN) settingsSel_ = (settingsSel_ + 1) % kSettingsCount;
@@ -1381,44 +1394,54 @@ void RommAppDSi::handleLibraryInput(uint32_t kDown, int tx, int ty, bool tap) {
                         settings_.theme = static_cast<RommTheme>((static_cast<int>(settings_.theme) + 1) % 6);
                         storage_.saveSettings(settings_);
                         break;
-                    case 1: // Emulator Manager
+                    case 1: // Stream Controls
+                        streamControlsMenu_.load(storage_.baseDir());
+                        streamControlsMenu_.open();
+                        modal_ = ActiveModal::StreamControls;
+                        break;
+                    case 2: // Emulator Manager
                         refreshEmulatorStatus();
                         emuMgrSel_ = 0;
                         emuMgrScroll_ = 0;
                         modal_ = ActiveModal::EmulatorManager;
                         break;
-                    case 2: // BIOS Manager
+                    case 3: // BIOS Manager
                         refreshBiosList();
                         modal_ = ActiveModal::BiosManager;
                         break;
-                    case 3: // Auto-Sync Saves
+                    case 4: // Auto-Sync Saves
                         settings_.autoSyncSaves = !settings_.autoSyncSaves;
                         storage_.saveSettings(settings_);
                         break;
-                    case 4: // Show Unsupported Systems
+                    case 5: // Show Streamable Games
+                        settings_.showStreamableGames = !settings_.showStreamableGames;
+                        storage_.saveSettings(settings_);
+                        if (telemetry_.wifiConnected) loadInitialLibrary();
+                        break;
+                    case 6: // Show Unsupported Systems
                         settings_.showUnsupportedSystems = !settings_.showUnsupportedSystems;
                         storage_.saveSettings(settings_);
                         if (telemetry_.wifiConnected) loadInitialLibrary();
                         break;
-                    case 5: // nds-bootstrap CPU Boost (133 MHz)
+                    case 7: // nds-bootstrap CPU Boost (133 MHz)
                         settings_.ndsBoostCpu = !settings_.ndsBoostCpu;
                         storage_.saveSettings(settings_);
                         break;
-                    case 6: // nds-bootstrap VRAM Boost
+                    case 8: // nds-bootstrap VRAM Boost
                         settings_.ndsBoostVram = !settings_.ndsBoostVram;
                         storage_.saveSettings(settings_);
                         break;
-                    case 7: // Genesis Emulator preference
+                    case 9: // Genesis Emulator preference
                         settings_.preferPicoDriveForMd = !settings_.preferPicoDriveForMd;
                         storage_.saveSettings(settings_);
                         break;
-                    case 8: // Clear Cover Cache
+                    case 10: // Clear Cover Cache
                         texCache_.clearAll();
                         storage_.clearCoverCache();
                         cachedCoverBytes_ = 0;
                         showToast("Cover cache cleared");
                         break;
-                    case 9: // Reconnect Wi-Fi
+                    case 11: // Reconnect Wi-Fi
                         http_.closePersistentHandle();
                         PlatformDSi::disconnectWifi();
                         if (PlatformDSi::connectWifi([&](const std::string& st) -> bool {
@@ -1439,7 +1462,7 @@ void RommAppDSi::handleLibraryInput(uint32_t kDown, int tx, int ty, bool tap) {
                             showToast("Wi-Fi connection failed");
                         }
                         break;
-                    case 10: // Sign Out
+                    case 12: // Sign Out
                         performLogout();
                         break;
                 }
@@ -1466,11 +1489,19 @@ void RommAppDSi::handleGameDetailInput(uint32_t kDown, uint32_t /*kHeld*/, int t
         return;
     }
 
-    constexpr int kNumActions = 5; // 0:Play, 1:Download/Delete, 2:Sync Save, 3:Save Picker, 4:Favorite
+    const bool streamable = canStreamDetail();
+    const bool streamOnly = streamable && !detailPrimaryEmu_;
+    const int kNumActions = streamOnly ? 2 : streamable ? 6 : 5;
+    if (detailActionSel_ >= kNumActions) detailActionSel_ = 0;
     if (kDown & (KEY_DOWN | KEY_RIGHT)) detailActionSel_ = (detailActionSel_ + 1) % kNumActions;
     if (kDown & (KEY_UP | KEY_LEFT))    detailActionSel_ = (detailActionSel_ + kNumActions - 1) % kNumActions;
 
     auto runAction = [&](int act) {
+        if (streamOnly) {
+            if (act == 0) streamDetail();
+            else toggleFavoriteDetail();
+            return;
+        }
         switch (act) {
             case 0: playOrLaunchDetailGame(); break;
             case 1:
@@ -1480,15 +1511,30 @@ void RommAppDSi::handleGameDetailInput(uint32_t kDown, uint32_t /*kHeld*/, int t
             case 2: syncDetailSaveNow(); break;
             case 3: openSavePicker(); break;
             case 4: toggleFavoriteDetail(); break;
+            case 5: streamDetail(); break;
         }
     };
 
+    if (streamable && (kDown & KEY_X)) {
+        streamDetail();
+        return;
+    }
     if (kDown & KEY_A) {
         runAction(detailActionSel_);
         return;
     }
 
     if (tap) {
+        if (streamOnly) {
+            if (RectI{8, 72, 240, 28}.contains(tx, ty)) runAction(0);
+            else if (RectI{8, 106, 240, 24}.contains(tx, ty)) runAction(1);
+            else if (RectI{8, 166, 72, 20}.contains(tx, ty)) screen_ = returnScreen_;
+            return;
+        }
+        if (streamable && RectI{88, 166, 160, 20}.contains(tx, ty)) {
+            runAction(5);
+            return;
+        }
         if (RectI{8, 72, 240, 28}.contains(tx, ty))      { detailActionSel_ = 0; runAction(0); }
         else if (RectI{8, 106, 116, 24}.contains(tx, ty)) { detailActionSel_ = 1; runAction(1); }
         else if (RectI{132, 106, 116, 24}.contains(tx, ty)) { detailActionSel_ = 2; runAction(2); }
@@ -1498,7 +1544,12 @@ void RommAppDSi::handleGameDetailInput(uint32_t kDown, uint32_t /*kHeld*/, int t
     }
 }
 
-void RommAppDSi::handleModalInput(uint32_t kDown, int tx, int ty, bool tap) {
+void RommAppDSi::handleModalInput(uint32_t kDown, uint32_t kHeld, int tx, int ty, bool tap) {
+    if (modal_ == ActiveModal::StreamControls) {
+        streamControlsMenu_.update(kDown, kHeld, tx, ty, tap, stream::nowMs());
+        if (!streamControlsMenu_.active()) modal_ = ActiveModal::None;
+        return;
+    }
     if (kDown & KEY_B) {
         modal_ = ActiveModal::None;
         return;
@@ -1633,6 +1684,7 @@ void RommAppDSi::handleModalInput(uint32_t kDown, int tx, int ty, bool tap) {
             }
             break;
         }
+        case ActiveModal::StreamControls:
         case ActiveModal::None:
             break;
     }

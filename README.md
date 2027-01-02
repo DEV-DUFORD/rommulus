@@ -191,6 +191,12 @@ more) directly from RomM 5.1+ / 5.4+ remote containers — solo or in **Live Mul
   `/api/sync/negotiate` using RetroArch-compatible `.srm` cloud filenames (interoperable with RomM's
   `RA melonDS` streaming container, Android, Desktop, iOS, and 3DS), sets `QUIT_PATH` back to
   `RomMulus.nds`, and chainloads `nds-bootstrap-release.nds` directly from DSi mode.
+- **Experimental Selkies WebRTC Streaming**: Stream remote RomM 5.1+ / 5.4+ containers at `192×144`
+  (24 FPS with mono Opus audio / 30 FPS muted) using ARM9 OpenCORE H.264 Baseline decoding with top-screen
+  hardware scaling, a bottom-screen **Stream Menu** (toggleable Debug HUD, Bottom LCD Dim, Save &amp; Exit),
+  3 switchable touch decks (**Standard**, **Aim** stylus Right Stick, **Minimal**) with latch locks and
+  adaptive `LB`/`RB` touch shoulders, PSP-style `SELECT`-chord remapping, and a **Show Streamable** toggle
+  in Settings.
 - **16 Bundled Third-Party Retro Emulators (+ Optional `GBARunner3`) with Automatic Cloud Save Sync**:
   Because the DSi does not support RetroArch, RomMulus integrates directly with third-party DS/DSi
   emulators (`GBARunner2`/`3`, `GameYob DS`, `nesDS`, `snemulds-shim` + `SNEmulDS 0.6d`,
